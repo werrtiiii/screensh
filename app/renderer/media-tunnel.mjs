@@ -7,7 +7,7 @@ export function createMediaTunnel(ip,noTun,api=window.electronAPI){
   async function localCandidate(candidate,virtualIp){
     const parts=parse(candidate.candidate);if(!parts)return null;
     if(!noTun)return parts[4]===virtualIp?candidate:null;
-    if(parts[2].toLowerCase()!=='udp'||parts[7]!=='host'||!/^\d+\.\d+\.\d+\.\d+$/.test(parts[4])||parts[4].startsWith('169.254.'))return null;
+    if(parts[2].toLowerCase()!=='udp'||parts[7]!=='host'||!/^\d+\.\d+\.\d+\.\d+$/.test(parts[4])||parts[4].startsWith('169.254.')||parts[4].startsWith('127.'))return null;
     const scope=await ready;if(closed)return null;const exposed=await api.exposeTunnelPort(scope.id,parts[4],Number(parts[5]));if(closed)return null;parts[4]=virtualIp;parts[5]=String(exposed.port);return {...candidate,candidate:parts.join(' ')};
   }
   async function remoteCandidate(candidate){const parts=parse(candidate.candidate);if(!parts||parts[4]!==ip)return null;if(!noTun)return candidate;if(parts[2].toLowerCase()!=='udp')return null;

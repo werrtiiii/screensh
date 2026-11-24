@@ -408,7 +408,7 @@ export async function leaveRoom() {
   disconnectSignaling();
   roomUsers.clear();
   state.roomId = null; state.channelId = null; state.channels = []; state.serverUsers = [];
-  state.videoRelay=null;state.networkSettings=null;state.activeShareRelay=null;document.dispatchEvent(new Event('video-relay-state'));
+  state.videoRelay=null;state.networkSettings=null;state.activeShareRelay=null;state.directShareSupported=false;document.dispatchEvent(new Event('video-relay-state'));
   state.serverName = '0091 Server';
   state.virtualIp = null;
   state.noTun = false;

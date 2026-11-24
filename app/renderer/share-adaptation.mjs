@@ -30,9 +30,12 @@ export function watchNetwork(pc, send) {
   return () => { stopped = true; clearInterval(timer); };
 }
 
-export function createShareAdaptation({ base, width, height, bitrate, change, now = Date.now }) {
+export function createShareAdaptation({ base, width, height, bitrate, change, bitrateOnly = false, now = Date.now }) {
   const viewers = new Map();
-  const profiles = [base, ...[[1280,720],[854,480]].filter(([w,h]) => w*h < width*height).map(([w,h]) => ({
+  const profiles = bitrateOnly
+    ? [...new Set([bitrate, Math.max(100,Math.round(bitrate*0.8)), Math.max(100,Math.round(bitrate*0.6))])]
+        .map(maxBitrate=>({ ...base, maxBitrate }))
+    : [base, ...[[1280,720],[854,480]].filter(([w,h]) => w*h < width*height).map(([w,h]) => ({
     ...base, resolution: `${w}x${h}`, maxBitrate: Math.min(bitrate, Math.max(100, Math.round(bitrate * w*h/(width*height)))),
   }))];
   let level = 0, busy = false, closed = false, readyAt = now() + 8000;
@@ -46,7 +49,7 @@ export function createShareAdaptation({ base, width, height, bitrate, change, no
       for (const [key, value] of viewers) if (time - value.last > 10000) viewers.delete(key);
       const poor = metrics.loss >= 5 || (metrics.loss >= 2 && metrics.jitter >= 20) ||
         (metrics.buffer >= 200 && (metrics.jitter >= 30 || metrics.loss >= 1));
-      const good = metrics.loss < 1 && finite(metrics.buffer) && metrics.buffer < 100 &&
+      const good = metrics.loss < 1 && (bitrateOnly || finite(metrics.buffer) && metrics.buffer < 100) &&
         (metrics.jitter === null || metrics.jitter < 30);
       viewers.set(id, { last: time, bad: poor && time >= readyAt ? (previous?.bad || 0) + 1 : 0, goodSince: good ? previous?.goodSince ?? time : null });
       if (time < readyAt) return;

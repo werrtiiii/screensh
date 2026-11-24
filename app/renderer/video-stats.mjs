@@ -80,7 +80,7 @@ export function sampleVideoStats(report, previous, diagnostics) {
   ] };
 }
 
-export function attachVideoStats(container, pc) {
+export function attachVideoStats(container, pc, getNativeRows) {
   const button = document.createElement('button');
   button.type = 'button'; button.className = 'video-debug-button'; button.textContent = '?';
   button.title = '观看诊断信息'; button.setAttribute('aria-label', '观看诊断信息');
@@ -103,6 +103,8 @@ export function attachVideoStats(container, pc) {
     if (pending || disposed) return;
     pending = true;
     try {
+      const rows=getNativeRows?.();
+      if(rows){render(rows);return;}
       const [report, diagnostics] = await Promise.all([pc.getStats(),
         Promise.resolve(globalThis.window?.electronAPI?.getVideoDiagnostics?.()).catch(()=>null)]);
       if (disposed || generation !== token) return;

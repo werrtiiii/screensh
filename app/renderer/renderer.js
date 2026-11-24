@@ -6,7 +6,8 @@ import { MAX_IMAGE_BYTES, isImageData } from './image-data.mjs';
 import { state, $, $$ } from './shared.js';
 import { toast } from './toast.js';
 import { socket, connectServer, requestServer, applyServerState, rememberJoinCredentials } from './signaling.js';
-import { openScreenPicker, closeScreenPicker, selectScreenSourceTab, startScreenCapture, stopSharing, stopWatch, externalObsEnded } from './media.js';
+import { openScreenPicker, closeScreenPicker, selectScreenSourceTab, startScreenCapture, stopSharing, stopWatch, externalObsEnded,
+  sendDirectShareOffer, directShareFailed, recoverDirectShareEncoder } from './media.js';
 import { leaveRoom, enterRoom } from './room.js';
 import { normalizePeers } from './easytier-peers.mjs';
 import { requestPassword } from './password-dialog.js';
@@ -254,6 +255,9 @@ $('#serverUrl').value = localStorage.getItem('serverUrl') || '';
 $('#serverUrl').addEventListener('input', () => localStorage.setItem('serverUrl', $('#serverUrl').value.trim()));
 $('#userName').value = localStorage.getItem('userName') || '';
 window.electronAPI.onRuntimeError(async message => { toast(message, 'error'); await leaveRoom(); });
+window.electronAPI.onDirectShareOffer(sendDirectShareOffer);
+window.electronAPI.onDirectShareEnded(({id,message}) => void directShareFailed(id,message));
+window.electronAPI.onDirectShareEncoderFallback(() => recoverDirectShareEncoder());
 window.electronAPI.onShareEnded?.(externalObsEnded);
 
 // --- 窗口关闭前清理 ---

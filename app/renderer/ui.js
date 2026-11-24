@@ -79,7 +79,7 @@ export function initSettingsNavigation() {
       ['picture', '画面', '#videoEncoderSelect,#resolutionSelect,#frameRateSelect,#bitrateInput,#autoPreviewCheckbox,#adaptiveResolutionCheckbox', '共享设置自动保存，下次确认共享时生效。外部 OBS 沿用 OBS 设置。'],
       ['audio', '声音', '#shareAudioCheckbox,#audioBitrateSelect'],
       ['capture', '采集', '#captureMethodSelect'],
-      ['relay', '转发', '#useServerRelayCheckbox'],
+      ['relay', '传输', '#useServerRelayCheckbox,#preferDirectShare'],
     ],
   };
   for (const sections of Object.values(categories)) {

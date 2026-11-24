@@ -8,7 +8,8 @@ import { state, $ } from './shared.js';
 import { saveChannelPreference } from './server-channel-preferences.mjs';
 import { toast } from './toast.js';
 import { updateUserList, leaveRoom, renderCurrentChannel } from './room.js';
-import { stopWatch, stopSharing, renderViewerNames, validateRetainedWatch, receiveShareFeedback, updateSharingUI } from './media.js';
+import { stopWatch, stopSharing, renderViewerNames, validateRetainedWatch, receiveShareFeedback, updateSharingUI,
+  hasDirectShare, receiveDirectShareRequest, receiveDirectShareEnded, receiveDirectShareCodecRequest } from './media.js';
 
 export let socket = null;
 export const roomUsers = new Map();
@@ -102,6 +103,7 @@ export function applyServerState(data, restoring = false) {
   }
   state.easytierPeers = data.easytierPeers || [];
   state.videoRelay=data.videoRelay||null;state.networkSettings=data.networkSettings||null;
+  state.directShareSupported = data.directShareSupported === true;
   document.dispatchEvent(new Event('video-relay-state'));
   if(state.pendingShareRelay&&!state.videoRelay?.ready||state.isSharing&&state.activeShareRelay&&!state.startingShare&&(!state.videoRelay?.ready||!me.isSharing))void stopSharing();
   state.serverUsers = data.users;
@@ -130,6 +132,9 @@ export function connectServer(url = (state.roomId && connectedServerEndpoint) ||
   });
   socket.on('server-update', applyServerState);
   socket.on('watch-feedback', receiveShareFeedback);
+  socket.on('direct-share-request', receiveDirectShareRequest);
+  socket.on('direct-share-codec-request', receiveDirectShareCodecRequest);
+  socket.on('direct-share-ended', receiveDirectShareEnded);
   socket.on('voice-signal', data => window.channelVoice?.receive(data));
   socket.on('voice-activity', data => window.channelVoice?.activity(data));
   socket.on('interaction', receiveInteraction);
@@ -192,7 +197,7 @@ async function reconnectJoin(deadline, previousChannel) {
 }
 function startReconnect() {
   if (reconnectPromise) return;
-  if(state.activeShareRelay||state.startingShare)void stopSharing();
+  if(state.activeShareRelay||state.startingShare||hasDirectShare())void stopSharing();
   const deadline = Date.now() + 5000;
   const previousChannel = state.channelId;
   const generation = reconnectGeneration;

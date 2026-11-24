@@ -1,0 +1,181 @@
+const { createDirectDecoder } = require('./direct-decoder.cjs');
+const { createDirectRtp } = require('./direct-rtp-playout.cjs');
+
+const PLAYOUT_DELAY_MS = 50;
+const MAX_VIDEO_QUEUE = 8;
+const MAX_VIDEO_IN_FLIGHT = 2;
+
+function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTexture, openNative) {
+  const videoQueue = [];
+  let closed = false, timer, audio, video, generation = 0, sequence = 0, formatGeneration = 0;
+  let waitingForKey = true, pending = 0, pendingAudio = 0, frameFormat, codecName;
+  let dropped = 0, droppedAudio = 0, queuePeak = 0, received = 0, decoded = 0, resets = 0;
+  let decoder = '等待首帧', lastKeyRequest = -Infinity;
+  let gpuEnabled=!!sendTexture, nativeStats, bufferMs, audioBufferMs;
+  const bridgeDelay = openNative ? 20 : PLAYOUT_DELAY_MS;
+  function release(frame) {
+    if (frame.texture) video.releaseTexture(frame.texture.handle);
+  }
+  function clearVideoQueue() {
+    for (const frame of videoQueue) release(frame);
+    dropped += videoQueue.length;
+    videoQueue.length = 0;
+  }
+
+  function askKey() {
+    const now = Date.now();
+    if (now - lastKeyRequest < 250) return;
+    lastKeyRequest = now;
+    requestKeyframe();
+  }
+  function reset(request = true) {
+    waitingForKey = true;
+    if (!openNative) generation++;
+    formatGeneration++;
+    resets++;
+    clearVideoQueue();
+    clearTimeout(timer);
+    timer = undefined;
+    port.postMessage({ kind:'reset', generation:formatGeneration });
+    if (request) askKey();
+  }
+  function deliver() {
+    clearTimeout(timer);
+    timer = undefined;
+    if (closed || pending >= MAX_VIDEO_IN_FLIGHT || !videoQueue.length) return;
+    const now = Date.now();
+    while (videoQueue.length > 1 && videoQueue[1].due <= now) {
+      release(videoQueue.shift());
+      dropped++;
+    }
+    const next = videoQueue[0];
+    if (next.due > now) {
+      timer = setTimeout(deliver, next.due - now);
+      return;
+    }
+    videoQueue.shift();
+    if (now - next.due > PLAYOUT_DELAY_MS) { dropped++; release(next); }
+    else {
+      pending++;
+      if (next.texture) sendTexture(next);
+      else port.postMessage(next);
+    }
+    if (videoQueue.length) deliver();
+  }
+
+  function audioFrame(frame) {
+    if (closed) return;
+    const due = frame.timestampUs / 1000 + bridgeDelay;
+    if (pendingAudio >= 5 || due < Date.now() - 20) { droppedAudio++; return; }
+    pendingAudio++;
+    port.postMessage({ kind:'audio', ...frame, due });
+  }
+
+  const receiver = openNative ? null : createDirectRtp(offer, {
+    requestKeyframe: askKey,
+    emit(unit) {
+      if (closed) return;
+      if (unit.kind === 'audio') {
+        audio ??= createDirectDecoder('opus', audioFrame, onFailure);
+        if (!audio.push(unit, 0)) droppedAudio++;
+        return;
+      }
+      received++;
+      if (unit.key && unit.codec) codecName = unit.codec;
+      if (unit.reset && !waitingForKey) reset(false);
+      if (waitingForKey && !unit.key) { dropped++; askKey(); return; }
+      if (!video.push(unit, generation)) {
+        dropped++;
+        if (!waitingForKey) reset();
+        else askKey();
+        return;
+      }
+      waitingForKey = false;
+    },
+  });
+  function videoFrame(frame) {
+    if (closed) return;
+    if (frame.generation !== generation || frame.texture && !gpuEnabled) { release(frame); return; }
+    if (!frame.format) { reset(!openNative); return; }
+    decoded++;
+    decoder = frame.texture ? 'FFmpeg · D3D11VA · GPU 共享纹理' : frame.flags & 1 ? 'FFmpeg · D3D11VA' : 'FFmpeg · 软件解码';
+    const signature = `${frame.width}x${frame.height}`;
+    if (frameFormat && frameFormat !== signature) {
+      formatGeneration++;
+      clearVideoQueue();
+      port.postMessage({ kind:'reset', generation:formatGeneration });
+    }
+    frameFormat = signature;
+    const due = frame.timestampUs / 1000 + bridgeDelay;
+    videoQueue.push({ ...frame, kind:'video', generation:formatGeneration, sequence:++sequence, due });
+    videoQueue.sort((a,b) => a.due-b.due);
+    if (videoQueue.length > MAX_VIDEO_QUEUE) { release(videoQueue.shift()); dropped++; }
+    queuePeak = Math.max(queuePeak, videoQueue.length);
+    deliver();
+  }
+  video = openNative ? openNative(frame => {
+    if (frame.stats) {
+      const intervalBuffer = prefix => {
+        const count = frame.stats[prefix + 'Count'] - (nativeStats?.[prefix + 'Count'] ?? 0);
+        const seconds = frame.stats[prefix + 'Seconds'] - (nativeStats?.[prefix + 'Seconds'] ?? 0);
+        return count > 0 && seconds >= 0 ? seconds * 1000 / count : undefined;
+      };
+      bufferMs = intervalBuffer('videoBuffer') ?? bufferMs;
+      audioBufferMs = intervalBuffer('audioBuffer') ?? audioBufferMs;
+      nativeStats = frame.stats;
+      publishStats();
+    } else if (frame.format === 3) {
+      audioFrame(frame);
+    } else if (!frame.format) {
+      videoFrame(frame);
+    } else {
+      received++;
+      if (frame.flags & 8) codecName = 'av01.0';
+      else codecName = 'avc1';
+      videoFrame(frame);
+    }
+  }) : createDirectDecoder(receiver.videoFormat, videoFrame, onFailure, gpuEnabled);
+  function acknowledgeVideo() { pending = Math.max(0, pending-1); deliver(); }
+  function publishStats() {
+    if (closed) return;
+    port.postMessage({
+      kind:'stats', received:nativeStats?.received ?? received, decoded, dropped, droppedAudio, queuePeak,
+      resets, decoder, codec:codecName, transport:openNative ? 'libwebrtc' : 'libdatachannel',
+      senderClock:nativeStats?.senderClock ?? receiver?.synchronized,
+      videoDrops:receiver?.videoDrops, nativeDrops:nativeStats?.dropped, bufferMs, audioBufferMs,
+    });
+  }
+  port.on('message', ({ data }) => {
+    if (closed) return;
+    if (data === 'video') acknowledgeVideo();
+    else if (data === 'audio') pendingAudio = Math.max(0, pendingAudio-1);
+    else if (data === 'stats') {
+      if (openNative) video.stats();
+      else publishStats();
+    }
+  });
+  port.start();
+  return {
+    packet:receiver?.push,
+    report:receiver?.report,
+    acknowledgeVideo,
+    releaseTexture:handle=>video.releaseTexture(handle),
+    disableGpu() {
+      if (!gpuEnabled) return;
+      gpuEnabled=false;
+      clearVideoQueue();
+      video.releaseTexture(0n);
+    },
+    close() {
+      closed = true;
+      clearTimeout(timer);
+      receiver?.close();
+      videoQueue.length = 0;
+      video.close();
+      audio?.close();
+      port.close();
+    },
+  };
+}
+
+module.exports = { createDirectDecodedPort };

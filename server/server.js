@@ -10,6 +10,7 @@ const proxyaddr = require('proxy-addr');
 const { normalizePeers } = require('./easytier-peers.cjs');
 const { cleanLolPingEndpoint } = require('./lolping-protocol.cjs');
 const { createChatStore } = require('./chat-store.cjs');
+const { createDirectShareSignaling } = require('./direct-share.cjs');
 const {normalizeNetwork,externalRelayStatus,privateIp,relayEndpoint}=require('./network-settings.cjs');
 
 function createSignalingServer({ stateFile = null, initialPeers = process.env.SCREENSH_EASYTIER_PEERS, trustedProxies = process.env.SCREENSH_TRUST_PROXY || 'loopback', disconnectGraceMs = 6000, presenceTtlMs = 45000, presenceSweepMs = 5000, temporaryChannelIdleMs = 300000 } = {}) {
@@ -268,12 +269,15 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
     });
   }
   const snapshot = () => ({ serverId: saved.serverId, serverName: saved.serverName, videoRelay:relayStatus(),networkSettings:{name:saved.networkSettings.name,dhcp:saved.networkSettings.dhcp,relayHost:saved.networkSettings.relayHost,relayPort:saved.networkSettings.relayPort,revision:saved.networkRevision}, lolping: 'easytier-udp-v1', channels: saved.channels.map(publicChannel), easytierPeers: saved.easytierPeers, passwordRequired: !!saved.password, serverIcon: imageRef(saved.serverIcon),
+    directShareSupported: true,
     serverStats: { users: members.size, maxUsers: 100, channels: saved.channels.length, uptimeMs: Math.max(0, performance.now() - uptimeStart), createdAt: saved.createdAt, serverTime: Date.now() },
     soundMembers: [...members.values(), ...[...disconnectedMembers.values()].map(record => record.user)].map(u => ({ memberId: u.memberId, channelId: u.channelId })),
     memberHistory: historicalMembers(),
     users: [...members].map(([socketId, u]) => ({ socketId, memberId: u.memberId, profileId: saved.memberHistory[u.key]?.id, name: u.name, virtualIp: u.virtualIp, videoRelay:u.isSharing&&u.relaySession?{...relayEndpoint(relay.status()),path:u.relaySession.path}:null,
-      channelId: u.channelId, channelJoinedOrder: u.channelJoinedOrder, lolpingEndpoint: u.lolpingEndpoint || null, isSharing: u.isSharing, shareAudio: u.isSharing ? u.shareAudio ?? null : null, voiceEnabled: !!u.voiceEnabled, voiceDeafened: !!u.voiceDeafened, voiceMuted: !!u.voiceMuted, microphoneMuted: !u.voiceEnabled || !!u.microphoneMuted, accompanimentActive: !!u.voiceEnabled && !!u.accompanimentActive, voiceSpeaking: !!u.voiceEnabled && !u.voiceMuted && (!u.microphoneMuted || !!u.accompanimentActive) && !!u.voiceSpeaking, watchingId: u.watchingId || null, role: role(u.key), avatar: imageRef(saved.userProfiles[u.key]?.avatar) })) });
+      channelId: u.channelId, channelJoinedOrder: u.channelJoinedOrder, lolpingEndpoint: u.lolpingEndpoint || null, isSharing: u.isSharing, directShare: !!(u.isSharing && u.directShare), shareAudio: u.isSharing ? u.shareAudio ?? null : null, voiceEnabled: !!u.voiceEnabled, voiceDeafened: !!u.voiceDeafened, voiceMuted: !!u.voiceMuted, microphoneMuted: !u.voiceEnabled || !!u.microphoneMuted, accompanimentActive: !!u.voiceEnabled && !!u.accompanimentActive, voiceSpeaking: !!u.voiceEnabled && !u.voiceMuted && (!u.microphoneMuted || !!u.accompanimentActive) && !!u.voiceSpeaking, watchingId: u.watchingId || null, role: role(u.key), avatar: imageRef(saved.userProfiles[u.key]?.avatar) })) });
+  const directSharing = createDirectShareSignaling({ members, io });
   const publish = () => {
+    directSharing.prune();
     for(const user of members.values())if(user.relaySession?.channelId!==user.channelId)delete user.relaySession;
     void relay.revalidate();
     syncTemporaryChannels();
@@ -296,6 +300,7 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
       }
     });
     const requireMember = () => { const u = members.get(socket.id); if (!u) throw new Error('请先进入服务器'); return u; };
+    directSharing.bind(socket, requireMember, handle);
     let endpointTokens = 10, lastEndpointRefill = Date.now();
     handle('lolping-enable', payload => {
       const u = requireMember();
@@ -671,6 +676,10 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
       if(sharing&&payload?.relayPath){if(!saved.videoRelayEnabled||!relay.status().ready||u.relaySession?.path!==payload.relayPath)throw Error('服务器转发会话已失效');}
       else delete u.relaySession;
       u.shareAudio = sharing && typeof payload?.shareAudio === 'boolean' ? payload.shareAudio : null;
+      u.directShare = sharing && payload?.directShare === true && !u.relaySession ? randomUUID() : null;
+      u.directCodec = u.directShare && ['h264','av1'].includes(payload.directCodec) ? payload.directCodec : null;
+      u.directCodecFallback = u.directCodec === 'av1' && payload.directCodecFallback === true;
+      u.directShareLimit = u.directShare && payload.directMulti === true ? 4 : 1;
       u.isSharing = sharing; publish(); return {};
     });
     function leave(unexpected = false) {

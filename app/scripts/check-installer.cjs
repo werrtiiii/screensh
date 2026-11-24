@@ -50,8 +50,10 @@ checkLocales(path.join(root,'locales'));
 checkLocales(path.join(resources,'app.asar.unpacked/node_modules/obs-studio-node'));
 for(const locale of ['en-US','zh-CN','zh-TW'])if(!fs.existsSync(path.join(root,'locales',locale+'.pak')))throw Error('Installer is missing '+locale+' language pack');
 for (const file of ['ScreenSh.exe', 'resources/screensh-updater.exe', 'resources/screensh-platform.exe', 'resources/mediamtx.yml', 'resources/easytier-core.exe','resources/easytier-cli.exe',
-  'resources/easytier-core-no-tun.exe', 'resources/mediamtx.exe', 'resources/screensh-process-audio.exe', 'resources/screensh-media-udp.exe', 'resources/lolping-hook-helper.exe', 'resources/wintun.dll', 'resources/Packet.dll',
+  'resources/easytier-core-no-tun.exe', 'resources/mediamtx.exe', 'resources/screensh-process-audio.exe', 'resources/screensh-media-udp.exe', 'resources/screensh-direct-decoder.exe', 'resources/screensh-shared-texture.node', 'resources/lolping-hook-helper.exe', 'resources/wintun.dll', 'resources/Packet.dll',
   'resources/app.asar.unpacked/node_modules/obs-studio-node/obs_studio_client.node',
+  'resources/app.asar.unpacked/node_modules/obs-studio-node/obs-plugins/64bit/screensh-scene-preview.dll',
+  ...require('./package-resources.cjs').directWebrtcResources.map(file => 'resources/' + file),
   ...['nvenc', 'amf', 'qsv'].map(vendor => `resources/app.asar.unpacked/node_modules/obs-studio-node/obs-${vendor}-test.exe`)]) {
   if (!fs.existsSync(path.join(root, file))) throw new Error(`Installer is missing ${file}`);
 }
@@ -66,6 +68,10 @@ if (process.argv.includes('--files-only')) {
   console.log('RELEASE_FILES_OK; runtime tests skipped by release request');
   process.exit(0);
 }
+const directWebrtc = spawnSync(path.join(resources, 'screensh-direct-webrtc.exe'), ['--self-test'], {
+  cwd:path.join(resources, 'app.asar.unpacked', 'node_modules', 'obs-studio-node'), windowsHide:true, timeout:15000,
+});
+if (directWebrtc.status !== 0) throw directWebrtc.error || Error(`Packaged libwebrtc receiver failed to load (${directWebrtc.status})`);
 const helper = spawnSync(path.join(resources,'lolping-hook-helper.exe'), ['--simulate'], {
   input: '{"type":"shutdown"}\n', windowsHide: true, encoding: 'utf8', timeout: 10000,
 });

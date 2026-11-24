@@ -6,7 +6,7 @@ function fixture() {
   const state = { roomId: 'room', channelId: 'main', serverUsers: [] };
   const roomUsers = new Map([['peer', { isSharing: true, virtualIp: '10.144.1.2' }], ['other', { isSharing: true, virtualIp: '10.144.1.3' }]]);
   function element() {
-    return { classList: { add() {}, remove() {} }, textContent: '', _html: '',
+    return { classList: { add() {}, remove() {}, toggle() {} }, setAttribute() {}, textContent: '', _html: '',
       set innerHTML(value) { this._html = value; this.video = value.includes('<video') ? { paused: true, srcObject: null, pause() { this.paused = true; }, async play() { this.paused = false; } } : null; },
       get innerHTML() { return this._html; }, querySelector() { return this.video; } };
   }
@@ -17,9 +17,14 @@ function fixture() {
     async start() { this.started = (this.started || 0) + 1; this.mediaTrack = { stopped: false, stop() { this.stopped = true; } }; this.track({ track: this.mediaTrack }); }
     close() { this.closed = true; this.pc.connectionState = 'closed'; }
   }
+  class DirectSession {
+    constructor(options) { Object.assign(this, options); this.fail = options.onFailure; sessions.push(this); }
+    async start() { this.connectionState = 'connected'; this.onConnected(); }
+    close() { this.closed = true; this.connectionState = 'closed'; }
+  }
   const context = { state, roomUsers, $, socket: { id: 'self', emit: (...args) => events.push(args) }, console,
-    document: { pictureInPictureElement: null }, MediaStream: Stream, WhepSession: Session,
-    getIceServers() {}, toast() {}, attachVideoStats: () => () => {}, attachLivePlayback: () => () => {}, attachWatchPresentation: () => ({ setStatus() {}, reset() {}, dispose() {} }),
+    document: { pictureInPictureElement: null }, MediaStream: Stream, WhepSession: Session, DirectWatchSession: DirectSession,
+    getIceServers() {}, toast() {}, attachVideoStats: () => () => {}, attachLivePlayback: () => () => {}, attachWatchPresentation: () => ({ setStatus() {}, reset() {}, ready() {}, dispose() {} }),
     watchNetwork: () => () => {},
     setTimeout: (fn, delay) => { const id = ++timerId; timers.set(id, { fn, delay }); return id; }, clearTimeout: id => timers.delete(id) };
   vm.createContext(context);
@@ -83,6 +88,20 @@ test('visible watch automatically reconnects after failure and ignores stale cal
   assert.equal(f.sessions.length,2); assert.equal(f.sessions[1].started,1);
   assert.equal(first.mediaTrack.stopped,true);
   first.fail(Error('late error')); assert.equal(f.timers.size,0); assert.equal(f.state.watchingId,'peer');
+  f.stopWatch();
+});
+test('a remote direct viewer rebuilds only its own session and ignores failure from the old one', async () => {
+  const f=fixture(); f.roomUsers.get('peer').directShare=true;
+  await f.displayRemoteVideo('peer');
+  const first=f.sessions[0];
+  first.fail(Error('transport lost'));
+  assert.equal(first.closed,true);
+  assert.equal(f.state.watchingId,'peer');
+  await fireNext(f);
+  assert.equal(f.sessions[1].connectionState,'connected');
+  first.fail(Error('old transport'));
+  assert.equal(f.timers.size,0);
+  assert.equal(f.state.watchingId,'peer');
   f.stopWatch();
 });
 test('brief disconnected state recovers without rebuilding; persistent disconnection retries', async () => {

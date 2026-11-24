@@ -33,7 +33,7 @@ function runtime(options={}) {
     async waitForOutput() {}
   }
   class FakeObs {
-    constructor() { obs = this; this.streaming = null; this.startCalls = 0; this.stopCalls = 0; }
+    constructor() { obs = this; this.streaming = null; this.startCalls = 0; this.stopCalls = 0; this.outputs = new Map(); }
     async start() {
       this.startCalls++;
       if (this.startError) throw this.startError;
@@ -47,6 +47,12 @@ function runtime(options={}) {
       if (this.stopError) throw this.stopError;
       this.streaming = null;
     }
+    async startOutput(id,config,url) {
+      if (this.startError) throw this.startError;
+      this.outputs.set(id,url);
+      this.streaming={};
+    }
+    async stopOutput(id) { this.outputs.delete(id);if(!this.outputs.size)this.streaming=null; }
   }
   const electron = {
     app: { commandLine:{appendSwitch(){},getSwitchValue(){return '';}}, isPackaged: false, getPath: () => '.', requestSingleInstanceLock: () => true, whenReady: () => ({ then: fn => fn() }), on() {} },
@@ -76,10 +82,30 @@ function runtime(options={}) {
   return {
     start: (extra={}) => handlers.get('start-sharing')({sender:context.mainSender}, {...config,...extra}),
     stop: () => handlers.get('stop-sharing')(),
+    stopOutput: id => handlers.get('stop-direct-share-output')({sender:context.mainSender},id),
     leave: () => handlers.get('leave-runtime')(),
     address: context.roomAddress, obs, media: processes.get('MediaMTX'), network: processes.get('EasyTier'),
   };
 }
+
+test('only-direct capture starts and stops without MediaMTX', async () => {
+  const r = runtime();
+  const directPeer = { id:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', virtualIp:'10.144.1.2' };
+  const second = { id:'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', virtualIp:'10.144.1.3' };
+  await r.start({directPeer});
+  await r.start({directPeer:second});
+  const url = r.obs.outputs.get(directPeer.id);
+  assert.equal(new URL(url).hostname,'127.0.0.1');
+  await r.stopOutput(directPeer.id);
+  await assert.rejects(fetch(url),/fetch failed/);
+  assert.deepEqual([...r.obs.outputs.keys()],[second.id]);
+  await r.stop();
+  assert.equal(r.obs.outputs.size,0);
+  r.obs.startError = Error('capture unavailable');
+  await assert.rejects(r.start({directPeer}),/capture unavailable/);
+  assert.equal(r.media.startCalls,0);
+  assert.equal(r.media.stopCalls,0);
+});
 
 test('relay connection failure takes precedence over the native generic output error and is preserved through cleanup',async()=>{
   let closed=0;const publisher={url:'http://127.0.0.1:12345/whip',startupError:Error('无法连接转发服务器，请房主检查转发地址、端口及 MediaMTX 是否运行'),close:async()=>{closed++;}};

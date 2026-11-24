@@ -13,6 +13,9 @@ const root = path.resolve(__dirname, "../..");
 app.setPath('userData', path.join(root, '.runtime-probe', `ui-${process.pid}`));
 app.on('window-all-closed', () => {});
 let stops = 0, captureConfig, attempts = 0, networkPeers;
+let directStarts = 0, previewStarts = 0, previewStops = 0;
+let rawPreviewStarts = 0, rawPreviewStops = 0;
+const directStops = [];
 let hardwareAcceleration = false;
 ipcMain.handle('voice-stop', () => true);
 for (const [name, value] of Object.entries({
@@ -28,11 +31,17 @@ ipcMain.handle('get-tunnel-mode',()=> 'tun');
 ipcMain.handle('start-easytier', (_event, _roomId, peers) => { networkPeers = peers; return '10.144.1.1'; });
 ipcMain.handle('get-screens', () => [{ id: 'window-test', type: 'window', name: 'Test window' }]);
 ipcMain.handle('start-sharing', (_event, config) => {
+  if (config.directPeer) { directStarts++; return { width:1280, height:720 }; }
   captureConfig = config;
   if (++attempts === 1) throw new Error('Synthetic startup failure');
   return { width: 1280, height: 720 };
 });
 ipcMain.handle('stop-sharing', () => { stops++; });
+ipcMain.handle('stop-direct-share-output',(_event,id)=>{directStops.push(id);});
+ipcMain.handle('start-local-share-preview',()=>{previewStarts++;});
+ipcMain.handle('stop-local-share-preview',()=>{previewStops++;});
+ipcMain.handle('open-local-scene-preview',()=>{rawPreviewStarts++;});
+ipcMain.handle('close-local-scene-preview',()=>{rawPreviewStops++;});
 ipcMain.handle('leave-runtime', () => {});
 ipcMain.handle('test-easytier-peer', (_event, peer) => {
   assert.equal(peer, 'tcp://example.com:11010');
@@ -170,6 +179,7 @@ app.whenReady().then(async () => {
       await until(() => $('#viewerNames').textContent.includes('暂无观众'));
       await peerRequest('start-sharing', {});
       await (await import('./media.js')).displayRemoteVideo(peer.id);
+      if (!$('#btnRawPreview').classList.contains('hidden')) throw new Error('Raw preview leaked into remote viewing');
       await until(() => $('#viewerNames').textContent.includes('Smoke'));
       $('.video-debug-button').click();
       await until(() => $('#videoDebugPanel').textContent.includes('等待视频数据'));
@@ -202,6 +212,67 @@ app.whenReady().then(async () => {
       await until(() => !$('#btnConfirmShare').disabled);
       if ($('#btnStopShare').classList.contains('hidden') || $('#videoContainer video')) throw new Error('Disabling automatic preview must keep sharing without a receiver');
       if (localStorage.getItem('autoPreview') !== 'false') throw new Error('Preview preference not saved');
+      $('#btnStopShare').click(); await until(() => !state.stoppingShare && !state.isSharing);
+      $('#preferDirectShare').checked = true;
+      $('#preferDirectShare').dispatchEvent(new Event('change', { bubbles:true }));
+      if (localStorage.getItem('preferDirectShare') !== 'true') throw new Error('Direct share preference not saved');
+      if (!$('#useServerRelayCheckbox').disabled) throw new Error('Server relay is available in direct-only mode');
+      $('#btnShare').click(); await until(() => $('.screen-item')); $('.screen-item').click();
+      state.directShareSupported = false;
+      await media.startScreenCapture();
+      if (state.isSharing) throw new Error('An unsupported server started conventional sharing');
+      state.directShareSupported = true;
+      state.selectedSourceType = 'obs';
+      await media.startScreenCapture();
+      if (state.isSharing) throw new Error('External OBS started conventional sharing');
+      state.selectedSourceType = 'window';
+      $('#btnConfirmShare').click();
+      await until(() => state.serverUsers.some(u => u.socketId === selfId && u.directShare) && state.isSharing);
+      peer.connect(); await new Promise(resolve => peer.once('connect', resolve));
+      await peerRequest('join-server', { userName:'Other', virtualIp:'10.144.1.2', identity:'b'.repeat(64), channelId:'main' });
+      await until(() => state.serverUsers.some(u => u.socketId === peer.id && u.channelId === 'main'));
+      const direct = await peerRequest('direct-share-watch', { target:selfId });
+      if (!direct.ok) throw new Error('Direct viewing could not reserve publisher');
+      await media.displayRemoteVideo(selfId);
+      if (!$('#videoContainer video')?.muted || state.watchingId !== selfId) throw new Error('Direct self preview unavailable');
+      const rawPreview=$('#btnRawPreview');
+      if (rawPreview.classList.contains('hidden') || rawPreview.getAttribute('aria-pressed') !== 'false')
+        throw new Error('Self preview mode button unavailable');
+      rawPreview.click();
+      await until(() => $('#videoContainer video')?.srcObject?.getVideoTracks().length && rawPreview.getAttribute('aria-pressed') === 'true');
+      if (!$('[data-live-mute]').classList.contains('hidden')) throw new Error('Raw preview shows audio controls');
+      rawPreview.click();
+      await until(() => !$('#videoContainer video')?.srcObject && rawPreview.getAttribute('aria-pressed') === 'false');
+      const extra = io($('#serverUrl').value, { transports:['websocket'], reconnection:false });
+      await new Promise(resolve => extra.once('connect', resolve));
+      const extraRequest = (event, payload) => extra.timeout(2000).emitWithAck(event, payload);
+      try {
+        const extraIdentity = { userName:'Second viewer', virtualIp:'10.144.1.3', identity:'c'.repeat(64), channelId:'main' };
+        const access = await extraRequest('check-access', extraIdentity);
+        const joined = await extraRequest('join-server', { ...extraIdentity, easytierPeers:access.easytierPeers });
+        if (!joined.ok) throw new Error(joined.message);
+        const next = await extraRequest('direct-share-watch', { target:selfId });
+        if (!next.ok || next.id === direct.id) throw new Error('Second viewer could not join an active direct share');
+        extra.emit('direct-share-fallback', { target:selfId });
+        await peerRequest('direct-share-end', { id:direct.id });
+        await until(() => state.serverUsers.some(u => u.socketId === selfId && u.isSharing && u.directShare));
+      } finally { await extraRequest('leave-server', {}); extra.disconnect(); }
+      $('#btnStopShare').click(); await until(() => !state.stoppingShare && !state.isSharing);
+      await peerRequest('start-sharing', { directShare:true, shareAudio:true });
+      await until(() => state.serverUsers.some(u => u.socketId === peer.id && u.directShare));
+      let attempts = 0;
+      const interruptDirect = ({ id }) => { attempts++; void peerRequest('direct-share-end', { id }); };
+      peer.on('direct-share-request', interruptDirect);
+      await media.displayRemoteVideo(peer.id);
+      await until(() => attempts >= 2 && state.watchingId === peer.id);
+      previewUrl = null;
+      await peerRequest('start-sharing', { shareAudio:true });
+      peer.off('direct-share-request', interruptDirect);
+      await until(() => state.serverUsers.some(u => u.socketId === peer.id && u.isSharing && !u.directShare));
+      if (previewUrl || state.watchingId) throw new Error('Direct viewing switched to MediaMTX');
+      await media.displayRemoteVideo(peer.id);
+      if (previewUrl !== 'http://10.144.1.2:8889/live/whep') throw new Error('Regular sharing cannot be watched');
+      await peerRequest('leave-server', {}); peer.disconnect();
       $('#btnLeave').click(); await until(() => $('#lobby').classList.contains('active'));
       if (localStorage.getItem('userName') !== 'Smoke' || localStorage.getItem('serverUrl') !== $('#serverUrl').value) throw new Error('Connection preferences not saved');
       $('#btnConnect').click(); await until(() => $('#room').classList.contains('active'));
@@ -214,8 +285,8 @@ app.whenReady().then(async () => {
       await until(() => document.querySelectorAll('.channel-button').length === 2 && $('#channelNameDisplay').textContent === '主频道');
       peer.connect(); await new Promise(resolve => peer.once('connect', resolve));
       await peerRequest('join-server', { userName: 'Other', virtualIp: '10.144.1.2', identity: 'b'.repeat(64) });
-      await until(() => document.querySelectorAll('#userList li').length === 2);
-      $('#userList li:last-child').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 200, clientY: 200 }));
+      await until(() => document.querySelectorAll('#userList li:not(.member-offline)').length === 2);
+      [...document.querySelectorAll('#userList li')].find(row => row.textContent.includes('Other')).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 200, clientY: 200 }));
       [...document.querySelectorAll('.context-menu button')].find(b => b.textContent === '踢出服务器').click();
       await until(() => document.querySelectorAll('#userList li:not(.member-offline)').length === 1 && !peer.connected);
       $('#btnServerPassword').click(); await until(() => $('#serverPasswordInput'));
@@ -268,6 +339,13 @@ app.whenReady().then(async () => {
     assert.equal(result.autoPreview, true);
     assert.equal(result.keepsSharing, true);
     assert.equal(captureConfig.sourceType, 'window');
+    assert.equal(directStarts,2);
+    assert.equal(new Set(directStops).size,2);
+    assert.equal(previewStarts,2);
+    assert.equal(previewStops,2);
+    assert.equal(rawPreviewStarts,1);
+    assert.equal(rawPreviewStops,1);
+    assert.equal(attempts,3,'direct-only mode must not start a conventional publisher');
     assert.equal(captureConfig.captureMethod, 'wgc');
     assert.equal(captureConfig.videoEncoder, 'amf');
     assert.equal(captureConfig.sourceId, 'window-test');
@@ -305,5 +383,9 @@ app.whenReady().then(async () => {
     require('fs').writeFileSync(path.join(root, '.runtime-probe', 'channels-lobby.png'), (await window.webContents.capturePage()).toPNG());
     console.log('UI_SMOKE_OK', JSON.stringify(result));
   } catch (error) { console.error(error.stack); process.exitCode = 1; }
-  finally { window?.destroy(); await new Promise(resolve => io.close(resolve)); app.exit(process.exitCode || 0); }
+  finally {
+    window?.destroy();
+    await new Promise(resolve => { io.close(resolve); server.closeAllConnections(); });
+    app.exit(process.exitCode || 0);
+  }
 });

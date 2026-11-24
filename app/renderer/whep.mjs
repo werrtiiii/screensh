@@ -1,13 +1,5 @@
 import { allowOpusStereo } from './voice-encoding.mjs';
-import { preferVideoReceiveLatency } from './video-latency.mjs';
-
-// Keep a moderate packet budget so NetEq can recover from jitter without
-// letting old share audio build up. Voice/standalone audio keep their policy.
-const liveAudioBuffer = {
-  rtcAudioJitterBufferMaxPackets: 12,
-  rtcAudioJitterBufferFastAccelerate: true,
-  rtcAudioJitterBufferMinDelayMs: 0,
-};
+import { liveAudioBuffer, preferVideoReceiveLatency, watchVideoDecode } from './video-latency.mjs';
 export class WhepSession {
   constructor(url, configuration, onTrack, onFailure, options = {}) {
     this.url = url; this.controller = new AbortController(); this.closed = false;
@@ -66,36 +58,9 @@ export class WhepSession {
     this.answered = true; this.flushCandidates();this.watchVideoStart();
   }
   watchVideoStart() {
-    if(this.audioOnly||typeof this.pc.getStats!=='function')return;
-    let connectedAt=null,pending=false,previous=null,lastProgress=null;
-    this.videoStartTimer=setInterval(async()=>{
-      if(this.closed||pending)return;
-      if(this.pc.connectionState!=='connected'){connectedAt=null;lastProgress=null;previous=null;return;}
-      connectedAt??=Date.now();pending=true;
-      try{
-        const report=await this.pc.getStats();if(this.closed)return;
-        const videos=[...report.values()].filter(row=>row.type==='inbound-rtp'&&row.kind==='video');
-        const video=videos.find(row=>row.framesDecoded>0);
-        if(video){
-          const time=Date.now();
-          if(!previous||previous.id!==video.id||video.framesDecoded!==previous.framesDecoded)lastProgress=time;
-          const bytesIncreasing=previous&&video.bytesReceived>previous.bytesReceived;
-          if(!bytesIncreasing)lastProgress=time;
-          // A static source can intentionally stop sending frames. Recover only
-          // when video RTP continues arriving but decoded frames stop advancing.
-          if(bytesIncreasing&&time-lastProgress>=this.videoStallTimeoutMs){
-            clearInterval(this.videoStartTimer);
-            this.onFailure(new Error('视频数据仍在接收但画面持续停滞，正在重新连接视频'));
-          }
-          previous={id:video.id,framesDecoded:video.framesDecoded,bytesReceived:video.bytesReceived};
-          return;
-        }
-        if(Date.now()-connectedAt>=this.videoStartupTimeoutMs){
-          clearInterval(this.videoStartTimer);
-          this.onFailure(new Error(videos.some(row=>row.bytesReceived>0)?'已收到视频数据但未能解码，重新连接视频以请求关键帧':'媒体已连接但未收到可播放的视频帧'));
-        }
-      }catch{}finally{pending=false;}
-    },1000);
+    if (this.audioOnly) return;
+    this.stopVideoWatch?.();
+    this.stopVideoWatch = watchVideoDecode(this.pc, this.onFailure, { startupMs:this.videoStartupTimeoutMs, stallMs:this.videoStallTimeoutMs });
   }
   flushCandidates() {
     if (!this.candidates.length || this.closed) return;
@@ -132,7 +97,7 @@ export class WhepSession {
   }
   close() {
     if(this.closing)return this.closing;
-    this.closed = true; clearTimeout(this.connectTimer);clearInterval(this.videoStartTimer);
+    this.closed = true; clearTimeout(this.connectTimer);this.stopVideoWatch?.();
     this.controller.abort(); this.pc.ontrack = null; this.pc.onicecandidate = null; this.pc.onconnectionstatechange = null;
     this.pc.close();
     // Keep no-TUN HTTP forwarding alive until MediaMTX receives the DELETE.

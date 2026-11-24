@@ -6,7 +6,7 @@ class ObsEngine {
   constructor(dataPath, onFailure = () => {}, publishUrl = 'http://127.0.0.1:8889/live/whip', isolatedHost = false) {
     this.dataPath = dataPath; this.onFailure = onFailure;
     this.publishUrl = publishUrl; this.isolatedHost = isolatedHost;
-    this.resources = []; this.initialized = false; this.hosted = false;
+    this.resources = []; this.outputs = new Map(); this.initialized = false; this.hosted = false;
   }
   init() {
     clearTimeout(this.idleTimer);
@@ -50,7 +50,7 @@ class ObsEngine {
   scheduleIdleShutdown() {
     clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
-      if (!this.streaming) this.shutdown();
+      if (!this.outputs.size) this.shutdown();
     }, 30000);
     this.idleTimer.unref?.();
   }
@@ -68,159 +68,204 @@ class ObsEngine {
   }
   async start(config) {
     if(this.pendingStop)await this.pendingStop;
-    if (this.streaming) throw new Error('OBS 正在共享');
+    if (this.outputs.size) throw new Error('OBS 正在共享');
+    return this.startOutput('main',config,this.publishUrl);
+  }
+  get streaming() { return [...this.outputs.values()].find(output=>output.started&&!output.stopping)?.stream ?? null; }
+  async prepare(config) {
     this.init();
     const generation = this.generation = (this.generation || 0) + 1;
     const o = this.osn;
-    try {
-      if (!o.ServiceFactory.types().includes('whip_custom')) throw new Error('当前 OBS 不包含 WHIP 服务插件');
-      let width = config.resolution === 'auto' ? 1920 : Number(config.resolution.split('x')[0]);
-      let height = config.resolution === 'auto' ? 1080 : Number(config.resolution.split('x')[1]);
-      const video = this.own(o.VideoFactory.create(), v => v.destroy());
-      const videoSettings = {
-        fpsNum: config.frameRate, fpsDen: 1, baseWidth: width, baseHeight: height,
-        outputWidth: width - width % 2, outputHeight: height - height % 2,
-        outputFormat: C.NV12, colorspace: C.CS709,
-        range: C.Partial, scaleType: C.Bicubic, fpsType: C.CommonFPS,
+    let width = config.resolution === 'auto' ? 1920 : Number(config.resolution.split('x')[0]);
+    let height = config.resolution === 'auto' ? 1080 : Number(config.resolution.split('x')[1]);
+    const video = this.own(o.VideoFactory.create(), v => v.destroy());
+    const videoSettings = {
+      fpsNum: config.frameRate, fpsDen: 1, baseWidth: width, baseHeight: height,
+      outputWidth: width - width % 2, outputHeight: height - height % 2,
+      outputFormat: C.NV12, colorspace: C.CS709,
+      range: C.Partial, scaleType: C.Bicubic, fpsType: C.CommonFPS,
+    };
+    video.video = videoSettings;
+    const source = this.own(this.createSource(config), s => s.release());
+    if (config.sourceType === 'window' && config.shareAudio && !o.InputFactory.types().includes('wasapi_process_output_capture')) {
+      throw new Error('当前系统或 OBS 不支持程序音频采集，请关闭共享音频后重试');
+    }
+    const scene = this.own(o.SceneFactory.create(`share-${Date.now()}`), s => s.release());
+    // Remove the scene item before releasing sources so capture is deactivated.
+    const item = this.own(scene.add(source), item => item.remove());
+    item.video = video;
+    item.visible = true;
+    item.streamVisible = true;
+    let resizeFilter;
+    // Fit the entire source into a stable output canvas, preserving aspect ratio.
+    const fit = () => {
+      if (!(source.width > 0 && source.height > 0)) return;
+      const scale = Math.min(width / source.width, height / source.height);
+      item.transformInfo = {
+        pos: { x: (width - source.width * scale) / 2, y: (height - source.height * scale) / 2 },
+        rot: 0, scale: { x: scale, y: scale }, alignment: 5,
+        boundsType: 0, boundsAlignment: 0, bounds: { x: 0, y: 0 },
       };
-      video.video = videoSettings;
-      const source = this.own(this.createSource(config), s => s.release());
-      if (config.sourceType === 'window' && config.shareAudio && !o.InputFactory.types().includes('wasapi_process_output_capture')) {
-        throw new Error('当前系统或 OBS 不支持程序音频采集，请关闭共享音频后重试');
+      // Keep the binding's individual transform properties in sync as well.
+      item.scale = { x: scale, y: scale };
+      item.position = { x: (width - source.width * scale) / 2, y: (height - source.height * scale) / 2 };
+    };
+    fit();
+    o.Global.setOutputSource(0, scene);
+    {
+      for (let i = 0; i < 20 && !(source.width > 0 && source.height > 0); i++) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        if (generation !== this.generation) throw new Error('共享已取消');
       }
-      const scene = this.own(o.SceneFactory.create(`share-${Date.now()}`), s => s.release());
-      // Remove the scene item before releasing sources so capture is deactivated.
-      const item = this.own(scene.add(source), item => item.remove());
-      item.video = video;
-      item.visible = true;
-      item.streamVisible = true;
-      let resizeFilter;
-      // Fit the entire source into a stable output canvas, preserving aspect ratio.
-      const fit = () => {
-        if (!(source.width > 0 && source.height > 0)) return;
-        const scale = Math.min(width / source.width, height / source.height);
-        item.transformInfo = {
-          pos: { x: (width - source.width * scale) / 2, y: (height - source.height * scale) / 2 },
-          rot: 0, scale: { x: scale, y: scale }, alignment: 5,
-          boundsType: 0, boundsAlignment: 0, bounds: { x: 0, y: 0 },
-        };
-        // Keep the binding's individual transform properties in sync as well.
-        item.scale = { x: scale, y: scale };
-        item.position = { x: (width - source.width * scale) / 2, y: (height - source.height * scale) / 2 };
-      };
+      if (!(source.width > 0 && source.height > 0)) {
+        throw new Error(config.sourceType === 'window'
+          ? '无法读取窗口尺寸，请确保窗口未最小化，并重新选择共享源'
+          : '无法读取显示器尺寸，请在房间设置中将整屏采集方式切换为 WGC 或自动后重试；远程桌面断开、锁屏也可能影响采集');
+      }
+      if (config.resolution === 'auto') {
+        width = source.width; height = source.height;
+        video.video = { ...videoSettings, baseWidth: width, baseHeight: height, outputWidth: width - width % 2, outputHeight: height - height % 2 };
+      }
       fit();
-      o.Global.setOutputSource(0, scene);
-      {
-        for (let i = 0; i < 20 && !(source.width > 0 && source.height > 0); i++) {
-          await new Promise(resolve => setTimeout(resolve, 100));
-          if (generation !== this.generation) throw new Error('共享已取消');
+    }
+    // Keep the encoded canvas stable while fitting window resizes into it.
+    if (config.sourceType === 'window') {
+      let lastWidth = source.width, lastHeight = source.height;
+      const timer = setInterval(() => {
+        if (source.width > 0 && source.height > 0 && (source.width !== lastWidth || source.height !== lastHeight)) {
+          lastWidth = source.width; lastHeight = source.height; fit();
         }
-        if (!(source.width > 0 && source.height > 0)) {
-          throw new Error(config.sourceType === 'window'
-            ? '无法读取窗口尺寸，请确保窗口未最小化，并重新选择共享源'
-            : '无法读取显示器尺寸，请在房间设置中将整屏采集方式切换为 WGC 或自动后重试；远程桌面断开、锁屏也可能影响采集');
-        }
-        if (config.resolution === 'auto') {
-          width = source.width; height = source.height;
-          video.video = { ...videoSettings, baseWidth: width, baseHeight: height, outputWidth: width - width % 2, outputHeight: height - height % 2 };
-        }
-        fit();
-      }
-      // Keep the encoded canvas stable while fitting window resizes into it.
-      if (config.sourceType === 'window') {
-        let lastWidth = source.width, lastHeight = source.height;
-        const timer = setInterval(() => {
-          if (source.width > 0 && source.height > 0 && (source.width !== lastWidth || source.height !== lastHeight)) {
-            lastWidth = source.width; lastHeight = source.height; fit();
-          }
-        }, 250);
-        timer.unref?.(); this.own(timer, clearInterval);
-      }
-      if (config.sourceType === 'voice') {
-        const mic = this.own(o.InputFactory.create('wasapi_input_capture', `microphone-${Date.now()}`, {
-          device_id: config.microphoneId || 'default',
-          // Use OBS timestamps instead of the capture device's timestamps.
-          use_device_timing: false,
-        }), s => s.release());
-        // This bundled binding reads back zero after assigning mic.volume = 1.
-        // Use the native fader's linear multiplier and verify unity gain.
-        const fader = this.own(o.FaderFactory.create(0), f => { f.detach(); f.destroy(); });
-        fader.attach(mic); fader.mul = 1;
-        if (Math.abs(mic.volume - 1) > 0.001) throw new Error('OBS 麦克风音量初始化失败');
-        mic.muted = false; mic.audioMixers = 1;
-        o.Global.setOutputSource(1, mic);
-        if (process.env.SCREENSH_VOICE_DEBUG === '1') console.log('MIC_CONFIG', JSON.stringify({ settings: mic.settings, muted: mic.muted, enabled: mic.enabled, volume: mic.volume, mixers: mic.audioMixers, audio: o.AudioFactory.audioContext, legacy: o.AudioFactory.legacySettings }));
-      } else if (config.sourceType === 'accompaniment') {
-        const processAudio = config.sourceId !== '__system__';
-        if (processAudio && !o.InputFactory.types().includes('wasapi_process_output_capture')) throw new Error('当前系统不支持程序音频采集，请选择全部音源或更新 Windows');
-        const audio = this.own(o.InputFactory.create(processAudio ? 'wasapi_process_output_capture' : 'wasapi_output_capture', `accompaniment-${Date.now()}`, processAudio ? { window: config.sourceId, priority: 0 } : { device_id: 'default', use_device_timing: false }), s => s.release());
-        const fader = this.own(o.FaderFactory.create(0), f => { f.detach(); f.destroy(); }); fader.attach(audio); fader.mul = 1;
-        audio.muted = false; audio.audioMixers = 1; o.Global.setOutputSource(1, audio);
-      } else if (config.shareAudio) {
-        // Keep window audio isolated from desktop loopback. Never fall back to system audio.
-        const isWindow = config.sourceType === 'window';
-        const audio = this.own(o.InputFactory.create(isWindow ? 'wasapi_process_output_capture' : 'wasapi_output_capture', `audio-${Date.now()}`, isWindow ? { window: config.sourceId, priority: 0 } : { device_id: 'default' }), s => s.release());
-        o.Global.setOutputSource(1, audio);
-      }
-      const { recommendedVideoBitrate } = await import('../renderer/video-bitrate.mjs');
-      if (generation !== this.generation) throw new Error('共享已取消');
-      const bitrate = config.maxBitrate || recommendedVideoBitrate(width, height, config.frameRate);
-      const encoder = config.videoEncoder || 'x264';
-      const { createVideoEncoder } = require('./video-encoder');
-      const ve = this.own(createVideoEncoder(o.VideoEncoderFactory, encoder,
-        require('./video-encoding.cjs').videoEncoderSettings(encoder, bitrate, config.frameRate), `screen-${Date.now()}`), e => e.release());
-      this.videoEncoder = ve;
-      // The streaming API requires an audio encoder even when the source is silent.
-      const ae = this.own(o.AudioEncoderFactory.create('ffmpeg_opus', `opus-${Date.now()}`), e => e.release());
-      ae.bitrate = config.audioBitrate;
-      const service = this.own(o.ServiceFactory.create('whip_custom', `whip-${Date.now()}`, { server: this.publishUrl }), s => o.ServiceFactory.destroy(s));
-      const stream = this.streaming = o.SimpleStreamingFactory.create();
-      stream.service = service; stream.video = video; stream.videoEncoder = ve; stream.audioEncoder = ae;
-      this.outputStopped=false;
-      await new Promise((resolve, reject) => {
-        let started = false;
-        const timer = setTimeout(() => done(new Error('OBS 推流启动超时')), 15000);
-        const done = error => { clearTimeout(timer); this.cancelStart = null; error ? reject(error) : resolve(); };
-        this.cancelStart = () => done(new Error('OBS 推流已取消'));
-        stream.signalHandler = signal => {
-          if(signal.signal==='stop'&&this.streaming===stream){this.outputStopped=true;this.stopOutputWaiter?.();}
-          if (generation !== this.generation) return;
-          console.log('[OBS]', signal);
-          if (signal.signal === 'start') { started = true; done(); }
-          if (signal.signal === 'stop') {
-            const message = signal.error || `OBS 推流已停止 (${signal.code})`;
-            if (!started) done(new Error(message));
-            else if (!this.stopping) this.onFailure(message);
-          }
-        };
-        try { stream.start(); } catch (error) { done(error); }
-      });
-      return { width, height, bitrate };
+      }, 250);
+      timer.unref?.(); this.own(timer, clearInterval);
+    }
+    if (config.sourceType === 'voice') {
+      const mic = this.own(o.InputFactory.create('wasapi_input_capture', `microphone-${Date.now()}`, {
+        device_id: config.microphoneId || 'default',
+        // Use OBS timestamps instead of the capture device's timestamps.
+        use_device_timing: false,
+      }), s => s.release());
+      // This bundled binding reads back zero after assigning mic.volume = 1.
+      // Use the native fader's linear multiplier and verify unity gain.
+      const fader = this.own(o.FaderFactory.create(0), f => { f.detach(); f.destroy(); });
+      fader.attach(mic); fader.mul = 1;
+      if (Math.abs(mic.volume - 1) > 0.001) throw new Error('OBS 麦克风音量初始化失败');
+      mic.muted = false; mic.audioMixers = 1;
+      o.Global.setOutputSource(1, mic);
+      if (process.env.SCREENSH_VOICE_DEBUG === '1') console.log('MIC_CONFIG', JSON.stringify({ settings: mic.settings, muted: mic.muted, enabled: mic.enabled, volume: mic.volume, mixers: mic.audioMixers, audio: o.AudioFactory.audioContext, legacy: o.AudioFactory.legacySettings }));
+    } else if (config.sourceType === 'accompaniment') {
+      const processAudio = config.sourceId !== '__system__';
+      if (processAudio && !o.InputFactory.types().includes('wasapi_process_output_capture')) throw new Error('当前系统不支持程序音频采集，请选择全部音源或更新 Windows');
+      const audio = this.own(o.InputFactory.create(processAudio ? 'wasapi_process_output_capture' : 'wasapi_output_capture', `accompaniment-${Date.now()}`, processAudio ? { window: config.sourceId, priority: 0 } : { device_id: 'default', use_device_timing: false }), s => s.release());
+      const fader = this.own(o.FaderFactory.create(0), f => { f.detach(); f.destroy(); }); fader.attach(audio); fader.mul = 1;
+      audio.muted = false; audio.audioMixers = 1; o.Global.setOutputSource(1, audio);
+    } else if (config.shareAudio) {
+      // Keep window audio isolated from desktop loopback. Never fall back to system audio.
+      const isWindow = config.sourceType === 'window';
+      const audio = this.own(o.InputFactory.create(isWindow ? 'wasapi_process_output_capture' : 'wasapi_output_capture', `audio-${Date.now()}`, isWindow ? { window: config.sourceId, priority: 0 } : { device_id: 'default' }), s => s.release());
+      o.Global.setOutputSource(1, audio);
+    }
+    const { recommendedVideoBitrate } = await import('../renderer/video-bitrate.mjs');
+    if (generation !== this.generation) throw new Error('共享已取消');
+    const bitrate = config.maxBitrate || recommendedVideoBitrate(width, height, config.frameRate);
+    return {video,result:{width,height,bitrate}};
+  }
+  prepareEncoders(config, bitrate) {
+    const o = this.osn;
+    if (!o.ServiceFactory.types().includes('whip_custom')) throw new Error('当前 OBS 不包含 WHIP 服务插件');
+    const encoder = config.videoEncoder || 'x264';
+    const { createVideoEncoder } = require('./video-encoder');
+    const ve = this.own(createVideoEncoder(o.VideoEncoderFactory, encoder,
+      require('./video-encoding.cjs').videoEncoderSettings(encoder, bitrate, config.frameRate), `screen-${Date.now()}`), e => e.release());
+    this.videoEncoder = ve;
+    // The streaming API requires an audio encoder even when the source is silent.
+    const ae = this.own(o.AudioEncoderFactory.create('ffmpeg_opus', `opus-${Date.now()}`), e => e.release());
+    ae.bitrate = config.audioBitrate;
+    return {ve,ae};
+  }
+  async startPreview(id, config) {
+    if (this.pendingStop) await this.pendingStop;
+    if (this.preview) throw Error('已有本机画面订阅');
+    this.preview = id;
+    try {
+      const {result} = await (this.preparing ||= this.prepare(config));
+      if (this.preview !== id) throw Error('本机预览已取消');
+      return result;
     } catch (error) {
-      await this.stopAndWait();
-      // Output failures also include network, WHIP and authentication errors.
-      // Encoder creation already reports its own specific hardware failure.
+      await this.stopPreview(id);
       throw error;
     }
   }
-  stopAndWait() {
-    if(this.pendingStop)return this.pendingStop;
-    this.pendingStop=(async()=>{
-      this.generation=(this.generation||0)+1;this.stopping=true;this.cancelStart?.();
-      const stream=this.streaming;
-      if(stream&&!this.outputStopped){
-        // Native destroy joins the WHIP network thread. Let JS keep serving its
-        // final HTTP requests until the native output reports that it stopped.
-        await new Promise(resolve=>{
-          let finished=false;const done=()=>{if(finished)return;finished=true;clearTimeout(timer);resolve();};
-          const timer=setTimeout(done,8000);
-          this.stopOutputWaiter=done;
-          try{stream.stop(true);}catch{done();}
-        });
+  async stopPreview(id) {
+    if (this.preview !== id) return;
+    this.preview = null;
+    if (!this.outputs.size) this.releaseCapture();
+  }
+  async startOutput(id,config,url) {
+    if (this.pendingStop) await this.pendingStop;
+    if (this.outputs.has(id)) throw Error('OBS 输出已存在');
+    const output = {};
+    this.outputs.set(id,output);
+    try {
+      const {video,result} = await (this.preparing ||= this.prepare(config));
+      if (this.outputs.get(id) !== output || output.stopping) throw Error('OBS 推流已取消');
+      const o = this.osn;
+      const {ve,ae} = this.encoders ??= this.prepareEncoders(config, result.bitrate);
+      const service = output.service = o.ServiceFactory.create('whip_custom',`whip-${id}-${Date.now()}`,{server:url});
+      const stream = output.stream = o.SimpleStreamingFactory.create();
+      stream.service = service; stream.video = video; stream.videoEncoder = ve; stream.audioEncoder = ae;
+      if (id !== 'main') {
+        const reconnect = o.ReconnectFactory.create();
+        reconnect.enabled = false;
+        stream.reconnect = reconnect;
       }
-      this.stopOutputWaiter=null;await new Promise(resolve=>setImmediate(resolve));this.stop();
-    })().finally(()=>{this.pendingStop=null;});
-    return this.pendingStop;
+      await new Promise((resolve,reject)=>{
+        const done = error => { clearTimeout(timer); output.cancel = null; error ? reject(error) : resolve(); };
+        const timer = setTimeout(()=>done(Error('OBS 推流启动超时')),15000);
+        output.cancel = () => done(Error('OBS 推流已取消'));
+        stream.signalHandler = signal => {
+          console.log('[OBS]',signal);
+          if (signal.signal === 'start') { output.started = true; done(); }
+          if (signal.signal === 'stop') {
+            output.stopped = true; output.drained?.();
+            const message = signal.error || `OBS 推流已停止 (${signal.code})`;
+            if (!output.started) done(Error(message));
+            else if (!output.stopping) this.onFailure(message,id);
+          }
+        };
+        try { stream.start(); } catch (error) { output.stopped = true; done(error); }
+      });
+      return result;
+    } catch (error) {
+      await this.stopOutput(id);
+      throw error;
+    }
+  }
+  stopOutput(id) {
+    const output = this.outputs.get(id);
+    if (!output) return Promise.resolve();
+    if (output.stopping) return output.stopping;
+    output.stopping = (async()=>{
+      await this.preparing?.catch(()=>{});
+      output.cancel?.();
+      // WHIP DELETE can run while native OBS drains its network thread.
+      if (output.stream&&!output.stopped) await new Promise(resolve=>{
+        const done=()=>{clearTimeout(timer);output.drained=null;resolve();};
+        const timer=setTimeout(done,8000);
+        output.drained=done;
+        try { output.stream.stop(true); } catch { done(); }
+      });
+      await new Promise(resolve=>setImmediate(resolve));
+      if (this.outputs.get(id) !== output) return;
+      this.outputs.delete(id);
+      this.destroyOutput(output);
+      if (!this.outputs.size && !this.preview) this.releaseCapture();
+    })();
+    return output.stopping;
+  }
+  stopAndWait() {
+    return this.pendingStop ||= Promise.all([...this.outputs.keys()].map(id=>this.stopOutput(id))
+      .concat(this.preview ? this.stopPreview(this.preview) : []))
+      .finally(()=>{this.pendingStop=null;});
   }
   stats() {
     if (!this.streaming || !this.videoEncoder) return null;
@@ -229,21 +274,40 @@ class ObsEngine {
       renderFrames: this.osn.Global.totalFrames, laggedFrames: this.osn.Global.laggedFrames,
       fps: this.osn.Global.currentFrameRate };
   }
+  updateVideoBitrate(bitrate) {
+    if (!this.videoEncoder || !this.streaming) throw Error('直连视频编码器尚未启动');
+    this.videoEncoder.update({ ...this.videoEncoder.settings, bitrate });
+    return this.videoEncoder.settings.bitrate === bitrate;
+  }
+  outputFrameCount(id) {
+    const output=this.outputs.get(id);
+    return output?.started && !output.stopping && !output.stopped ? output.stream?.totalFrames : undefined;
+  }
   stop() {
-    this.generation = (this.generation || 0) + 1;
-    this.stopping = true;
-    this.cancelStart?.();
+    for (const output of this.outputs.values()) {
+      output.cancel?.();
+      this.destroyOutput(output);
+    }
+    this.outputs.clear();
+    this.preview = null;
+    this.releaseCapture();
+  }
+  destroyOutput(output) {
+    if (output.stream) {
+      try { if (!output.stopped && !output.stopping) output.stream.stop(true); } catch (e) { console.error('[OBS cleanup]',e.message); }
+      try { this.osn.SimpleStreamingFactory.destroy(output.stream); } catch (e) { console.error('[OBS cleanup]',e.message); }
+    }
+    if (output.service) try { this.osn.ServiceFactory.destroy(output.service); } catch (e) { console.error('[OBS cleanup]',e.message); }
+  }
+  releaseCapture() {
+    this.generation = (this.generation||0)+1;
+    this.preparing = null;
+    this.encoders = null;
     const o = this.osn;
     this.videoEncoder = null;
     const attempt = fn => { try { fn(); } catch (e) { console.error('[OBS cleanup]', e.message); } };
-    if (this.streaming) {
-      const stream = this.streaming; this.streaming = null;
-      if(!this.outputStopped)attempt(() => stream.stop(true));
-      attempt(() => o.SimpleStreamingFactory.destroy(stream));
-    }
     if (this.initialized) for (const channel of [0, 1]) attempt(() => o.Global.setOutputSource(channel, null));
     while (this.resources.length) attempt(this.resources.pop());
-    this.stopping = false;
     if (this.initialized) this.scheduleIdleShutdown();
   }
   shutdown() {

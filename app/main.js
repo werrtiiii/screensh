@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, screen, Tray, Menu, nativeImage, safeStorage, desktopCapturer } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, Tray, Menu, nativeImage, safeStorage, desktopCapturer, utilityProcess, MessageChannelMain } = require('electron');
 const { shell } = require('electron');
 ipcMain.handle('download-chat-file',(event,value)=>{
   requireMainWindow(event);const url=new URL(value);
@@ -60,6 +60,7 @@ function getUpdater() {
 let mainWindow, obs, virtualIp, generation = 0, quitting = false;
 let trayController, quitReady = false, quitPromise;
 let shareStart = null, shareStop = null, shareCleanup = null, runtimeLeave = null;
+let directOutputs;
 const resource = name => path.join(app.isPackaged ? process.resourcesPath : path.join(__dirname, "./res"), name);
 const audioTiming=require('./main/audio-timing.cjs').createAudioTiming({exe:resource('screensh-media-udp.exe'),getProcesses:()=>app.getAppMetrics()});
 ipcMain.handle('set-voice-timing',(event,active)=>{requireMainWindow(event);return audioTiming.setActive(active);});
@@ -114,6 +115,18 @@ let easytierRpc=null;
 const {allocateRpcPortal,createMemberRoutes}=require('./main/member-routes.cjs');
 const memberRoutes=createMemberRoutes({exe:resource('easytier-cli.exe'),getContext:()=>easytier.child?.exitCode===null&&virtualIp?easytierRpc:null});
 const tunnelForwarder=require('./main/tunnel-forwarder.cjs').createTunnelForwarder({exe:resource('easytier-cli.exe'),getContext:()=>easytier.child?.exitCode===null&&virtualIp?easytierRpc:null});
+const nativeDirectWatch=require('./main/native-direct-watch.cjs').createNativeDirectWatch({utilityProcess,MessageChannelMain,forwarder:tunnelForwarder});
+ipcMain.handle('open-native-direct-watch',(event,{id,sdp,host}={})=>{
+  requireMainWindow(event);
+  const {isPrivateVirtualIp}=require('./main/virtual-address.cjs');
+  const local=host==='127.0.0.1'&&directOutputs?.isLocal(id);
+  if(process.platform!=='win32'||runtimeLeave||quitting||!virtualIp||(!local&&!isPrivateVirtualIp(host))||
+    typeof id!=='string'||!(/^[a-f0-9-]{36}$/i.test(id))||typeof sdp!=='string'||sdp.length>65536)throw Error('原生直连不可用');
+  return nativeDirectWatch.open({id,sdp,host,virtualIp:local?host:virtualIp,noTun:!local&&!!easytierRpc?.noTun,sender:event.sender});
+});
+ipcMain.handle('close-native-direct-watch',(event,id)=>{
+  requireMainWindow(event);if(typeof id==='string')nativeDirectWatch.close(id);
+});
 const memberProbe=require('./main/member-probe.cjs').createMemberProbe({getContext:()=>easytier.child?.exitCode===null&&virtualIp?easytierRpc:null,forwarder:tunnelForwarder});
 const memberLatency=require('./main/member-latency.cjs').createMemberLatency({getContext:()=>easytier.child?.exitCode===null&&virtualIp?easytierRpc:null,probe:memberProbe,pinger:memberPinger,routes:memberRoutes});
 ipcMain.handle('get-tunnel-mode',event=>{requireMainWindow(event);return easytierRpc?.noTun?'no-tun':'tun';});
@@ -208,7 +221,10 @@ require('./main/realtime-policy.cjs').configureRealtimeScheduling(app.commandLin
 
 function createWindow() {
   Menu.setApplicationMenu(null);
-  obs = new ObsEngine(path.join(app.getPath('userData'), 'obs'), failure, 'http://127.0.0.1:8889/live/whip', true);
+  obs = new ObsEngine(path.join(app.getPath('userData'), 'obs'), (message,id) => {
+    if (directOutputs?.active) directOutputs.fail(id,message);
+    else failure(message);
+  }, 'http://127.0.0.1:8889/live/whip', true);
   const nativeGlass = process.platform === 'win32' && Number(os.release().split('.')[2]) >= 22621;
   const windowState=createWindowState({file:path.join(app.getPath('userData'),'window-state.json'),screen});
   const savedWindow=windowState.read();
@@ -338,15 +354,20 @@ function checkCleanup(results, labels) {
 }
 function stopShareResources() {
   if (shareCleanup) return shareCleanup;
+  const direct=directOutputs?.active;
   // Keep WHIP/UDP endpoints alive until publishers finish their DELETE/stop.
   // Every resource is still released even if one of the publishers fails.
   shareCleanup=Promise.allSettled([
-    Promise.resolve().then(()=>obs?.stopAndWait?obs.stopAndWait():obs?.stop()),
+    Promise.resolve().then(async()=>{
+      const results = await Promise.allSettled([localScenePreview?.close(), directOutputs?.stop()]);
+      if (!direct) await (obs?.stopAndWait ? obs.stopAndWait() : obs?.stop());
+      checkCleanup(results, ['本机预览','直连输出']);
+    }),
     Promise.resolve().then(()=>externalObs.stop()),
   ]).then(async publishers=>{
     const publisher=relayPublisher;relayPublisher=null;
     const resources=await Promise.allSettled([
-      Promise.resolve().then(()=>mediamtx.stop()),
+      Promise.resolve().then(()=>{ if (!direct || mediamtx.child) return mediamtx.stop(); }),
       Promise.resolve().then(async()=>{const pacer=sharePacer;sharePacer=null;await pacer?.stop();}),
       Promise.resolve().then(()=>publisher?.close()),
     ]);
@@ -364,13 +385,27 @@ function stopShare() {
     .finally(() => { shareStop = null; });
   return shareStop;
 }
+function getDirectOutputs() {
+  return directOutputs ||= require('./main/direct-share-outputs.cjs').createDirectShareOutputs(obs,(channel,payload)=>{
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel,payload);
+  },tunnelForwarder);
+}
 ipcMain.handle('start-sharing', async (event, config) => {
   requireMainWindow(event);
   validateConfig(config);
+  if (shareStop && config.directPeer) throw Error('共享正在停止');
   if (shareStop) await shareStop;
   if (runtimeLeave || quitting) throw new Error('正在退出，请稍候');
   if (!virtualIp) throw new Error('请先加入房间');
-  if (shareStart || obs.streaming || externalObs.active) throw new Error('共享正在启动或已启动');
+  if (shareStart || obs.outputs.has('main') || externalObs.active) throw new Error('共享正在启动或已启动');
+  if (config.directPeer) {
+    const peer = config.directPeer;
+    const { isPrivateVirtualIp } = require('./main/virtual-address.cjs');
+    if (config.videoRelay || config.sourceType === 'obs' || !isPrivateVirtualIp(peer.virtualIp) ||
+      peer.virtualIp === virtualIp || typeof peer.id !== 'string' || !/^[a-f0-9-]{36}$/.test(peer.id)) throw Error('无效的直连会话');
+    return getDirectOutputs().start({ peer, config, virtualIp, noTun:!!easytierRpc?.noTun });
+  }
+  if (directOutputs?.active) throw Error('请先停止直连共享');
   const current = ++generation;
   shareStart = (async () => {
     try {
@@ -410,9 +445,48 @@ ipcMain.handle('start-sharing', async (event, config) => {
   return shareStart;
 });
 ipcMain.handle('stop-sharing', stopShare);
+ipcMain.handle('direct-share-local-answer', (event, payload) => {
+  requireMainWindow(event); directOutputs?.accept(payload || {});
+});
+ipcMain.handle('stop-direct-share-output', (event,id) => {
+  requireMainWindow(event); return directOutputs?.stopOutput(id);
+});
+ipcMain.handle('update-direct-share-bitrate', (event, bitrate) => {
+  requireMainWindow(event);
+  if (!directOutputs?.active || shareStop || !Number.isInteger(bitrate) || bitrate < 100 || bitrate > 10000)
+    throw Error('无法调整直连共享码率');
+  return obs.updateVideoBitrate(bitrate);
+});
+let localScenePreview;
+ipcMain.handle('open-local-scene-preview', (event, id, config) => {
+  requireMainWindow(event); validateConfig(config);
+  if (runtimeLeave || quitting || shareStop || !virtualIp || shareStart || externalObs.active ||
+    config.sourceType === 'obs' || typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw Error('无法订阅本机共享画面');
+  localScenePreview ??= require('./main/local-scene-preview.cjs').createLocalScenePreview(obs);
+  return localScenePreview.open({id,config,sender:event.sender});
+});
+ipcMain.handle('close-local-scene-preview', (event,id) => {
+  requireMainWindow(event);
+  if (typeof id === 'string') return localScenePreview?.close(id);
+});
+ipcMain.handle('start-local-share-preview', (event, id, config) => {
+  requireMainWindow(event); validateConfig(config);
+  if (runtimeLeave || quitting || shareStop || !virtualIp || shareStart || obs.outputs.has('main') || externalObs.active || config.sourceType === 'obs' ||
+    typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw Error('无法启动本机预览');
+  const loopback = '127.0.0.1';
+  return getDirectOutputs().start({ peer:{id,virtualIp:loopback},config,virtualIp:loopback,local:true });
+});
+ipcMain.handle('answer-local-share-preview', (event, payload) => {
+  requireMainWindow(event); directOutputs?.accept(payload || {});
+});
+ipcMain.handle('stop-local-share-preview', (event,id) => {
+  requireMainWindow(event);
+  if (typeof id === 'string') return directOutputs?.stopOutput(id);
+});
 function leaveRuntime() {
   if (runtimeLeave) return runtimeLeave;
   // Invalidate room access before any asynchronous cleanup can fail.
+  nativeDirectWatch.close();
   const forwardCleanup=memberProbe.stop().then(()=>tunnelForwarder.clear());
   virtualIp = null;
   runtimeLeave = Promise.allSettled([
@@ -465,7 +539,7 @@ function enterMain(){
     try{
       const bin=path.dirname(require.resolve('obs-studio-node/package.json')).replace(/([\\/])app\.asar(?=[\\/])/, '$1app.asar.unpacked');
       const {cleanupVoiceHosts}=require('./main/obs-host-path');
-      void Promise.all(['obs','voice-obs','accompaniment-obs'].map(profile=>cleanupVoiceHosts(bin,path.join(app.getPath('userData'),profile))));
+      void Promise.all(['obs','obs-preview','voice-obs','accompaniment-obs'].map(profile=>cleanupVoiceHosts(bin,path.join(app.getPath('userData'),profile))));
     }catch(error){console.warn('[OBS host cleanup]',error.message);}
 }
 

@@ -13,10 +13,10 @@ const name = `ScreenSh-${manifest.version}-win-x64-${stamp}`;
 const dist = path.join(root, 'dist');
 const output = path.join(dist, name);
 if (fs.existsSync(output)) throw new Error(`输出目录已存在：${output}`);
-const runtime = path.dirname(require.resolve('electron/package.json'));
+const runtime = path.dirname(require('electron'));
 const nativeResources = collectResources(path.join(root, 'res'));
 const rcedit = path.join(path.dirname(require.resolve('rcedit/package.json')), 'bin', 'rcedit-x64.exe');
-for (const file of [path.join(runtime, 'dist', 'electron.exe'), rcedit]) {
+for (const file of [path.join(runtime, 'electron.exe'), rcedit]) {
   if (!fs.existsSync(file)) throw new Error('Missing packaging tool: ' + file);
 }
 const tar = spawnSync('tar.exe', ['--version'], { encoding: 'utf8', windowsHide: true });
@@ -24,7 +24,7 @@ if (tar.error || tar.status !== 0) throw tar.error || new Error('tar.exe is unav
 fs.mkdirSync(output, { recursive: true });
 const copy = (from, to, filter) => fs.cpSync(from, to, { recursive: true, dereference: true, filter });
 // ScreenSh uses native screen/window capture, not OBS browser/media/device sources.
-const obsPlugins = new Set(['image-source', 'obs-ffmpeg', 'obs-filters', 'obs-transitions', 'obs-nvenc', 'obs-qsv11', 'obs-outputs', 'obs-webrtc', 'obs-x264', 'rtmp-services', 'win-capture', 'win-wasapi']);
+const obsPlugins = new Set(['image-source', 'obs-ffmpeg', 'obs-filters', 'obs-transitions', 'obs-nvenc', 'obs-qsv11', 'obs-outputs', 'obs-webrtc', 'obs-x264', 'rtmp-services', 'screensh-scene-preview', 'win-capture', 'win-wasapi']);
 function dependencyFilter(source, name, file) {
   if(!keepLocaleFile(file))return false;
   if (['node_modules', '.git'].includes(path.basename(file)) || /\.(pdb|lib)$/i.test(file)) return false;
@@ -37,7 +37,7 @@ function dependencyFilter(source, name, file) {
   return true;
 }
 console.log('复制 Electron...');
-copy(path.join(runtime, 'dist'), output, file => path.basename(file) !== 'default_app.asar' && keepLocaleFile(file));
+copy(runtime, output, file => path.basename(file) !== 'default_app.asar' && keepLocaleFile(file));
 fs.renameSync(path.join(output, 'electron.exe'), path.join(output, 'ScreenSh.exe'));
 const executable = path.join(output, 'ScreenSh.exe');
 const resources = path.join(output, 'resources');
@@ -54,23 +54,29 @@ fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({
   main: manifest.main, type: manifest.type, license: manifest.license,
 }, null, 2));
 
-function locate(name, from) {
+function locate(name, from, optional) {
   for (let dir = from; ; dir = path.dirname(dir)) {
     const candidate = path.join(dir, 'node_modules', name);
     if (fs.existsSync(path.join(candidate, 'package.json'))) return fs.realpathSync(candidate);
-    if (dir === path.dirname(dir)) throw new Error(`未安装依赖：${name}`);
+    if (dir === path.dirname(dir)) {
+      if (optional) return null;
+      throw new Error(`未安装依赖：${name}`);
+    }
   }
 }
-function copyDependency(name, from, parent, ancestors = []) {
-  const source = locate(name, from);
+function copyDependency(name, from, parent, ancestors = [], optional = false) {
+  const source = locate(name, from, optional);
+  if (!source) return;
   if (ancestors.includes(source)) throw new Error(`检测到循环依赖：${name}`);
   const target = path.join(parent, 'node_modules', name);
   console.log(`复制依赖 ${name}...`);
   copy(source, target, file => dependencyFilter(source, name, file));
   const pkg = JSON.parse(fs.readFileSync(path.join(source, 'package.json'), 'utf8'));
   for (const dependency of Object.keys(pkg.dependencies || {})) copyDependency(dependency, source, target, [...ancestors, source]);
+  for (const dependency of Object.keys(pkg.optionalDependencies || {})) copyDependency(dependency,source,target,[...ancestors,source],true);
 }
 for (const name of Object.keys(manifest.dependencies)) copyDependency(name, root, appDir);
+for (const name of Object.keys(manifest.optionalDependencies||{})) copyDependency(name,root,appDir,[],true);
 for (const file of nativeResources) copy(path.join(root, 'res', file), path.join(resources, file));
 console.log('Native resources: ' + nativeResources.join(', '));
 // Check the copied Electron before UAC is applied, without substituting the build runtime.

@@ -4,6 +4,7 @@ import {toast} from './toast.js';
 export function initRelaySettings(request){
   const owner=document.querySelector('#serverVideoRelayEnabled'),status=document.querySelector('#serverVideoRelayStatus');
   const sharing=document.querySelector('#useServerRelayCheckbox'),hint=document.querySelector('#shareRelayStatus');
+  const direct = document.querySelector('#preferDirectShare');
   const serverHelp=document.querySelector('#serverVideoRelayHelp'),shareHelp=document.querySelector('#shareRelayHelp');
   const form=document.querySelector('#serverNetworkForm'),name=document.querySelector('#serverNetworkName'),secret=document.querySelector('#serverNetworkSecret'),host=document.querySelector('#serverRelayHost'),port=document.querySelector('#serverRelayPort'),error=document.querySelector('#serverNetworkError'),save=document.querySelector('#btnSaveServerNetwork');
   const transport=document.querySelector('#serverRelayTransport'),url=document.querySelector('#serverRelayUrl');
@@ -15,6 +16,7 @@ export function initRelaySettings(request){
     return ()=>id===operation&&room===state.roomId&&connection===socket&&connectionId===socket?.id;
   }
   state.useServerRelay=localStorage.getItem('useServerRelay')==='true';sharing.checked=state.useServerRelay;
+  state.preferDirectShare = localStorage.getItem('preferDirectShare') === 'true';
   function paint(){
     // Initialization can run before signaling's socket binding is initialized.
     const connection=state.roomId?socket:null,connectionId=connection?.id||null;
@@ -27,8 +29,12 @@ export function initRelaySettings(request){
       state.useServerRelay=false;
       localStorage.setItem('useServerRelay','false');
     }
-    sharing.disabled=!supported||relay?.enabled!==true;
+    sharing.disabled=state.preferDirectShare||!supported||relay?.enabled!==true;
     sharing.checked=state.useServerRelay&&!sharing.disabled;
+    if (direct) {
+      direct.disabled = !state.directShareSupported && !state.preferDirectShare;
+      direct.checked = state.preferDirectShare;
+    }
     owner.disabled=busy||!supported;owner.checked=relay?.enabled===true;
     save.disabled=busy||!supported;
     status.dataset.state=relay?.enabled&&!relay?.configured?'error':'idle';
@@ -55,6 +61,11 @@ export function initRelaySettings(request){
     finally{if(current()){busy=false;paint();}}
   };
   sharing.onchange=()=>{state.useServerRelay=!sharing.disabled&&sharing.checked;localStorage.setItem('useServerRelay',String(state.useServerRelay));paint();};
+  if (direct) direct.onchange = () => {
+    state.preferDirectShare = direct.checked;
+    localStorage.setItem('preferDirectShare', String(direct.checked));
+    paint();
+  };
   owner.onchange=async()=>{
     if(busy)return;const enabled=owner.checked,current=beginOperation();busy=true;paint();
     try{const result=await request('set-video-relay',{enabled});if(!current())return;state.videoRelay=result.videoRelay;}

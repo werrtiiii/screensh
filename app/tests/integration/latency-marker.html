@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>ScreenSh 延迟测试</title>
+<style>
+  html { color-scheme: dark; }
+  body { margin: 0; background: #101010; font: 24px system-ui, sans-serif; }
+  button { font: inherit; margin: 16px; padding: 8px 16px; }
+  output { display: block; background: #171717; color: #fff; height: 66vh; margin: 0 16px; padding: 24px; font: 96px monospace; }
+  output.flash { background: #fff; color: #171717; }
+</style>
+<button type="button">开始画面和声音标记</button>
+<output aria-live="off">0000</output>
+<script>
+  const button = document.querySelector('button');
+  const marker = document.querySelector('output');
+  let audio, frame;
+  button.onclick = async () => {
+    button.disabled = true;
+    if (audio) {
+      cancelAnimationFrame(frame);
+      const previous = audio;
+      audio = null;
+      await previous.close();
+      marker.classList.remove('flash');
+      button.textContent = '开始画面和声音标记';
+      button.disabled = false;
+      return;
+    }
+    audio = new AudioContext();
+    await audio.resume();
+    const start = audio.currentTime + 0.25;
+    let scheduled = 0;
+    function draw() {
+      const now = audio.currentTime;
+      const next = Math.floor((now + 0.12 - start) / 0.8);
+      if (next > scheduled && start + next * 0.8 > now) {
+        scheduled = next;
+        const at = start + scheduled * 0.8, tone = audio.createOscillator(), volume = audio.createGain();
+        tone.frequency.value = 880;
+        tone.connect(volume).connect(audio.destination);
+        volume.gain.setValueAtTime(0, at);
+        volume.gain.linearRampToValueAtTime(0.08, at + 0.005);
+        volume.gain.linearRampToValueAtTime(0, at + 0.06);
+        tone.start(at);
+        tone.stop(at + 0.06);
+      }
+      const elapsed = Math.max(0, now - start);
+      marker.classList.toggle('flash', elapsed >= 0.8 && elapsed % 0.8 < 0.16);
+      marker.value = String(Math.floor(elapsed / 0.8)).padStart(4, '0');
+      frame = requestAnimationFrame(draw);
+    }
+    button.textContent = '停止标记';
+    frame = requestAnimationFrame(draw);
+    button.disabled = false;
+  };
+</script>
+</html>

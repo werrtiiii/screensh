@@ -5,9 +5,9 @@
   "description": "P2P Screen Sharing Application",
   "main": "main.js",
   "scripts": {
-    "pack:win": "npm run build:windows && npm run build:lolping && npm run build:process-audio && npm run build:media-pacer && electron-builder --win nsis --publish never && node scripts/package-update.cjs",
+    "pack:win": "npm run build:windows && npm run build:lolping && npm run build:process-audio && npm run build:media-pacer && npm run build:direct-decoder && npm run build:obs-scene-preview && electron-builder --win nsis --publish never && node scripts/package-update.cjs",
     "publish:win": "npm run pack:win && node scripts/publish-artifacts.cjs",
-    "pack:portable": "npm run build:windows && npm run build:lolping && npm run build:process-audio && npm run build:media-pacer && node scripts/package-win.cjs",
+    "pack:portable": "npm run build:windows && npm run build:lolping && npm run build:process-audio && npm run build:media-pacer && npm run build:direct-decoder && npm run build:obs-scene-preview && node scripts/package-win.cjs",
     "start": "electron .",
     "dev": "electron . --dev",
     "build:icons": "node scripts/build-icons.cjs",
@@ -25,10 +25,13 @@
     "test:voice-ui": "node scripts/run-electron.cjs smoke-voice-ui.cjs",
     "build:process-audio": "node scripts/build-process-audio.cjs",
     "build:media-pacer": "node scripts/build-media-pacer.cjs",
+    "build:direct-decoder": "node scripts/build-direct-decoder.cjs",
+    "build:obs-scene-preview": "node scripts/build-obs-scene-preview.cjs",
+    "build:direct-webrtc": "node scripts/build-direct-webrtc.cjs",
     "build:lolping": "node scripts/build-lolping.cjs",
     "build:windows": "node scripts/build-windows.cjs",
-    "prestart": "npm run build:windows && npm run build:lolping && npm run build:media-pacer",
-    "predev": "npm run build:windows && npm run build:lolping && npm run build:media-pacer",
+    "prestart": "npm run build:windows && npm run build:lolping && npm run build:media-pacer && npm run build:direct-decoder && npm run build:obs-scene-preview",
+    "predev": "npm run build:windows && npm run build:lolping && npm run build:media-pacer && npm run build:direct-decoder && npm run build:obs-scene-preview",
     "pretest": "node scripts/build-lolping.cjs --js-only",
     "test:lolping": "node scripts/run-electron.cjs smoke-lolping.cjs"
   },
@@ -37,9 +40,10 @@
   "license": "ISC",
   "type": "commonjs",
   "devDependencies": {
-    "electron": "^29.4.6",
+    "electron": "45.4.1",
     "electron-builder": "^26.15.3",
     "esbuild": "0.25.12",
+    "node-api-headers": "1.9.0",
     "rcedit": "4.0.1"
   },
   "dependencies": {
@@ -59,7 +63,8 @@
       "zh-TW"
     ],
     "asarUnpack": [
-      "node_modules/obs-studio-node/**/*"
+      "node_modules/obs-studio-node/**/*",
+      "node_modules/@node-datachannel/**/*"
     ],
     "afterPack": "scripts/after-pack.cjs",
     "files": [
@@ -130,5 +135,8 @@
         "repo": "screensh"
       }
     ]
+  },
+  "optionalDependencies": {
+    "node-datachannel": "0.33.6"
   }
 }

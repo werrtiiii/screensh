@@ -1,0 +1,18 @@
+import("//webrtc.gni")
+
+rtc_executable("screensh-direct-webrtc") {
+  check_includes = false
+  sources = [ "direct-webrtc-receiver.cpp" ]
+  include_dirs = [ "ffmpeg" ]
+  libs = [
+    "d3d11.lib",
+    "dxguid.lib",
+    "avcodec.lib",
+    "avutil.lib",
+  ]
+  lib_dirs = [ "." ]
+  deps = [
+    "//:webrtc",
+    "//modules/audio_device:test_audio_device_module",
+  ]
+}

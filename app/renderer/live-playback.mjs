@@ -17,17 +17,21 @@ export function attachWatchPresentation(video, status) {
     setStatus(text);
     frameRequest = video.requestVideoFrameCallback(() => {
       frameRequest = null;
-      hasFrame = true;
-      video.classList.add('watch-frame-ready');
-      setStatus('');
+      ready();
     });
   }
+  function ready() {
+    cancelFrameRequest();
+    hasFrame = true;
+    video.classList.add('watch-frame-ready');
+    setStatus('');
+  }
   reset('正在连接共享画面…');
-  return { setStatus, reset, dispose: cancelFrameRequest };
+  return { setStatus, reset, ready, dispose: cancelFrameRequest };
 }
 
 // Live viewing always follows the current stream; only leaving stops playback.
-export function attachLivePlayback(video, { onPlaybackBlocked = () => {}, onFullscreenError = () => {} } = {}) {
+export function attachLivePlayback(video, { onPlaybackBlocked = () => {}, onFullscreenError = () => {}, getNativeTime, audioEnabled = true } = {}) {
   let disposed = false, pending = false, blocked = false;
   video.setAttribute('aria-label', '直播画面');
   video.controls = false;
@@ -48,6 +52,8 @@ export function attachLivePlayback(video, { onPlaybackBlocked = () => {}, onFull
   const time = controls.querySelector('.live-video-time');
   const mute = controls.querySelector('[data-live-mute]');
   const volume = controls.querySelector('input');
+  mute.classList.toggle('hidden', !audioEnabled);
+  volume.classList.toggle('hidden', !audioEnabled);
   const fullscreen = controls.querySelector('[data-live-fullscreen]');
   stage.append(controls);
 
@@ -59,7 +65,7 @@ export function attachLivePlayback(video, { onPlaybackBlocked = () => {}, onFull
     mute.querySelector('[data-volume-icon]').setAttribute('d', silent ? 'm16 9 5 6m0-6-5 6' : 'M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14');
   }
   function syncTime() {
-    const seconds = Math.floor(video.currentTime);
+    const seconds = Math.floor(getNativeTime?.() ?? video.currentTime);
     time.textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
   }
   function syncFullscreen() {
@@ -112,8 +118,10 @@ export function attachLivePlayback(video, { onPlaybackBlocked = () => {}, onFull
   video.addEventListener('pause', resume);
   video.addEventListener('click', resume);
   video.addEventListener('keydown', keydown);
+  const timeTimer=getNativeTime?setInterval(syncTime,1000):null;
   return () => {
     disposed = true;
+    clearInterval(timeTimer);
     video.removeEventListener('pause', resume);
     video.removeEventListener('click', resume);
     video.removeEventListener('keydown', keydown);

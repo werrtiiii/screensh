@@ -2,7 +2,7 @@
 // and destruction. The parent owns and can terminate this entire process tree.
 const {ObsEngine}=require('./obs-engine');
 const {listCaptureSources}=require('./capture-sources');
-const engine=new ObsEngine(process.argv[2],error=>process.send?.({event:'failure',error}),'http://127.0.0.1:8889/live/whip',true);
+const engine=new ObsEngine(process.argv[2],(error,outputId)=>process.send?.({event:'failure',error,outputId}),'http://127.0.0.1:8889/live/whip',true);
 // The parent owns the idle timer so a stuck native destructor is bounded too.
 engine.scheduleIdleShutdown=()=>{};
 // Passive snapshots: opening the debug panel must never start a worker or
@@ -16,11 +16,30 @@ if(process.env.SCREENSH_TEST_SYNTHETIC==='1')engine.createSource=()=>{
   }
   return engine.osn.InputFactory.create('color_source_v3','screen-worker-test',{width:320,height:180,color:0xff336699});
 };
+if(process.env.SCREENSH_TEST_SYNTHETIC==='1'){
+  const file=require('node:path').join(process.argv[2],'synthetic.wav');
+  if(require('node:fs').existsSync(file)){
+    const init=engine.init.bind(engine);
+    engine.init=()=>{
+      const initialized=engine.initialized;
+      init();
+      if(initialized)return;
+      const factory=engine.osn.InputFactory;
+      engine.osn={...engine.osn,InputFactory:{ types:()=>factory.types(),create:(type,name,settings)=>type==='wasapi_output_capture'
+        ? factory.create('ffmpeg_source',name,{is_local_file:true,local_file:file,looping:true})
+        : factory.create(type,name,settings) }};
+    };
+  }
+}
 process.on('message',async request=>{
   try{
     let result;
     if(request.action==='sources'){engine.init();result=listCaptureSources(engine.osn,request.displays||[]);}
     else if(request.action==='start'){engine.publishUrl=request.publishUrl;result=await engine.start(request.config);}
+    else if(request.action==='start-output')result=await engine.startOutput(request.outputId,request.config,request.publishUrl);
+    else if(request.action==='stop-output'){await engine.stopOutput(request.outputId);result=true;}
+    else if(request.action==='start-preview')result=await engine.startPreview(request.outputId,request.config);
+    else if(request.action==='stop-preview'){await engine.stopPreview(request.outputId);result=true;}
     else if(request.action==='stop'){await engine.stopAndWait();result=true;}
     else throw Error('无效采集请求');
     process.send?.({id:request.id,result});

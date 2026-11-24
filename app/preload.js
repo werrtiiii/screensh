@@ -1,4 +1,11 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, sharedTexture } = require('electron');
+sharedTexture?.setSharedTextureReceiver(async ({ importedSharedTexture }, id, generation, due) => {
+  let frame;
+  try {
+    frame=importedSharedTexture.getVideoFrame();
+    window.postMessage({type:'screensh-native-direct-texture',id,generation,due,frame},'*',[frame]);
+  } finally { frame?.close(); importedSharedTexture.release(); }
+});
 contextBridge.exposeInMainWorld('electronAPI', {
   nativeTitlebarGlass: process.argv.includes('--screensh-native-glass'),
   onWindowState: callback => { const handler = (_event, state) => callback(state); ipcRenderer.on('window-state', handler); return () => ipcRenderer.removeListener('window-state', handler); },
@@ -28,6 +35,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   startEasyTier: (roomId, peers, network) => ipcRenderer.invoke('start-easytier', roomId, peers, network),
   getTunnelMode: () => ipcRenderer.invoke('get-tunnel-mode'),
   openTunnelScope: ip => ipcRenderer.invoke('open-tunnel-scope',ip),
+  openNativeDirectWatch: config=>ipcRenderer.invoke('open-native-direct-watch',config),
+  closeNativeDirectWatch: id=>ipcRenderer.invoke('close-native-direct-watch',id),
+  onNativeDirectEnded: callback=>{
+    const listener=(_event,value)=>callback(value);
+    ipcRenderer.on('native-direct-ended',listener);
+    return ()=>ipcRenderer.removeListener('native-direct-ended',listener);
+  },
   forwardTunnelPort: (id,protocol,port) => ipcRenderer.invoke('forward-tunnel-port',id,protocol,port),
   exposeTunnelPort: (id,host,port) => ipcRenderer.invoke('expose-tunnel-port',id,host,port),
   closeTunnelScope: id => ipcRenderer.invoke('close-tunnel-scope',id),
@@ -63,11 +77,30 @@ contextBridge.exposeInMainWorld('electronAPI', {
   inspectExternalObs: () => ipcRenderer.invoke('inspect-external-obs'),
   onShareEnded: callback => {const listener=(_event,message)=>callback(message);ipcRenderer.on('share-ended',listener);return ()=>ipcRenderer.removeListener('share-ended',listener);},
   startSharing: config => ipcRenderer.invoke('start-sharing', config),
+  answerDirectShare: payload => ipcRenderer.invoke('direct-share-local-answer', payload),
+  onDirectShareOffer: callback => { ipcRenderer.on('direct-share-local-offer', (_event, offer) => callback(offer)); },
+  onDirectShareEnded: callback => { ipcRenderer.on('direct-share-local-ended', (_event, id) => callback(id)); },
+  onDirectShareEncoderFallback: callback => { ipcRenderer.on('direct-share-encoder-fallback', () => callback()); },
+  stopDirectShareOutput: id => ipcRenderer.invoke('stop-direct-share-output',id),
+  startLocalSharePreview: (id,config) => ipcRenderer.invoke('start-local-share-preview',id,config),
+  openLocalScenePreview: (id,config) => ipcRenderer.invoke('open-local-scene-preview',id,config),
+  closeLocalScenePreview: id => ipcRenderer.invoke('close-local-scene-preview',id),
+  answerLocalSharePreview: payload => ipcRenderer.invoke('answer-local-share-preview',payload),
+  stopLocalSharePreview: id => ipcRenderer.invoke('stop-local-share-preview',id),
+  onLocalSharePreview: (onOffer,onEnded) => {
+    const offer = (_event,value) => onOffer(value), ended = (_event,value) => onEnded(value);
+    ipcRenderer.on('local-preview-offer',offer); ipcRenderer.on('local-preview-ended',ended);
+    return () => { ipcRenderer.removeListener('local-preview-offer',offer); ipcRenderer.removeListener('local-preview-ended',ended); };
+  },
   stopSharing: () => ipcRenderer.invoke('stop-sharing'),
+  updateDirectShareBitrate: bitrate => ipcRenderer.invoke('update-direct-share-bitrate',bitrate),
   leaveRuntime: () => ipcRenderer.invoke('leave-runtime'),
   onRuntimeError: callback => {
     const listener = (_event, message) => callback(message);
     ipcRenderer.on('runtime-error', listener);
     return () => ipcRenderer.removeListener('runtime-error', listener);
   },
+});
+ipcRenderer.on('native-direct-port',(event,id)=>{
+  window.postMessage({type:'screensh-native-direct-port',id},'*',event.ports);
 });
