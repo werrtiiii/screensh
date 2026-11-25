@@ -329,10 +329,22 @@ ipcMain.handle('start-easytier', async (_event, roomId, configuredPeers, network
   return ip;
 });
 
-ipcMain.handle('get-screens', async () => {
-  const sources=await obs.sources(screen.getAllDisplays());
-  try {return attachCapturePreviews(sources, await desktopCapturer.getSources({types:['screen','window'],thumbnailSize:{width:480,height:270},fetchWindowIcons:false}));}
-  catch(error) {console.warn('[Capture previews]',error.message);return sources;}
+const capturePreviews=types=>desktopCapturer.getSources({types,thumbnailSize:{width:256,height:144},fetchWindowIcons:false});
+ipcMain.handle('get-screens', async (event, previewType) => {
+  requireMainWindow(event);
+  if (previewType === undefined) return obs.sources(screen.getAllDisplays());
+  if (previewType !== 'window' && previewType !== 'screen') throw Error('无效的共享预览类型');
+  const previews = capturePreviews([previewType]).catch(error => {
+    console.warn('[Capture previews]', error.message);
+    return [];
+  });
+  const sources = await obs.sources(screen.getAllDisplays());
+  return attachCapturePreviews(sources.filter(source => source.type === previewType), await previews);
+});
+ipcMain.handle('check-video-encoder', (event,encoder) => {
+  requireMainWindow(event);
+  if (!require('./main/video-encoder').isVideoEncoder(encoder)) throw Error('视频编码器选项无效');
+  return obs.checkVideoEncoder(encoder);
 });
 
 function validateConfig(config) {

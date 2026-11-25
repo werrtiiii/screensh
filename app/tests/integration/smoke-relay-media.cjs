@@ -57,6 +57,7 @@ app.whenReady().then(async()=>{let runtime,manager,bridge,obs,win,front,flow,med
       const pixels=randomBytes(256*144*3),header=Buffer.alloc(54);header.write('BM');header.writeUInt32LE(54+pixels.length,2);header.writeUInt32LE(54,10);header.writeUInt32LE(40,14);header.writeInt32LE(256,18);header.writeInt32LE(144,22);header.writeUInt16LE(1,26);header.writeUInt16LE(24,28);fs.mkdirSync(path.join(directory,'obs'),{recursive:true});fs.writeFileSync(path.join(directory,'obs/synthetic.bmp'),Buffer.concat([header,pixels]));
     }
     assert.ok(Array.isArray(await obs.sources([])),'native source enumeration runs in the worker');
+    assert.equal(await obs.checkVideoEncoder('x264'),true,'encoder preflight runs in the worker before capture');
     const frameRate=Number(process.env.SCREENSH_TEST_FPS)||30;
     await obs.start({sourceType:'synthetic',resolution:process.env.SCREENSH_TEST_RESOLUTION||'320x180',frameRate,maxBitrate:Number(process.env.SCREENSH_TEST_BITRATE)||5000,audioBitrate:64,videoEncoder:process.env.SCREENSH_TEST_ENCODER||'x264',shareAudio:false});
     await request(owner,'start-sharing',{relayPath:lease.path});const view=await request(process.env.SCREENSH_TEST_SELF==='true'?owner:viewer,'get-relay-view',{target:owner.id});

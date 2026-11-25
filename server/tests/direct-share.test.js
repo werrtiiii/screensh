@@ -8,7 +8,7 @@ const { createSignalingServer } = require('../server');
 const request = (socket, event, payload) => socket.timeout(3000).emitWithAck(event, payload);
 const sdp = (ip) => `v=0\r\nc=IN IP4 0.0.0.0\r\na=candidate:1 1 UDP 2122260223 ${ip} 55000 typ host\r\n`;
 
-test('direct sharing admits several viewers and expires each session independently', async t => {
+test('direct sharing admits more than four viewers and expires each session independently', async t => {
   const { server, io } = createSignalingServer({ initialPeers:'test.example:11010' });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const url = `http://127.0.0.1:${server.address().port}`, clients = [];
@@ -27,9 +27,11 @@ test('direct sharing admits several viewers and expires each session independent
   assert.equal((await request(host,'start-sharing',{shareAudio:true,directShare:true})).ok,true);
   const legacy=await request(viewer,'direct-share-watch',{target:host.id});
   assert.equal(legacy.ok,true);
-  assert.equal((await request(extra,'direct-share-watch',{target:host.id})).ok,false,'old publishers still accept one viewer');
+  const legacyExtra=await request(extra,'direct-share-watch',{target:host.id});
+  assert.equal(legacyExtra.ok,true,'direct sharing does not require a multi-viewer flag');
   assert.equal((await request(host,'direct-share-end',{id:legacy.id})).ok,true);
-  assert.equal((await request(host,'start-sharing',{shareAudio:true,directShare:true,directMulti:true})).ok,true);
+  assert.equal((await request(host,'direct-share-end',{id:legacyExtra.id})).ok,true);
+  assert.equal((await request(host,'start-sharing',{shareAudio:true,directShare:true})).ok,true);
   assert.equal((await request(outside,'direct-share-watch',{target:host.id})).ok,false);
   const incoming=once(host,'direct-share-request');
   const watch=await request(viewer,'direct-share-watch',{target:host.id});assert.equal(watch.ok,true);
@@ -38,9 +40,9 @@ test('direct sharing admits several viewers and expires each session independent
   assert.equal(next.ok,true);
   assert.notEqual(next.id,watch.id);
   assert.equal((await request(extra,'direct-share-watch',{target:host.id})).ok,false);
-  for (let i=5;i<8;i++) {
+  for (let i=5;i<10;i++) {
     const guest=await client('Guest'+i,i);
-    assert.equal((await request(guest,'direct-share-watch',{target:host.id})).ok,i<7);
+    assert.equal((await request(guest,'direct-share-watch',{target:host.id})).ok,true);
   }
   await assert.rejects(extra.timeout(200).emitWithAck('direct-share-fallback',{target:host.id}), /timed out/);
   assert.equal((await request(extra,'direct-share-offer',{id:watch.id,sdp:sdp('10.144.2.3')})).ok,false);
@@ -63,7 +65,7 @@ test('direct sharing admits several viewers and expires each session independent
   ack({sdp:sdp('10.144.2.3')});
   assert.equal((await pendingAnswer).ok,false,'a late answer cannot reactivate a stopped stream');
 
-  const startAv1=await request(host,'start-sharing',{directShare:true,directMulti:true,directCodec:'av1'});
+  const startAv1=await request(host,'start-sharing',{directShare:true,directCodec:'av1'});
   assert.equal(startAv1.ok,true);
   assert.equal((await request(extra,'direct-share-watch',{target:host.id,videoCodecs:['h264']})).ok,false);
   assert.equal((await request(extra,'direct-share-watch',{target:host.id,videoCodecs:'av1'})).ok,false);
@@ -74,7 +76,7 @@ test('direct sharing admits several viewers and expires each session independent
   extra.once('direct-share-offer',(_offer,answer)=>answer({sdp:sdp('10.144.2.3')}));
   assert.equal((await request(host,'direct-share-offer',{id:av1Watch.id,sdp:videoOffer('AV1')})).ok,true);
 
-  assert.equal((await request(host,'start-sharing',{directShare:true,directMulti:true,directCodec:'av1',directCodecFallback:true})).ok,true);
+  assert.equal((await request(host,'start-sharing',{directShare:true,directCodec:'av1',directCodecFallback:true})).ok,true);
   assert.equal((await request(viewer,'switch-channel',{channelId:'main'})).ok,true);
   const old=await request(extra,'direct-share-watch',{target:host.id,videoCodecs:['h264','av1']});
   assert.equal(old.ok,true);
@@ -95,7 +97,7 @@ test('direct sharing admits several viewers and expires each session independent
   assert.equal((await request(extra,'direct-share-watch',{target:host.id,videoCodecs:['h264','av1']})).ok,true);
   assert.equal(switches,1);
 
-  assert.equal((await request(host,'start-sharing',{directShare:true,directMulti:true,directCodec:'av1',directCodecFallback:true})).ok,true);
+  assert.equal((await request(host,'start-sharing',{directShare:true,directCodec:'av1',directCodecFallback:true})).ok,true);
   const av1Only=await request(extra,'direct-share-watch',{target:host.id,videoCodecs:['av1']});
   assert.equal(av1Only.ok,true);
   assert.equal((await request(host,'direct-share-fallback-encoder',{})).ok,false);

@@ -165,6 +165,7 @@ function createDirectRtp(offer, { emit, requestKeyframe = () => {} }) {
     get synchronized() { return synchronized(); },
     videoFormat:tracks.video.format.toLowerCase(),
     videoDrops,
+    get videoBytesReceived() { return tracks.video.bytesReceived ?? 0; },
     close() { clearTimeout(lookahead?.timer); lookahead=null; frame=null; },
     report(kind, { rtpTimestamp, ntpTimestamp }) {
       if (!tracks[kind] || !ntpTimestamp) return;
@@ -182,6 +183,7 @@ function createDirectRtp(offer, { emit, requestKeyframe = () => {} }) {
       const { seq, stamp, ssrc, marker, payload } = parsed;
       track.ssrc ??= ssrc;
       if (track.ssrc !== ssrc) return;
+      if (kind === 'video') track.bytesReceived = (track.bytesReceived ?? 0) + packet.length;
       if (kind === 'audio') {
         if (track.seq !== undefined && ((seq - track.seq + 32768) & 65535) <= 32768) return;
         track.seq = seq;

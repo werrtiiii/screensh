@@ -28,7 +28,7 @@ function createDirectTextureBridge(sender) {
       },allReferencesReleased:release});
     } finally { handles.close(duplicate); }
     try {
-      await sharedTexture.sendSharedTexture({frame:sender.mainFrame,importedSharedTexture:imported},id,unit.generation,unit.due);
+      await sharedTexture.sendSharedTexture({frame:sender.mainFrame,importedSharedTexture:imported},id,unit.generation,unit.due,unit.decodedAtMs);
     } finally { imported.release(); }
   };
 }

@@ -172,15 +172,23 @@ class ObsEngine {
   prepareEncoders(config, bitrate) {
     const o = this.osn;
     if (!o.ServiceFactory.types().includes('whip_custom')) throw new Error('当前 OBS 不包含 WHIP 服务插件');
+    const shareAudio = config.shareAudio !== false;
     const encoder = config.videoEncoder || 'x264';
     const { createVideoEncoder } = require('./video-encoder');
     const ve = this.own(createVideoEncoder(o.VideoEncoderFactory, encoder,
       require('./video-encoding.cjs').videoEncoderSettings(encoder, bitrate, config.frameRate), `screen-${Date.now()}`), e => e.release());
     this.videoEncoder = ve;
-    // The streaming API requires an audio encoder even when the source is silent.
-    const ae = this.own(o.AudioEncoderFactory.create('ffmpeg_opus', `opus-${Date.now()}`), e => e.release());
+    const ae = this.own(o.AudioEncoderFactory.create(shareAudio ? 'ffmpeg_opus' : 'ffmpeg_aac', `${shareAudio ? 'opus' : 'silent-audio-shim'}-${Date.now()}`), e => e.release());
     ae.bitrate = config.audioBitrate;
     return {ve,ae};
+  }
+  checkVideoEncoder(encoder) {
+    this.init();
+    const { createVideoEncoder } = require('./video-encoder');
+    const value = createVideoEncoder(this.osn.VideoEncoderFactory,encoder,
+      require('./video-encoding.cjs').videoEncoderSettings(encoder,1500,30),`check-${Date.now()}`);
+    value.release();
+    return true;
   }
   async startPreview(id, config) {
     if (this.pendingStop) await this.pendingStop;
@@ -210,7 +218,7 @@ class ObsEngine {
       if (this.outputs.get(id) !== output || output.stopping) throw Error('OBS 推流已取消');
       const o = this.osn;
       const {ve,ae} = this.encoders ??= this.prepareEncoders(config, result.bitrate);
-      const service = output.service = o.ServiceFactory.create('whip_custom',`whip-${id}-${Date.now()}`,{server:url});
+      const service = output.service = o.ServiceFactory.create('whip_custom',`whip-${id}-${Date.now()}`,{server:url,video_only:config.shareAudio === false});
       const stream = output.stream = o.SimpleStreamingFactory.create();
       stream.service = service; stream.video = video; stream.videoEncoder = ve; stream.audioEncoder = ae;
       if (id !== 'main') {

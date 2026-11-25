@@ -30,6 +30,7 @@ ipcMain.handle('set-hardware-acceleration', (_event, enabled) => { hardwareAccel
 ipcMain.handle('get-tunnel-mode',()=> 'tun');
 ipcMain.handle('start-easytier', (_event, _roomId, peers) => { networkPeers = peers; return '10.144.1.1'; });
 ipcMain.handle('get-screens', () => [{ id: 'window-test', type: 'window', name: 'Test window' }]);
+ipcMain.handle('check-video-encoder', () => true);
 ipcMain.handle('start-sharing', (_event, config) => {
   if (config.directPeer) { directStarts++; return { width:1280, height:720 }; }
   captureConfig = config;
@@ -157,14 +158,14 @@ app.whenReady().then(async () => {
       await until(() => state.serverUsers.some(u => u.name === 'Other' && u.role === 'member'));
       if ((await peerRequest('create-channel', { name: 'denied-again' })).ok) throw new Error('Revoked admin created channel');
       await peerRequest('leave-server',{});peer.disconnect(); await until(() => document.querySelectorAll('#userList li:not(.member-offline)').length === 1);
-      $('#btnShare').click(); await until(() => $('.screen-item')); $('.screen-item').click(); $('#btnConfirmShare').click();
+      $('#btnShare').click(); await until(() => $('.screen-item')); $('.screen-item').click(); $('#btnConfirmShare').click(); $('#btnConfirmShare').click();
       await until(() => !$('#btnConfirmShare').disabled);
       const failedCleanly = $('#btnStopShare').classList.contains('hidden');
       const { WhepSession } = await import('./whep.mjs');
       let previewUrl;
       WhepSession.prototype.start = async function () { previewUrl = this.url; Object.defineProperty(this.pc, 'connectionState', { value: 'connected' }); };
       $('.screen-item').click();
-      $('#btnConfirmShare').click();
+      $('#btnConfirmShare').click(); $('#btnConfirmShare').click();
       await until(() => $('#videoContainer video'));
       const autoPreview = state.watchingId === (await import('./signaling.js')).socket.id
         && $('#videoContainer video').muted && previewUrl === 'http://127.0.0.1:8889/live/whep';
@@ -208,7 +209,7 @@ app.whenReady().then(async () => {
       if (!$('#btnStopShare').classList.contains('hidden') || $('#videoContainer video')) throw new Error('Switching channel must stop sharing and viewing');
       $('#autoPreviewCheckbox').checked = false;
       $('#autoPreviewCheckbox').dispatchEvent(new Event('change', { bubbles: true }));
-      $('#btnShare').click(); await until(() => $('.screen-item')); $('.screen-item').click(); $('#btnConfirmShare').click();
+      $('#btnShare').click(); await until(() => $('.screen-item')); $('.screen-item').click(); $('#btnConfirmShare').click(); $('#btnConfirmShare').click();
       await until(() => !$('#btnConfirmShare').disabled);
       if ($('#btnStopShare').classList.contains('hidden') || $('#videoContainer video')) throw new Error('Disabling automatic preview must keep sharing without a receiver');
       if (localStorage.getItem('autoPreview') !== 'false') throw new Error('Preview preference not saved');
@@ -222,11 +223,7 @@ app.whenReady().then(async () => {
       await media.startScreenCapture();
       if (state.isSharing) throw new Error('An unsupported server started conventional sharing');
       state.directShareSupported = true;
-      state.selectedSourceType = 'obs';
-      await media.startScreenCapture();
-      if (state.isSharing) throw new Error('External OBS started conventional sharing');
-      state.selectedSourceType = 'window';
-      $('#btnConfirmShare').click();
+      $('#btnConfirmShare').click(); $('#btnConfirmShare').click();
       await until(() => state.serverUsers.some(u => u.socketId === selfId && u.directShare) && state.isSharing);
       peer.connect(); await new Promise(resolve => peer.once('connect', resolve));
       await peerRequest('join-server', { userName:'Other', virtualIp:'10.144.1.2', identity:'b'.repeat(64), channelId:'main' });

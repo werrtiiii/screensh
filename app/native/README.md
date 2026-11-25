@@ -26,6 +26,12 @@ rtc_enable_protobuf = false
 
 构建更新接收器和依赖许可清单。安装包及便携包检查这两项资源，并在 OBS 运行库目录下启动接收器自检。
 
+## OBS 发送端与逐帧诊断
+
+将 `app/patches/obs-direct-low-latency.patch` 应用到 OBS Studio 31.1.2 源码根目录。构建 `obs-nvenc`、`obs-ffmpeg`、`obs-webrtc` 和 `libobs-winrt` 的 x64 目标。把前三个 DLL 复制到 `obs-studio-node/obs-plugins/64bit`，把 `libobs-winrt.dll` 复制到 `obs-studio-node`。设置 `SCREENSH_NVENC_TIGHT_VBV=0` 可以关闭约 1.5 帧容量的 VBV，同时保留低延迟取包。
+
+运行直连延迟集成测试时，设置 `SCREENSH_TRACE=1` 可输出逐帧诊断。用 OBS `source_dts_us` 匹配时间最接近的 WGC `video_ns`，再用 PTS 关联 NVENC 和 WHIP。`first_rtp_send` 记录限速队列把该帧首个 RTP 包交给传输层的时刻。用 RTP 时间戳关联接收端组帧和 FFmpeg 输出，再用 `frame_id` 关联 Electron 向合成器提交画面的时刻。分机测试计算发送到组帧的单向耗时时需要同步两台机器的时钟。若需要测量显示器实际出光时间，需另行使用相机或光电传感器。
+
 ## 本机原始画面
 
 `npm run build:obs-scene-preview` 将插件编译到随包 OBS 的插件目录。观看自己的内置共享时，开启「原始画面」会订阅 OBS 已渲染的场景纹理，经 Electron 共享纹理桥送入同一个视频轨道播放器。本机订阅与远端编码输出共用采集场景，各自独立结束。原始预览使用 D3D11 共享纹理。

@@ -103,7 +103,7 @@ async function createDirectShareFixture({ receiveOffer, closeReceiver, startBrow
       return socket;
     }
     host = await join(member('共享者', ips[0]));
-    await request(host,'start-sharing',{directShare:true,directMulti:extraBrowserViewers.length>0,shareAudio:true});
+    await request(host,'start-sharing',{directShare:true,shareAudio:true});
     if (startBrowserViewer) {
       id = await startBrowserViewer({ url, member:member('观众', ips[1]), target:host.id, hostIp:ips[0] });
     } else {

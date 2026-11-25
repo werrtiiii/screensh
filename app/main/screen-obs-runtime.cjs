@@ -47,6 +47,7 @@ class ScreenObsRuntime{
     })();return worker.screenTermination;
   }
   async sources(displays){if(this.shuttingDown)await this.shuttingDown;if(this.stopping)await this.stopping;const result=await this.request('sources',{displays},this.options.sourceTimeoutMs);this.scheduleIdle();return result;}
+  async checkVideoEncoder(encoder){if(this.shuttingDown)await this.shuttingDown;if(this.stopping)await this.stopping;const result=await this.request('check-video-encoder',{encoder},this.options.sourceTimeoutMs);this.scheduleIdle();return result;}
   async start(config){
     if(this.shuttingDown)await this.shuttingDown;if(this.stopping)await this.stopping;if(this.streaming||this.starting||this.outputs.size)throw Error('OBS 正在共享');clearTimeout(this.idleTimer);this.lastStats=null;this.starting=true;
     try{const result=await this.request('start',{config,publishUrl:this.publishUrl});if(this.stopping)throw Error('共享启动已取消');this.streaming=true;return result;}

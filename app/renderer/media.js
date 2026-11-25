@@ -17,8 +17,10 @@ let directShare = null;
 let activeScreenConfig = null, rawPreviewEnabled = false;
 let disposeStats = null, watchContext = null, retainWatchTimer = null;
 let disposeLivePlayback = null, watchPresentation = null;
-let sourceInventory = [], sourceTab = 'window', lastSourceTab = 'window', sourceRequest = 0;
+let sourceInventory = [], sourceTab = 'window', sourceRequest = 0;
 let sourcesLoaded=false,sourcesLoading=false;
+let sourceRefreshTimer = null;
+const previewRequests = new Set();
 let externalObsPanel,externalObsSessionId=null;
 const sourceKinds = { window: '程序', screen: '屏幕', obs: '外部 OBS' };
 function setShareSource(source = null) {
@@ -35,20 +37,102 @@ function setShareSource(source = null) {
   image.onerror = () => { image.hidden = true; };
   if (image.hidden) image.removeAttribute('src');
   else image.src = source.thumbnail;
-  $('#btnConfirmShare').classList.toggle('hidden', !source);
+  const confirm = $('#btnConfirmShare');
+  confirm.classList.toggle('hidden', !source);
+  confirm.textContent = source && source.type !== 'obs' && !shareSettingsVisible() ? '下一步' : '确认共享';
 }
 function obsPanel() {
   return externalObsPanel ||= createExternalObsPanel({
     onReady: ({ scene, thumbnail }) => {
-      if (lastSourceTab === 'obs' && !$('#screenPicker').classList.contains('hidden')) {
+      if (sourceTab === 'obs' && !$('#screenPicker').classList.contains('hidden')) {
         setShareSource({ id: 'external-obs', type: 'obs', name: scene, thumbnail });
       }
     },
-    onInvalid: () => { if (lastSourceTab === 'obs') setShareSource(); },
+    onInvalid: () => { if (sourceTab === 'obs') setShareSource(); },
   });
 }
 export function escapeHtml(str) {
   const div = document.createElement('div'); div.textContent = str; return div.innerHTML;
+}
+function shareSettingsVisible() { return !$('#screenShareSettings').classList.contains('hidden'); }
+function stopSourceRefresh() { clearInterval(sourceRefreshTimer);sourceRefreshTimer=null; }
+function sourcePickerVisible() {
+  return !$('#screenPicker').classList.contains('hidden') && !shareSettingsVisible();
+}
+function updateVisibleSources() {
+  if (state.selectedSourceId != null && state.selectedSourceType !== 'obs') {
+    setShareSource(sourceInventory.find(source => source.id === state.selectedSourceId && source.type === state.selectedSourceType));
+  }
+  if (sourceTab === 'obs') return;
+  const list = $('#screenList');
+  const visible = sourceInventory.filter(source => source.type === sourceTab);
+  const items = [...list.querySelectorAll('.screen-item')];
+  if (items.length !== visible.length || items.some((item, i) => item.dataset.sourceId !== String(visible[i].id) || item.title !== visible[i].name)) {
+    const scroll = list.scrollTop;
+    selectScreenSourceTab(sourceTab, false);
+    list.scrollTop = scroll;
+    return;
+  }
+  for (const [i, item] of items.entries()) {
+    const thumbnail = visible[i].thumbnail;
+    const preview = item.querySelector('.screen-preview');
+    let image = preview.querySelector('img');
+    if (!thumbnail) {
+      if (image) {
+        preview.replaceChildren();
+        preview.classList.remove('screen-preview-loading');
+        preview.classList.add('unavailable');
+        preview.textContent = '暂无预览';
+      }
+      continue;
+    }
+    if (!image) {
+      preview.classList.remove('unavailable');
+      preview.textContent = '';
+      image = document.createElement('img');
+      image.alt = '';
+      image.draggable = false;
+      preview.append(image);
+    }
+    if (image.src !== thumbnail) image.src = thumbnail;
+  }
+}
+async function refreshSourceList() {
+  if (sourcesLoading || !sourcesLoaded) return;
+  const request = sourceRequest;
+  sourcesLoading = true;
+  try {
+    const sources = await window.electronAPI.getScreens();
+    if (request !== sourceRequest || !sourcePickerVisible()) return;
+    const previous = new Map(sourceInventory.map(source => [`${source.type}:${source.id}`, source]));
+    sourceInventory = sources.map(source => {
+      const type = source.type || 'screen';
+      const old = previous.get(`${type}:${source.id}`);
+      if (old?.name === source.name) return Object.assign(old, source, {type});
+      return {...source, type};
+    });
+    updateVisibleSources();
+  } catch (error) { console.warn('[Capture sources]', error.message); }
+  finally { if (request === sourceRequest) sourcesLoading = false; }
+}
+async function refreshScreenPreviews() {
+  const type = sourceTab;
+  if (!sourcePickerVisible() || !sourcesLoaded || type === 'obs' || previewRequests.has(type)) return;
+  const request = sourceRequest;
+  previewRequests.add(type);
+  try {
+    const previews = await window.electronAPI.getScreens(type);
+    if (request !== sourceRequest || !sourcePickerVisible()) return;
+    const byId = new Map(previews.filter(source => (source.type || 'screen') === type).map(source => [source.id, source]));
+    for (const source of sourceInventory) {
+      if (source.type !== type) continue;
+      const preview = byId.get(source.id);
+      if (preview?.name === source.name && preview.thumbnail) source.thumbnail = preview.thumbnail;
+      else delete source.thumbnail;
+    }
+    if (sourceTab === type) updateVisibleSources();
+  } catch (error) { console.warn('[Capture previews]', error.message); }
+  finally { previewRequests.delete(type); }
 }
 export async function loadScreenSources() {
   const request=++sourceRequest;
@@ -60,36 +144,33 @@ export async function loadScreenSources() {
     <div class="screen-loading-item"><span class="screen-preview screen-preview-loading"></span><span class="screen-source-name" role="status">正在获取共享来源…</span></div>
     <div class="screen-loading-item" aria-hidden="true"><span class="screen-preview screen-preview-loading"></span><span class="screen-source-name">&nbsp;</span></div>`;
   sourcesLoading=false;
-  if(sourceTab==='obs'||sourceTab==='settings'){selectScreenSourceTab(sourceTab);return;}
+  if(sourceTab==='obs'){selectScreenSourceTab(sourceTab);return;}
   sourcesLoading=true;
   try {
     const screens = await window.electronAPI.getScreens();
     if(request!==sourceRequest||$('#screenPicker').classList.contains('hidden'))return;
-    sourceInventory=screens;
+    sourceInventory=screens.map(source=>({...source,type:source.type||'screen'}));
     sourcesLoaded=true;
-    if(sourceTab!=='obs'&&sourceTab!=='settings'){if(!screens.some(s=>(s.type||'screen')===sourceTab)&&screens.length)sourceTab=screens[0].type||'screen';selectScreenSourceTab(sourceTab);}
+    if(sourceTab!=='obs'){if(!screens.some(s=>(s.type||'screen')===sourceTab)&&screens.length)sourceTab=screens[0].type||'screen';selectScreenSourceTab(sourceTab);}
   } catch (error) { if(request===sourceRequest)list.textContent = `读取共享源失败：${error.message}`; }
   finally{if(request===sourceRequest)sourcesLoading=false;}
 }
-export function selectScreenSourceTab(type) {
+export function selectScreenSourceTab(type, refreshPreviews = true) {
     sourceTab=type;
-    if(type!=='settings')lastSourceTab=type;
-    if(type!=='settings'&&state.selectedSourceType!==type)setShareSource();
+    if(state.selectedSourceType!==type)setShareSource();
     for(const button of document.querySelectorAll('[data-source-tab]')) {const active=button.dataset.sourceTab===type;button.classList.toggle('active',active);button.setAttribute('aria-selected',String(active));button.tabIndex=active?0:-1;}
-    $('#screenList').classList.toggle('hidden',type==='obs'||type==='settings');$('#externalObsPanel').classList.toggle('hidden',type!=='obs');
-    $('#screenShareSettings').classList.toggle('hidden',type!=='settings');
-    document.dispatchEvent(new CustomEvent('share-settings-visibility',{detail:{visible:type==='settings'}}));
-    if(type==='settings')return;
+    $('#screenList').classList.toggle('hidden',type==='obs');$('#externalObsPanel').classList.toggle('hidden',type!=='obs');
     if(type==='obs'){void obsPanel().open();return;}externalObsPanel?.hide();
     if (!sourcesLoaded) { if (!sourcesLoading) void loadScreenSources(); return; }
     const list=$('#screenList');list.replaceChildren();list.scrollTop=0;
     const screens=sourceInventory.filter(s=>(s.type||'screen')===type);
     for (const screen of screens) {
-      const source = { ...screen, type: screen.type || 'screen' };
+      const source = screen;
       const selected = state.selectedSourceId === source.id && state.selectedSourceType === source.type;
       const item = document.createElement('button');
       item.type = 'button';
       item.className = 'screen-item';
+      item.dataset.sourceId = String(source.id);
       item.setAttribute('aria-pressed', String(selected));
       item.classList.toggle('selected', selected);
       const preview=document.createElement('span');preview.className='screen-preview';
@@ -120,14 +201,46 @@ export function selectScreenSourceTab(type) {
       list.appendChild(item);
     }
     if (!screens.length) list.textContent = type==='window'?'没有可共享的程序窗口':'没有可共享的屏幕';
+    if (refreshPreviews) void refreshScreenPreviews();
+}
+function showShareSettings(visible) {
+  $('#sourceDialogTitle').textContent = visible ? '屏幕共享设置' : '屏幕共享';
+  $('#shareSourceTabs').classList.toggle('hidden', visible);
+  $('#screenList').classList.toggle('hidden', visible || sourceTab === 'obs');
+  $('#screenShareSettings').classList.toggle('hidden', !visible);
+  $('#btnBackShareSource').classList.toggle('hidden', !visible);
+  $('#btnConfirmShare').textContent = visible || sourceTab === 'obs' ? '确认共享' : '下一步';
+  document.dispatchEvent(new CustomEvent('share-settings-visibility', {detail: {visible}}));
+}
+export function confirmSharePicker(event) {
+  if (event.detail > 1 || state.selectedSourceId == null || $('#screenPicker').classList.contains('hidden')) return;
+  if (state.selectedSourceType === 'obs' || shareSettingsVisible()) return startScreenCapture();
+  showShareSettings(true);
+  $('#btnBackShareSource').focus();
+}
+export function backToShareSource() {
+  showShareSettings(false);
+  void refreshSourceList();
+  void refreshScreenPreviews();
+  ($('.screen-item.selected') || $('#btnCancelPicker')).focus();
 }
 export function openScreenPicker() {
   if(!state.channelId)return toast('请先加入频道后再共享屏幕');
   if(state.startingShare||state.stoppingShare||state.leaving||state.switchingChannel||state.isSharing||state.shareCleanupFailed)return;
+  if (shareSettingsVisible()) showShareSettings(false);
   $('#screenPicker').classList.remove('hidden');$('#btnCancelPicker').focus();void loadScreenSources();
+  stopSourceRefresh();
+  sourceRefreshTimer = setInterval(() => {
+    if ($('#screenPicker').classList.contains('hidden')) { stopSourceRefresh(); return; }
+    if (!sourcePickerVisible() || sourceTab === 'obs') return;
+    void refreshSourceList();
+    void refreshScreenPreviews();
+  }, 500);
 }
 export function closeScreenPicker() {
+  stopSourceRefresh();sourceRequest++;
   $('#screenPicker').classList.add('hidden');
+  if (shareSettingsVisible()) showShareSettings(false);
   externalObsPanel?.hide();
   setShareSource();
   for (const item of $$('.screen-item.selected')) {
@@ -152,27 +265,32 @@ export async function startScreenCapture() {
   if (!state.channelId) return toast('请先加入频道', 'error');
   if (state.selectedSourceId == null) return toast('请选择显示器或窗口', 'error');
   if (state.preferDirectShare && !state.directShareSupported) return toast('此服务器不支持仅直连，请更新服务端或关闭仅直连', 'error');
-  if (state.preferDirectShare && state.selectedSourceType === 'obs') return toast('仅直连支持内置共享，请选择程序或屏幕', 'error');
   $('#bitrateInput').dispatchEvent(new Event('change',{bubbles:true}));
   const current = ++sharingGeneration;externalObsSessionId=null;
   state.startingShare = true;state.pendingShareRelay=!state.preferDirectShare&&state.useServerRelay;updateSharingUI(false);
   try {
     const config = buildScreenConfig();
-    if (state.preferDirectShare) {
+    if (state.preferDirectShare && config.sourceType !== 'obs') {
+      try { await window.electronAPI.checkVideoEncoder(config.videoEncoder); }
+      catch (error) {
+        if (current === sharingGeneration) toast(`所选编码方式不可用：${error.message.replace(/^Error invoking remote method 'check-video-encoder': (?:Error: )?/, '')}`, 'error');
+        return;
+      }
+      if (current !== sharingGeneration || !state.roomId || !socket?.connected) return;
       const pending = directShare = { config, socket, channel:state.channelId, generation:current, peers:new Set() };
       state.activeShareAudio = config.shareAudio;
       await requestServer('start-sharing', {
-        directShare:true, directMulti:true, shareAudio:config.shareAudio,
+        directShare:true, shareAudio:config.shareAudio,
         directCodec:config.videoEncoder?.endsWith('-av1') ? 'av1' : 'h264', directCodecFallback:true,
       }, pending.socket);
       if (!directShareCurrent(pending)) return;
       state.isSharing = true;
       $('#screenPicker').classList.add('hidden');
-      toast('正在等待观众直连');
+      stopSourceRefresh();
       if (state.autoPreview) void displayRemoteVideo(pending.socket.id);
       return;
     }
-    if(state.useServerRelay){
+    if(!state.preferDirectShare && state.useServerRelay){
       if(!state.videoRelay?.ready)throw Error(state.videoRelay?.message||'服务器未启用视频转发');
       config.videoRelay=await requestServer('prepare-relay-share');
       if(current!==sharingGeneration||!state.roomId||!socket?.connected)return;
@@ -195,10 +313,20 @@ export async function startScreenCapture() {
     shareAdaptation = adaptiveResolution && config.sourceType!=='obs' ? createShareAdaptation({ base: config, width: result?.width || fallbackWidth, height: result?.height || fallbackHeight,
       bitrate: result?.bitrate || config.maxBitrate || 1500, change: (next, previous) => adjustShareQuality(current, next, previous) }) : null;
     $('#screenPicker').classList.add('hidden');
+    stopSourceRefresh();
     if(!config.videoRelay)socket.emit('start-sharing',{shareAudio});
     if (state.autoPreview) void displayRemoteVideo(socket.id);
   } catch (error) {
-    if (current === sharingGeneration) {const message=error.message.replace(/^Error invoking remote method 'start-sharing': (?:Error: )?/,'');if(state.selectedSourceType==='obs')externalObsPanel?.error(message);await stopSharing({reportErrors:false});toast(message, 'error'); }
+    if (current === sharingGeneration) {
+      const message = error.message.replace(/^Error invoking remote method 'start-sharing': (?:Error: )?/, '');
+      if (state.selectedSourceType === 'obs') externalObsPanel?.error(message);
+      await stopSharing({reportErrors:false});
+      if (shareSettingsVisible()) {
+        showShareSettings(false);
+        selectScreenSourceTab(sourceTab);
+      }
+      toast(message, 'error');
+    }
   } finally { state.startingShare = false;state.pendingShareRelay=false;updateSharingUI(state.isSharing); }
 }
 function directShareCurrent(share) {
@@ -332,6 +460,7 @@ export function updateSharingUI(sharing) {
   document.querySelectorAll('.card-share-button').forEach(button=>{button.disabled=busy||showStop;});
   $('#btnShare').disabled = busy || !state.channelId;
   $('#btnConfirmShare').disabled = busy || state.shareCleanupFailed;
+  $('#btnBackShareSource').disabled = busy;
   $('#btnStopShare').classList.toggle('hidden', !showStop);
   $('#btnStopShare').disabled = state.stoppingShare || state.leaving;
   $('#btnStopShare').textContent = state.stoppingShare ? '正在停止…' : state.shareCleanupFailed ? '重试停止' : '停止共享 ';

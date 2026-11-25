@@ -23,7 +23,7 @@ test('direct share edge cases: third-party end, invalid answer cleanup, codec re
     return socket;
   }
   const host = await client('Host', 1), viewer = await client('Viewer', 2), third = await client('Third', 3);
-  assert.equal((await request(host, 'start-sharing', { directShare:true, directMulti:true, shareAudio:true })).ok, true);
+  assert.equal((await request(host, 'start-sharing', { directShare:true, shareAudio:true })).ok, true);
 
   const watch = await request(viewer, 'direct-share-watch', { target:host.id });
   assert.equal(watch.ok, true);
@@ -54,7 +54,7 @@ test('direct share edge cases: third-party end, invalid answer cleanup, codec re
   assert.equal((await request(third, 'direct-share-offer', { id:rewatch.id, sdp:sdp('10.144.2.3') })).ok, false);
 
   // Codec declared at share time is enforced, but a wrong offer leaves a retry window.
-  assert.equal((await request(host, 'start-sharing', { directShare:true, directMulti:true, directCodec:'h264' })).ok, true);
+  assert.equal((await request(host, 'start-sharing', { directShare:true, directCodec:'h264' })).ok, true);
   const h264 = await request(viewer, 'direct-share-watch', { target:host.id, videoCodecs:['h264'] });
   assert.equal(h264.ok, true);
   const mismatch = await request(host, 'direct-share-offer', { id:h264.id, sdp:videoOffer('10.144.2.1', 'AV1') });

@@ -361,7 +361,7 @@ input[type="range"] { accent-color: var(--primary); cursor: pointer; }
 .source-surface { border: 1px solid var(--border); border-radius: 10px; }
 .source-tab::after { background: var(--primary); opacity: 0; transform: translateY(2px); transition: opacity var(--motion-fast), transform var(--motion-fast) var(--ease-out); }
 .source-tab.active::after { opacity: 1; transform: none; }
-.source-surface > [role="tabpanel"]:not(.hidden) { animation: ui-tab var(--motion-enter) var(--ease-out); }
+.source-surface > :is([role="tabpanel"], #screenShareSettings):not(.hidden) { animation: ui-tab var(--motion-enter) var(--ease-out); }
 /* Program and screen reuse the same panel, so give screen a distinct animation. */
 .source-surface:has([data-source-tab="screen"].active) > #screenList { animation-name: ui-tab-back; }
 .screen-loading-item { display:grid; gap:8px; min-width:0; text-align:center; color:var(--text2); }

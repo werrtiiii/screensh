@@ -24,9 +24,11 @@ const obs = new SyntheticEngine(temporary, message => console.error('OUTPUT FAIL
         finally { value?.release(); }
       }
     }
+    const webrtcPort = Number(process.env.SCREENSH_TEST_WEBRTC_PORT || 8889);
+    const udpPort = Number(process.env.SCREENSH_TEST_UDP_PORT || 8189);
     await mtx.start(path.join(root, 'res/mediamtx.exe'), [path.join(root, 'mediamtx.yml')], {
       cwd: temporary, ready: log => /\[WebRTC\] listener opened/.test(log),
-      env: { ...process.env, MTX_WEBRTCADDRESS: '127.0.0.1:8889', MTX_WEBRTCLOCALUDPADDRESS: '127.0.0.1:8189', MTX_WEBRTCADDITIONALHOSTS: '127.0.0.1' },
+      env: { ...process.env, MTX_WEBRTCADDRESS: `127.0.0.1:${webrtcPort}`, MTX_WEBRTCLOCALUDPADDRESS: `127.0.0.1:${udpPort}`, MTX_WEBRTCLOCALTCPADDRESS: `127.0.0.1:${udpPort}`, MTX_WEBRTCADDITIONALHOSTS: '127.0.0.1' },
     });
     for (let i = 0; i < 2; i++) {
       const result = await obs.start({ sourceId: 'Auto', videoEncoder: process.env.SCREENSH_TEST_ENCODER || 'x264', resolution: i ? '854x480' : '1280x720', frameRate: 30, maxBitrate: i ? 700 : 1500, audioBitrate: 128, shareAudio: false });

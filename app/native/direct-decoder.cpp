@@ -6,7 +6,8 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
-#include <map>
+#include <algorithm>
+#include <chrono>
 #include <functional>
 #include <vector>
 
@@ -31,23 +32,39 @@ struct FrameHeader {
     uint32_t height;
     uint32_t format; // 0 = request keyframe, 1 = I420, 2 = NV12, 3 = planar float audio, 4 = shared NV12
     uint32_t flags;  // bit 0 = D3D11VA, bit 1 = full range, bit 2 = BT.709
+    uint32_t decode_us;
+#ifdef SCREENSH_WEBRTC_RECEIVER
+    int64_t decoded_at_us = 0;
+#endif
 };
 
-static_assert(sizeof(PacketHeader) == 16 && sizeof(FrameHeader) == 32);
+static_assert(sizeof(PacketHeader) == 16);
+#ifdef SCREENSH_WEBRTC_RECEIVER
+static_assert(sizeof(FrameHeader) == 48);
+static int64_t frameEpochMicros() {
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+#else
+static_assert(sizeof(FrameHeader) == 40);
+#endif
 
 class Decoder {
 public:
-    using Output = std::function<bool(const FrameHeader&, const void*)>;
-    Decoder(AVCodecID id, bool shareGpu, Output outputFrame = {})
-        : id(id), shareGpu(shareGpu), outputFrame(std::move(outputFrame)) {}
+    using Output = std::function<bool(FrameHeader&, const void*, bool)>;
+    using Display = std::function<bool(const FrameHeader&, const void*)>;
+    Decoder(AVCodecID id, bool shareGpu, Output outputFrame = {}, Display displayFrame = {})
+        : id(id), shareGpu(shareGpu), outputFrame(std::move(outputFrame)), displayFrame(std::move(displayFrame)) {}
     ~Decoder() {
-        while (!textures.empty()) releaseTexture(textures.begin()->first);
+        clearTextures();
         avcodec_free_context(&context);
         av_frame_free(&frame);
         av_frame_free(&pixels);
+        av_frame_free(&pendingFrame);
     }
 
     bool open(bool hardware) {
+        clearPending();
         avcodec_free_context(&context);
         const AVCodec* codec = id == AV_CODEC_ID_AV1
             ? avcodec_find_decoder_by_name(hardware ? "av1" : "libaom-av1")
@@ -72,22 +89,36 @@ public:
     }
 
     bool usingDevice() const { return context->hw_device_ctx != nullptr; }
-    void reset() { avcodec_flush_buffers(context); }
+    void reset() { clearPending(); avcodec_flush_buffers(context); }
+    uint64_t decodedFrames() const { return decodedFramesCount; }
+    uint64_t textureDrops() const { return texturePoolDrops; }
+    uint64_t decodeTimeUs() const { return totalDecodeTimeUs; }
     void releaseTexture(uint64_t handle) {
-        if (!handle) { shareGpu=false; return; }
-        auto texture=textures.find(handle);
-        if (texture==textures.end()) return;
-        CloseHandle(reinterpret_cast<HANDLE>(handle));
-        texture->second->Release();
-        textures.erase(texture);
+        if (!handle) { shareGpu=false; clearPending(); return; }
+        for (auto& slot : textures) {
+            if (reinterpret_cast<uint64_t>(slot.handle) == handle) {
+                slot.inFlight = false;
+                if (pendingFrame && pendingFrame->buf[0] &&
+                    exportNV12(pendingFrame, pendingHeader, true) != TextureExport::busy) {
+                    av_frame_unref(pendingFrame);
+                }
+                return;
+            }
+        }
     }
 
     bool decode(AVPacket* packet, uint32_t generation) {
+        const auto started = std::chrono::steady_clock::now();
         if (avcodec_send_packet(context, packet) < 0) return false;
         for (;;) {
             const int result = avcodec_receive_frame(context, frame);
-            if (result == AVERROR(EAGAIN) || result == AVERROR_EOF) return true;
+            if (result == AVERROR(EAGAIN) || result == AVERROR_EOF) {
+                totalDecodeTimeUs += std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - started).count();
+                return true;
+            }
             if (result < 0) return false;
+            decodedFramesCount++;
             const bool written = writeFrame(generation);
             av_frame_unref(frame);
             av_frame_unref(pixels);
@@ -99,65 +130,129 @@ private:
     const AVCodecID id;
     bool shareGpu;
     const Output outputFrame;
-    std::map<uint64_t,ID3D11Texture2D*> textures;
+    const Display displayFrame;
+    struct TextureSlot { HANDLE handle{}; ID3D11Texture2D* texture{}; bool inFlight{}; };
+    std::vector<TextureSlot> textures;
+    size_t nextTexture = 0;
+    UINT textureWidth = 0, textureHeight = 0;
+    uint64_t texturePoolDrops = 0;
+    uint64_t decodedFramesCount = 0;
+    uint64_t totalDecodeTimeUs = 0;
     AVCodecContext* context = nullptr;
     AVFrame* frame = av_frame_alloc();
     AVFrame* pixels = av_frame_alloc();
+    AVFrame* pendingFrame = av_frame_alloc();
+    FrameHeader pendingHeader{};
     std::vector<uint8_t> output;
 
-    bool write(const FrameHeader& header, const void* data) {
-        if (outputFrame) return outputFrame(header, data);
+    bool write(FrameHeader& header, const void* data, bool display = true) {
+        if (outputFrame) return outputFrame(header, data, display);
+        return !display || present(header, data);
+    }
+
+    bool present(const FrameHeader& header, const void* data) {
+        if (displayFrame) return displayFrame(header, data);
         return std::fwrite(&header, sizeof(header), 1, stdout) == 1 &&
             std::fwrite(data, header.size, 1, stdout) == 1 && std::fflush(stdout) == 0;
     }
 
-    bool exportNV12(FrameHeader header) {
-        if (!shareGpu || textures.size()>=12 || !frame->hw_frames_ctx) return false;
+    enum class TextureExport { exported, busy, fallback, failed };
+
+    void clearPending() {
+        if (!pendingFrame || !pendingFrame->buf[0]) return;
+        av_frame_unref(pendingFrame);
+        texturePoolDrops++;
+    }
+
+    void clearTextures() {
+        for (auto& slot : textures) {
+            CloseHandle(slot.handle);
+            slot.texture->Release();
+        }
+        textures.clear();
+        nextTexture = 0;
+    }
+
+    bool createTexturePool(const D3D11_TEXTURE2D_DESC& sourceDesc, ID3D11Device* device) {
+        auto desc = sourceDesc;
+        desc.ArraySize = desc.MipLevels = 1;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+        for (int i = 0; i < 3; ++i) {
+            TextureSlot slot;
+            IDXGIResource1* resource = nullptr;
+            if (FAILED(device->CreateTexture2D(&desc, nullptr, &slot.texture)) ||
+                FAILED(slot.texture->QueryInterface(__uuidof(IDXGIResource1), reinterpret_cast<void**>(&resource))) ||
+                FAILED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ, nullptr, &slot.handle))) {
+                if (resource) resource->Release();
+                if (slot.handle) CloseHandle(slot.handle);
+                if (slot.texture) slot.texture->Release();
+                clearTextures();
+                shareGpu = false;
+                return false;
+            }
+            resource->Release();
+            textures.push_back(slot);
+        }
+        textureWidth = desc.Width;
+        textureHeight = desc.Height;
+        return true;
+    }
+
+    TextureExport exportNV12(AVFrame* decodedFrame, FrameHeader header, bool alreadyDecoded = false) {
+        if (!shareGpu || !decodedFrame->hw_frames_ctx) return TextureExport::fallback;
         struct Shared { uint64_t handle; uint32_t width, height; } payload{};
-        auto* source=reinterpret_cast<ID3D11Texture2D*>(frame->data[0]);
+        auto* source=reinterpret_cast<ID3D11Texture2D*>(decodedFrame->data[0]);
         D3D11_TEXTURE2D_DESC desc{};
         source->GetDesc(&desc);
-        if (desc.Format!=DXGI_FORMAT_NV12) return false;
-        auto* hwFrames=reinterpret_cast<AVHWFramesContext*>(frame->hw_frames_ctx->data);
+        if (desc.Format!=DXGI_FORMAT_NV12) return TextureExport::fallback;
+        auto* hwFrames=reinterpret_cast<AVHWFramesContext*>(decodedFrame->hw_frames_ctx->data);
         auto* hw=reinterpret_cast<AVD3D11VADeviceContext*>(hwFrames->device_ctx->hwctx);
-        desc.ArraySize=desc.MipLevels=1;
-        desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-        desc.MiscFlags=D3D11_RESOURCE_MISC_SHARED_NTHANDLE|D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
-        ID3D11Texture2D* target=nullptr;
-        if (FAILED(hw->device->CreateTexture2D(&desc,nullptr,&target))) {shareGpu=false;return false;}
-        IDXGIResource1* resource=nullptr;
+        if (!textures.empty() && (textureWidth != desc.Width || textureHeight != desc.Height)) {
+            if (std::any_of(textures.begin(), textures.end(), [](const auto& slot) { return slot.inFlight; }))
+                return TextureExport::busy;
+            clearTextures();
+        }
+        if (textures.empty() && !createTexturePool(desc, hw->device)) return TextureExport::fallback;
+        TextureSlot* slot = nullptr;
+        for (size_t i = 0; i < textures.size(); ++i) {
+            auto& candidate = textures[nextTexture];
+            nextTexture = (nextTexture + 1) % textures.size();
+            if (!candidate.inFlight) { slot = &candidate; break; }
+        }
+        if (!slot) return TextureExport::busy;
         IDXGIKeyedMutex* mutex=nullptr;
-        HANDLE handle=nullptr;
-        bool ready=false;
-        if (SUCCEEDED(target->QueryInterface(__uuidof(IDXGIResource1),reinterpret_cast<void**>(&resource))) &&
-            SUCCEEDED(target->QueryInterface(__uuidof(IDXGIKeyedMutex),reinterpret_cast<void**>(&mutex))) &&
-            SUCCEEDED(resource->CreateSharedHandle(nullptr,DXGI_SHARED_RESOURCE_READ,nullptr,&handle)) &&
-            mutex->AcquireSync(0,0)==S_OK) {
-            hw->lock(hw->lock_ctx);
-            const auto subresource=static_cast<UINT>(reinterpret_cast<uintptr_t>(frame->data[1]));
-            hw->device_context->CopySubresourceRegion(target,0,0,0,0,source,subresource,nullptr);
-            hw->device_context->Flush();
-            hw->unlock(hw->lock_ctx);
-            ready=SUCCEEDED(mutex->ReleaseSync(0));
+        if (FAILED(slot->texture->QueryInterface(__uuidof(IDXGIKeyedMutex),reinterpret_cast<void**>(&mutex)))) {
+            shareGpu = false;
+            return TextureExport::fallback;
         }
+        if (mutex->AcquireSync(0,0)!=S_OK) { mutex->Release(); return TextureExport::busy; }
+        hw->lock(hw->lock_ctx);
+        const auto subresource=static_cast<UINT>(reinterpret_cast<uintptr_t>(decodedFrame->data[1]));
+        hw->device_context->CopySubresourceRegion(slot->texture,0,0,0,0,source,subresource,nullptr);
+        hw->device_context->Flush();
+        hw->unlock(hw->lock_ctx);
+        const bool ready=SUCCEEDED(mutex->ReleaseSync(0));
         if (mutex) mutex->Release();
-        if (resource) resource->Release();
         if (!ready) {
-            if (handle) CloseHandle(handle);
-            target->Release();
             shareGpu=false;
-            return false;
+            return TextureExport::fallback;
         }
-        payload={reinterpret_cast<uint64_t>(handle),desc.Width,desc.Height};
-        textures.emplace(payload.handle,target);
+        slot->inFlight = true;
+        payload={reinterpret_cast<uint64_t>(slot->handle),desc.Width,desc.Height};
         header.format=4;
         header.size=sizeof(payload);
-        return write(header,&payload);
+        if (alreadyDecoded ? present(header, &payload) : write(header, &payload)) return TextureExport::exported;
+        slot->inFlight = false;
+        return TextureExport::failed;
     }
 
     bool writeFrame(uint32_t generation) {
         if (frame->pts == AV_NOPTS_VALUE) return true;
-        FrameHeader header{frame->pts, 0, generation, 0, 0, 0, 0};
+        FrameHeader header{frame->pts, 0, generation, 0, 0, 0, 0, 0};
+#ifdef SCREENSH_WEBRTC_RECEIVER
+        header.decoded_at_us = frameEpochMicros();
+#endif
         if (id == AV_CODEC_ID_OPUS) {
             const int channels = frame->ch_layout.nb_channels;
             if (frame->format != AV_SAMPLE_FMT_FLTP || frame->sample_rate != 48000 ||
@@ -178,9 +273,21 @@ private:
             if (frame->colorspace == AVCOL_SPC_BT709 ||
                 (frame->colorspace == AVCOL_SPC_UNSPECIFIED && frame->height >= 720)) header.flags |= 4;
             AVFrame* source = frame;
+            clearPending();
             if (frame->format == AV_PIX_FMT_D3D11) {
                 header.flags |= 1;
-                if (exportNV12(header)) return true;
+                const auto exported = exportNV12(frame, header);
+                if (exported == TextureExport::exported) return true;
+                if (exported == TextureExport::failed) return false;
+                if (exported == TextureExport::busy) {
+                    if (!write(header, nullptr, false)) return false;
+                    // Keep one decoded surface pending without overwriting a consumer's texture.
+                    if (pendingFrame) {
+                        pendingHeader = header;
+                        std::swap(frame, pendingFrame);
+                    } else texturePoolDrops++;
+                    return true;
+                }
                 if (av_hwframe_transfer_data(pixels, frame, 0) < 0) return false;
                 source = pixels;
             }

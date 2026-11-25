@@ -4,7 +4,10 @@ export async function createDirectTrackPlayout(video, { audioEnabled, onFrame, o
   const track = new MediaStreamTrackGenerator({ kind:'video' });
   const writer = track.writable.getWriter();
   let clock, output, volume, callback, closed = false, timestamp = 0;
-  const stats = { displayed:0, dropped:0, audio:null };
+  const stats = { displayed:0, dropped:0, audio:null, decodeToPresentMs:null };
+  const frameTimes = new Map();
+  const presentDelays = [];
+  const tracing = globalThis.localStorage?.getItem('screenshTrace') === '1';
   const updateVolume = () => { if (volume) volume.gain.value = video.muted ? 0 : video.volume; };
   function close() {
     if (closed) return;
@@ -38,6 +41,18 @@ export async function createDirectTrackPlayout(video, { audioEnabled, onFrame, o
     stats.displayed = info.presentedFrames;
     stats.sourceWidth = info.width;
     stats.sourceHeight = info.height;
+    const key=Math.round(info.mediaTime*1e6), frameTime=frameTimes.get(key);
+    if(frameTime!==undefined){
+      frameTimes.delete(key);
+      const presentedAtMs=performance.timeOrigin + info.presentationTime;
+      const delay=presentedAtMs-frameTime.decodedAtMs;
+      if(delay>=0&&delay<1000){
+        presentDelays.push(delay);
+        if(presentDelays.length>120)presentDelays.shift();
+        stats.decodeToPresentMs=presentDelays.reduce((sum,value)=>sum+value,0)/presentDelays.length;
+      }
+      if(tracing)console.info(`[ScreenSh TRACE] presented frame_id=${frameTime.frameId} epoch_us=${Math.round(presentedAtMs*1000)}`);
+    }
     callback = video.requestVideoFrameCallback(presented);
     onFrame();
   }
@@ -59,6 +74,8 @@ export async function createDirectTrackPlayout(video, { audioEnabled, onFrame, o
       if (!canPresent(unit.due)) return;
       const { width, height, format, flags, data, timestampUs } = unit;
       timestamp = Math.max(timestamp + 1, timestampUs);
+      frameTimes.set(timestamp, { decodedAtMs:Number.isFinite(unit.decodedAtMs)?unit.decodedAtMs:Date.now(), frameId:unit.timestampUs });
+      if(frameTimes.size>120)frameTimes.delete(frameTimes.keys().next().value);
       const frame = new VideoFrame(data, {
         format:format === 2 ? 'NV12' : 'I420', codedWidth:width, codedHeight:height, timestamp,
         colorSpace:{ matrix:flags & 4 ? 'bt709' : 'smpte170m', fullRange:!!(flags & 2) },
@@ -66,9 +83,11 @@ export async function createDirectTrackPlayout(video, { audioEnabled, onFrame, o
       try { await writer.write(frame); }
       finally { frame.close(); }
     },
-    async gpu(frame,due) {
+    async gpu(frame,due,decodedAtMs) {
       if (!canPresent(due)) return;
       timestamp=Math.max(timestamp+1,frame.timestamp);
+      frameTimes.set(timestamp, { decodedAtMs:Number.isFinite(decodedAtMs)?decodedAtMs:Date.now(), frameId:frame.timestamp });
+      if(frameTimes.size>120)frameTimes.delete(frameTimes.keys().next().value);
       if (timestamp===frame.timestamp) { await writer.write(frame); return; }
       const timed=new VideoFrame(frame,{timestamp});
       try { await writer.write(timed); }

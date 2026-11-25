@@ -116,10 +116,18 @@ app.whenReady().then(async()=>{
     return programMotion !== 'none' && screenMotion !== 'none' &&
       programMotion !== screenMotion && getComputedStyle(list).animationName === programMotion;
   `), true, 'switching program and screen restarts motion on their shared panel');
-  await run(`document.querySelector('.screen-item').click();document.querySelector('[data-source-tab=settings]').click()`);
-  assert.equal(await run(`return [...document.querySelectorAll('[data-source-tab]')].at(-1).textContent`),'屏幕共享设置');
+  await run(`document.querySelector('.screen-item').click();document.querySelector('#btnConfirmShare').click()`);
+  assert.deepEqual(await run(`return [...document.querySelectorAll('[data-source-tab]')].map(tab=>tab.textContent)`),['程序','屏幕','外部 OBS']);
+  assert.equal(await run(`return document.querySelector('#sourceDialogTitle').textContent`),'屏幕共享设置');
+  await run(`document.querySelector('#btnConfirmShare').dispatchEvent(new MouseEvent('click',{bubbles:true,detail:2}))`);
+  assert.equal(starts.length,0,'confirming a source does not start capture, even on a double click');
+  await run(`document.querySelector('#btnBackShareSource').click()`);
+  assert.equal(await run(`return !document.querySelector('#screenList').classList.contains('hidden')&&document.activeElement.classList.contains('selected')&&document.querySelector('#screenShareSettings').classList.contains('hidden')`),true,'back restores the selected source and its focus');
+  await run(`document.querySelector('[data-source-tab=screen]').click();document.querySelector('.screen-item').click();document.querySelector('#btnConfirmShare').click()`);
+  assert.equal(await run(`return document.querySelector('#sourceDialogTitle').textContent`),'屏幕共享设置','screen sources also open settings first');
+  await run(`document.querySelector('#btnBackShareSource').click();document.querySelector('[data-source-tab=window]').click();document.querySelector('.screen-item').click();document.querySelector('#btnConfirmShare').click()`);
   assert.equal(await run(`return !!document.querySelector('#screenShareSettings #resolutionSelect')&&!document.querySelector('#btnConfirmShare').classList.contains('hidden')`),true);
-  assert.equal(await run(`const name=document.querySelector("#shareSourceName");return name.textContent===document.querySelector(".screen-item.selected .screen-source-name").textContent&&name.clientWidth>=name.scrollWidth;`), true, "settings tab keeps the selected source visible");
+  assert.equal(await run(`const name=document.querySelector("#shareSourceName");return name.textContent===document.querySelector(".screen-item.selected .screen-source-name").textContent&&name.clientWidth>=name.scrollWidth;`), true, "settings step keeps the selected source visible");
   await wait(`document.querySelector("#shareSourceImage").naturalWidth > 0 && !document.querySelector("#shareSourceImage").hidden`);
   assert.equal(await run(`const panel=document.querySelector("#screenShareSettings"),footer=document.querySelector(".share-picker-footer");const before=footer.offsetTop;panel.scrollTop=10000;return panel.scrollTop>0&&footer.offsetTop===before;`),true,"preview and confirmation stay in place while settings scroll");
   assert.deepEqual(await run(`return [...document.querySelectorAll('#screenShareSettings .settings-panel')].map(panel=>panel.id)`),['settings-panel-picture','settings-panel-audio','settings-panel-capture','settings-panel-relay']);
@@ -131,7 +139,7 @@ app.whenReady().then(async()=>{
   await wait(`!!document.querySelector('#settings-panel-picture #resolutionSelect')&&document.querySelector('#settings-panel-picture').parentElement.classList.contains('modal-body')`);
   await run(`document.querySelector('#btnShare').click();document.querySelector('[data-source-tab=window]').click()`);
   await wait(`!!document.querySelector('.screen-item')`);
-  await run(`document.querySelector('.screen-item').click();document.querySelector('[data-source-tab=settings]').click()`);
+  await run(`document.querySelector('.screen-item').click();document.querySelector('#btnConfirmShare').click()`);
   assert.equal(await run(`return document.querySelector('#resolutionSelect').value==='854x480'&&document.querySelectorAll('#frameRateSelect').length===1`),true,'cancel preserves saved values without duplicating settings controls');
   win.showInactive();await new Promise(r=>setTimeout(r,200));fs.mkdirSync(profile,{recursive:true});
   fs.writeFileSync(path.join(root,'.runtime-probe','share-picker-settings.png'),(await win.webContents.capturePage()).toPNG());
@@ -143,9 +151,9 @@ app.whenReady().then(async()=>{
   await run(`document.querySelector('#btnCloseSettings').click();document.querySelector('#btnShare').click();document.querySelector('[data-source-tab=obs]').click()`);
   await wait(`!document.querySelector('#btnConfirmShare').classList.contains('hidden')`);
   assert.equal(await run(`return document.querySelector('#btnConfirmShare').textContent`),'确认共享');
-  await run(`document.querySelector('[data-source-tab=settings]').click();document.querySelector('#btnConfirmShare').click()`);
-  await run(`document.querySelector('[data-source-tab=settings]').click()`);
-  assert.equal(await run(`return document.querySelector("#shareSourceName").textContent`), "OBS测试", "settings tab names the active OBS scene");
+  assert.equal(await run(`return document.querySelector('#screenShareSettings').classList.contains('hidden')`),true);
+  await run(`document.querySelector('#btnConfirmShare').click()`);
+  assert.equal(await run(`return document.querySelector("#shareSourceName").textContent`), "OBS测试", "the picker names the active OBS scene");
   await wait(`document.querySelector('#screenPicker').classList.contains('hidden')`);assert.equal(starts[1].sourceType,'obs');
   await run(`document.querySelector('#btnStopShare').click()`);
   await new Promise(r=>setTimeout(r,150));fs.writeFileSync(path.join(root,'.runtime-probe','share-room-layout.png'),(await win.webContents.capturePage()).toPNG());

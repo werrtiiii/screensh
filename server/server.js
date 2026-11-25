@@ -679,7 +679,6 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
       u.directShare = sharing && payload?.directShare === true && !u.relaySession ? randomUUID() : null;
       u.directCodec = u.directShare && ['h264','av1'].includes(payload.directCodec) ? payload.directCodec : null;
       u.directCodecFallback = u.directCodec === 'av1' && payload.directCodecFallback === true;
-      u.directShareLimit = u.directShare && payload.directMulti === true ? 4 : 1;
       u.isSharing = sharing; publish(); return {};
     });
     function leave(unexpected = false) {

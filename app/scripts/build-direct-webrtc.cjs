@@ -69,6 +69,23 @@ function build() {
     if (!gn.includes(visibility)) throw Error('Cannot locate WebRTC library visibility');
     fs.writeFileSync(rootBuild, gn.replace(visibility, visibility + '\n' + receiver));
   }
+  const rtpReceiver = path.join(source, 'video', 'rtp_video_stream_receiver2.cc');
+  const rtpSource = fs.readFileSync(rtpReceiver, 'utf8').replaceAll('\r\n', '\n');
+  const assemblyHook = '  RTC_DCHECK(frame);\n\n  const std::optional<RTPVideoHeader::GenericDescriptorInfo>& descriptor';
+  if (!rtpSource.includes('[ScreenSh TRACE] webrtc_assembled')) {
+    if (!rtpSource.includes(assemblyHook)) throw Error('Cannot locate WebRTC frame assembly hook');
+    fs.writeFileSync(rtpReceiver, rtpSource.replace('#include <cstddef>', '#include <chrono>\n#include <cstdlib>\n#include <cstddef>')
+      .replace(assemblyHook, `  RTC_DCHECK(frame);
+  static const bool screensh_trace = std::getenv("SCREENSH_TRACE") != nullptr;
+  if (screensh_trace) {
+    const auto now = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    std::fprintf(stderr, "[ScreenSh TRACE] webrtc_assembled rtp=%u epoch_us=%lld\\n",
+                 frame->RtpTimestamp(), static_cast<long long>(now));
+  }
+
+  const std::optional<RTPVideoHeader::GenericDescriptorInfo>& descriptor`));
+  }
   for (const [dll, symbols] of Object.entries(exportsByLibrary)) {
     const name = dll.split('-')[0];
     const def = path.join(target, name + '.def');

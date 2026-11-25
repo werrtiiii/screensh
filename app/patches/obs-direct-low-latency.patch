@@ -1,0 +1,317 @@
+diff --git a/libobs-winrt/winrt-capture.cpp b/libobs-winrt/winrt-capture.cpp
+index a31414f..5fb6f98 100644
+--- a/libobs-winrt/winrt-capture.cpp
++++ b/libobs-winrt/winrt-capture.cpp
+@@ -1,4 +1,12 @@
+ #include "winrt-capture.h"
++#include <util/platform.h>
++#include <cstdlib>
++
++static bool trace_capture()
++{
++	static const bool enabled = std::getenv("SCREENSH_TRACE") != nullptr;
++	return enabled;
++}
+ 
+ extern "C" EXPORT BOOL winrt_capture_supported()
+ try {
+@@ -101,6 +109,8 @@ struct winrt_capture {
+ 
+ 	gs_texture_t *texture;
+ 	bool texture_written;
++	uint64_t captured_ns;
++	uint64_t last_traced_video_ns;
+ 	winrt::Windows::Graphics::Capture::GraphicsCaptureItem item{nullptr};
+ 	winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice device{nullptr};
+ 	ComPtr<ID3D11DeviceContext> context;
+@@ -127,6 +137,7 @@ struct winrt_capture {
+ 			      winrt::Windows::Foundation::IInspectable const &)
+ 	{
+ 		const winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame frame = sender.TryGetNextFrame();
++		const uint64_t captured_at = trace_capture() ? os_gettime_ns() : 0;
+ 		const winrt::Windows::Graphics::SizeInt32 frame_content_size = frame.ContentSize();
+ 
+ 		winrt::com_ptr<ID3D11Texture2D> frame_surface =
+@@ -173,6 +184,7 @@ struct winrt_capture {
+ 				}
+ 
+ 				texture_written = true;
++				captured_ns = captured_at;
+ 			}
+ 
+ 			if (frame_content_size.Width != last_size.Width ||
+@@ -516,6 +528,15 @@ extern "C" EXPORT enum gs_color_space winrt_capture_get_color_space(const struct
+ extern "C" EXPORT void winrt_capture_render(struct winrt_capture *capture)
+ {
+ 	if (capture->texture_written) {
++		if (trace_capture()) {
++			const uint64_t video_ns = obs_get_video_frame_time();
++			if (video_ns != capture->last_traced_video_ns) {
++				capture->last_traced_video_ns = video_ns;
++				blog(LOG_INFO, "[ScreenSh TRACE] wgc_frame video_ns=%llu capture_ns=%llu",
++				     static_cast<unsigned long long>(video_ns),
++				     static_cast<unsigned long long>(capture->captured_ns));
++			}
++		}
+ 		const char *tech_name = "Draw";
+ 		float multiplier = 1.f;
+ 		const gs_color_space current_space = gs_get_color_space();
+diff --git a/plugins/obs-ffmpeg/obs-ffmpeg-audio-encoders.c b/plugins/obs-ffmpeg/obs-ffmpeg-audio-encoders.c
+index 4258be1..085dae0 100644
+--- a/plugins/obs-ffmpeg/obs-ffmpeg-audio-encoders.c
++++ b/plugins/obs-ffmpeg/obs-ffmpeg-audio-encoders.c
+@@ -22,6 +22,7 @@
+ #include <obs-module.h>
+ 
+ #include <libavutil/channel_layout.h>
++#include <libavutil/opt.h>
+ #include <libavformat/avformat.h>
+ 
+ #include "obs-ffmpeg-formats.h"
+@@ -211,6 +212,11 @@ static void *enc_create(obs_data_t *settings, obs_encoder_t *encoder, const char
+ 		warn("Failed to create codec context");
+ 		goto fail;
+ 	}
++	if (strcmp(enc->type, "libopus") == 0 &&
++	    av_opt_set(enc->context->priv_data, "frame_duration", "10", 0) < 0) {
++		warn("Failed to set Opus frame duration to 10 ms");
++		goto fail;
++	}
+ 
+ 	if (codec_desc->props & AV_CODEC_PROP_LOSSLESS)
+ 		// Set by encoder on init, not known at this time
+diff --git a/plugins/obs-nvenc/nvenc.c b/plugins/obs-nvenc/nvenc.c
+index 9d2e54e..3a53a69 100644
+--- a/plugins/obs-nvenc/nvenc.c
++++ b/plugins/obs-nvenc/nvenc.c
+@@ -2,6 +2,8 @@
+ 
+ #include <util/darray.h>
+ #include <util/dstr.h>
++#include <util/platform.h>
++#include <stdlib.h>
+ 
+ /* ========================================================================= */
+ 
+@@ -305,11 +307,13 @@ static bool init_encoder_base(struct nvenc_data *enc, obs_data_t *settings)
+ 		buf_count = max(buf_count, config->frameIntervalP + rc_lookahead + EXTRA_BUFFERS);
+ 	}
+ 
+-	buf_count = min(64, buf_count);
++	const bool low_latency = nv_tuning == NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY && !lookahead && !enc->props.bf;
++	buf_count = low_latency ? 3 : min(64, buf_count);
+ 	enc->buf_count = buf_count;
+-
+-	const int output_delay = buf_count - 1;
++	const int output_delay = low_latency ? 1 : buf_count - 1;
+ 	enc->output_delay = output_delay;
++	blog(LOG_INFO, "[ScreenSh NVENC] output_delay=%d buffers=%d low_latency=%s", output_delay, buf_count,
++	     low_latency ? "true" : "false");
+ 
+ 	if (lookahead) {
+ 		const int lkd_bound = output_delay - config->frameIntervalP - 4;
+@@ -342,6 +346,13 @@ static bool init_encoder_base(struct nvenc_data *enc, obs_data_t *settings)
+ 	config->rcParams.averageBitRate = bitrate * 1000;
+ 	config->rcParams.maxBitRate = vbr ? max_bitrate * 1000 : bitrate * 1000;
+ 	config->rcParams.vbvBufferSize = bitrate * 1000;
++	const char *tight_vbv = getenv("SCREENSH_NVENC_TIGHT_VBV");
++	if (low_latency && bitrate > 0 && !cqp && !lossless && !cqvbr && (!tight_vbv || strcmp(tight_vbv, "0") != 0)) {
++		const uint64_t frame_bits = (uint64_t)bitrate * 1000 * voi->fps_den / max(1, voi->fps_num);
++		config->rcParams.vbvBufferSize = (uint32_t)min(frame_bits + frame_bits / 2, UINT32_MAX);
++	}
++	if (low_latency && !cqp && !lossless && !cqvbr)
++		blog(LOG_INFO, "[ScreenSh NVENC] vbv_bits=%u", config->rcParams.vbvBufferSize);
+ 
+ 	if (cqp || lossless) {
+ 		int cqp_val = enc->codec == CODEC_AV1 ? (int)enc->props.cqp * 4 : (int)enc->props.cqp;
+@@ -1195,6 +1206,9 @@ bool nvenc_encode_base(struct nvenc_data *enc, struct nv_bitstream *bs, void *pi
+ 	params.inputPitch = enc->cx;
+ 	params.outputBitstream = bs->ptr;
+ 	params.frameIdx = (uint32_t)pts;
++	if (getenv("SCREENSH_TRACE"))
++		blog(LOG_INFO, "[ScreenSh TRACE] nvenc_input pts=%lld monotonic_ns=%llu", (long long)pts,
++		     (unsigned long long)os_gettime_ns());
+ 
+ 	if (enc->non_texture) {
+ 		params.bufferFmt = enc->surface_format;
+@@ -1246,6 +1260,10 @@ bool nvenc_encode_base(struct nvenc_data *enc, struct nv_bitstream *bs, void *pi
+ 		packet->pts = enc->packet_pts;
+ 		packet->dts = dts;
+ 		packet->keyframe = enc->packet_keyframe;
++		if (getenv("SCREENSH_TRACE"))
++			blog(LOG_INFO, "[ScreenSh TRACE] nvenc_ready pts=%lld pts_timebase=%d/%d monotonic_ns=%llu",
++			     (long long)enc->packet_pts, packet->timebase_num, packet->timebase_den,
++			     (unsigned long long)os_gettime_ns());
+ 	} else {
+ 		*received_packet = false;
+ 	}
+diff --git a/plugins/obs-webrtc/whip-output.cpp b/plugins/obs-webrtc/whip-output.cpp
+index 49e3eee..bc9c434 100644
+--- a/plugins/obs-webrtc/whip-output.cpp
++++ b/plugins/obs-webrtc/whip-output.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include <obs.hpp>
+ #include <util/platform.h>
++#include <cstdlib>
+ 
+ /*
+  * Sets the maximum size for a video fragment. Effective range is
+@@ -24,6 +25,39 @@ const uint8_t audio_payload_type = 111;
+ const char *video_mid = "1";
+ const uint8_t video_payload_type = 96;
+ 
++class TracedPacingHandler final : public rtc::PacingHandler {
++public:
++	using rtc::PacingHandler::PacingHandler;
++
++	void outgoing(rtc::message_vector &messages, const rtc::message_callback &send) override
++	{
++		rtc::PacingHandler::outgoing(messages, [send, last = last_timestamp](rtc::message_ptr packet) {
++			const auto *rtp = packet->type == rtc::Message::Binary && packet->size() >= sizeof(rtc::RtpHeader)
++						  ? reinterpret_cast<const rtc::RtpHeader *>(packet->data())
++						  : nullptr;
++			if (!rtp || rtp->payloadType() != video_payload_type) {
++				send(std::move(packet));
++				return;
++			}
++			const uint32_t timestamp = rtp->timestamp();
++			if (last->exchange(timestamp, std::memory_order_relaxed) == timestamp) {
++				send(std::move(packet));
++				return;
++			}
++			const auto monotonic = os_gettime_ns();
++			const auto epoch = std::chrono::duration_cast<std::chrono::microseconds>(
++				std::chrono::system_clock::now().time_since_epoch()).count();
++			send(std::move(packet));
++			blog(LOG_INFO, "[ScreenSh TRACE] first_rtp_send rtp=%u monotonic_ns=%llu epoch_us=%lld", timestamp,
++			     static_cast<unsigned long long>(monotonic), static_cast<long long>(epoch));
++		});
++	}
++
++private:
++	std::shared_ptr<std::atomic<uint64_t>> last_timestamp =
++		std::make_shared<std::atomic<uint64_t>>(UINT64_MAX);
++};
++
+ // ~3 seconds of 8.5 Megabit video
+ const int video_nack_buffer_size = 4000;
+ 
+@@ -96,7 +130,7 @@ void WHIPOutput::Data(struct encoder_packet *packet)
+ 		last_audio_timestamp = packet->dts_usec;
+ 	} else if (video_track && packet->type == OBS_ENCODER_VIDEO) {
+ 		int64_t duration = packet->dts_usec - last_video_timestamp;
+-		Send(packet->data, packet->size, duration, packet->pts, packet->dts_usec, true, video_track,
++		Send(packet->data, packet->size, duration, packet->pts, packet->sys_dts_usec, true, video_track,
+ 		     video_sr_reporter);
+ 		last_video_timestamp = packet->dts_usec;
+ 	}
+@@ -180,8 +214,12 @@ void WHIPOutput::ConfigureVideoTrack(std::string media_stream_id, std::string cn
+ 	packetizer->addToChain(std::make_shared<rtc::RtcpNackResponder>(video_nack_buffer_size));
+ 
+ 	if (video_bitrate != 0) {
+-		packetizer->addToChain(std::make_shared<rtc::PacingHandler>(static_cast<double>(video_bitrate * 10000),
+-									    std::chrono::milliseconds(5)));
++		const auto rate = static_cast<double>(video_bitrate) * 10000;
++		constexpr auto interval = std::chrono::milliseconds(5);
++		if (std::getenv("SCREENSH_TRACE"))
++			packetizer->addToChain(std::make_shared<TracedPacingHandler>(rate, interval));
++		else
++			packetizer->addToChain(std::make_shared<rtc::PacingHandler>(rate, interval));
+ 	}
+ 
+ 	video_track = peer_connection->addTrack(video_description);
+@@ -640,15 +678,18 @@ void WHIPOutput::Send(void *data, uintptr_t size, uint64_t duration, int64_t fra
+ 	if (rtp_config->timestampToSeconds(report_elapsed_timestamp) > 1)
+ 		rtcp_sr_reporter->setNeedsToReport();
+ 
+-	if (video) {
+-		blog(LOG_DEBUG, "[ScreenSh TRACE] whip_send pts=%lld dts_us=%lld rtp=%u monotonic_ns=%llu",
+-		     (long long)frame_pts, (long long)dts_usec, rtp_config->timestamp,
+-		     (unsigned long long)os_gettime_ns());
+-	}
+-
+ 	try {
++		static const bool trace = std::getenv("SCREENSH_TRACE") != nullptr;
++		const bool trace_video = trace && video;
++		const auto send_ns = trace_video ? os_gettime_ns() : 0;
++		const auto send_epoch = trace_video ? std::chrono::duration_cast<std::chrono::microseconds>(
++			std::chrono::system_clock::now().time_since_epoch()).count() : 0;
+ 		track->send(sample);
+ 		total_bytes_sent += sample.size();
++		if (trace_video)
++			blog(LOG_INFO, "[ScreenSh TRACE] whip_send pts=%lld source_dts_us=%lld rtp=%u monotonic_ns=%llu epoch_us=%lld",
++			     (long long)frame_pts, (long long)dts_usec, rtp_config->timestamp,
++			     (unsigned long long)send_ns, (long long)send_epoch);
+ 	} catch (const std::exception &e) {
+ 		do_log(LOG_ERROR, "error: %s ", e.what());
+ 	}
+diff --git a/plugins/obs-webrtc/whip-output.h b/plugins/obs-webrtc/whip-output.h
+index 2db60d6..d395b0b 100644
+--- a/plugins/obs-webrtc/whip-output.h
++++ b/plugins/obs-webrtc/whip-output.h
+@@ -37,7 +37,8 @@ private:
+ 	void StopThread(bool signal);
+ 	void ParseLinkHeader(std::string linkHeader, std::vector<rtc::IceServer> &iceServers);
+ 
+-	void Send(void *data, uintptr_t size, uint64_t duration, std::shared_ptr<rtc::Track> track,
++	void Send(void *data, uintptr_t size, uint64_t duration, int64_t frame_pts, int64_t dts_usec,
++		  bool video, std::shared_ptr<rtc::Track> track,
+ 		  std::shared_ptr<rtc::RtcpSrReporter> rtcp_sr_reporter);
+ 
+ 	obs_output_t *output;
+diff --git a/plugins/obs-webrtc/whip-service.cpp b/plugins/obs-webrtc/whip-service.cpp
+index 33690fb..82018a1 100644
+--- a/plugins/obs-webrtc/whip-service.cpp
++++ b/plugins/obs-webrtc/whip-service.cpp
+@@ -12,6 +12,7 @@ void WHIPService::Update(obs_data_t *settings)
+ {
+ 	server = obs_data_get_string(settings, "server");
+ 	bearer_token = obs_data_get_string(settings, "bearer_token");
++	video_only = obs_data_get_bool(settings, "video_only");
+ }
+ 
+ obs_properties_t *WHIPService::Properties()
+@@ -45,6 +46,11 @@ const char *WHIPService::GetConnectInfo(enum obs_service_connect_info type)
+ 	}
+ }
+ 
++const char *WHIPService::GetOutputType() const
++{
++	return video_only ? "whip_output_video" : "whip_output";
++}
++
+ bool WHIPService::CanTryToConnect()
+ {
+ 	return !server.empty();
+@@ -76,8 +82,8 @@ void register_whip_service()
+ 	info.get_url = [](void *priv_data) -> const char * {
+ 		return static_cast<WHIPService *>(priv_data)->server.c_str();
+ 	};
+-	info.get_output_type = [](void *) -> const char * {
+-		return "whip_output";
++	info.get_output_type = [](void *priv_data) -> const char * {
++		return static_cast<WHIPService *>(priv_data)->GetOutputType();
+ 	};
+ 	info.apply_encoder_settings = [](void *, obs_data_t *video_settings, obs_data_t *audio_settings) {
+ 		WHIPService::ApplyEncoderSettings(video_settings, audio_settings);
+diff --git a/plugins/obs-webrtc/whip-service.h b/plugins/obs-webrtc/whip-service.h
+index 50ad638..f4a36d5 100644
+--- a/plugins/obs-webrtc/whip-service.h
++++ b/plugins/obs-webrtc/whip-service.h
+@@ -5,6 +5,7 @@
+ struct WHIPService {
+ 	std::string server;
+ 	std::string bearer_token;
++	bool video_only = false;
+ 
+ 	WHIPService(obs_data_t *settings, obs_service_t *service);
+ 
+@@ -13,6 +14,7 @@ struct WHIPService {
+ 	static void ApplyEncoderSettings(obs_data_t *video_settings, obs_data_t *audio_settings);
+ 	bool CanTryToConnect();
+ 	const char *GetConnectInfo(enum obs_service_connect_info type);
++	const char *GetOutputType() const;
+ };
+ 
+ void register_whip_service();

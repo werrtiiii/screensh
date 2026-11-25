@@ -16,7 +16,7 @@ export function initRelaySettings(request){
     return ()=>id===operation&&room===state.roomId&&connection===socket&&connectionId===socket?.id;
   }
   state.useServerRelay=localStorage.getItem('useServerRelay')==='true';sharing.checked=state.useServerRelay;
-  state.preferDirectShare = localStorage.getItem('preferDirectShare') === 'true';
+  state.preferDirectShare = localStorage.getItem('preferDirectShare') !== 'false';
   function paint(){
     // Initialization can run before signaling's socket binding is initialized.
     const connection=state.roomId?socket:null,connectionId=connection?.id||null;

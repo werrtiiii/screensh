@@ -16,7 +16,8 @@ function openPipe(executable, args, codec, onFrame, onFailure, gpu) {
   let closed = false, stderr = '', frame;
   // Read fixed-size headers followed by a bounded payload. Pipe reads can split
   // either one at any byte, so retain their offsets across data events.
-  const header = Buffer.alloc(32);
+  const nativeWebrtc = codec === 'libwebrtc';
+  const header = Buffer.alloc(nativeWebrtc ? 48 : 40);
   let offset = 0, target = header;
   function fail(error) {
     if (closed) return;
@@ -47,7 +48,9 @@ function openPipe(executable, args, codec, onFrame, onFailure, gpu) {
               ((format === 1 || format === 2) && size === sizeYuv || gpu && format === 4 && size === 16);
           if (!valid) throw Error('FFmpeg 输出帧格式无效');
           frame = { timestampUs:Number(header.readBigInt64LE()), generation:header.readUInt32LE(12),
-            width, height, format, flags:header.readUInt32LE(28) };
+            width, height, format, flags:header.readUInt32LE(28), decodeMs:header.readUInt32LE(32) / 1000 };
+          if (nativeWebrtc && (format === 1 || format === 2 || format === 4))
+            frame.decodedAtMs = Number(header.readBigInt64LE(40)) / 1000;
           if (!size) onFrame(frame);
           else target = new Uint8Array(size);
         } else {
@@ -64,7 +67,10 @@ function openPipe(executable, args, codec, onFrame, onFailure, gpu) {
       }
     } catch (error) { fail(error); }
   });
-  child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-300); });
+  child.stderr.on('data', chunk => {
+    stderr = (stderr + chunk).slice(-300);
+    if (process.env.SCREENSH_TRACE === '1') process.stderr.write(chunk);
+  });
   child.on('error', fail);
   child.stdin.on('error', fail);
   child.on('exit', code => fail(Error(`${codec} 直连媒体进程退出（${code}）${stderr ? ' ' + stderr.trim() : ''}`)));

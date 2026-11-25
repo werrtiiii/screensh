@@ -30,6 +30,7 @@ release/
 /app/.runtime-probe/
 /app/data/
 coverage/
+outputs/
 .nyc_output/
 test-results/
 playwright-report/

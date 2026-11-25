@@ -113,7 +113,11 @@
             </div>
             <div id="videoContainer" class="video-container"></div>
           </div>
-          <div id="chatResizeHandle" class="chat-resize-handle hidden" role="separator" aria-label="调整卡片和聊天布局" aria-controls="serverChat userCardsView activeVideoView" aria-orientation="horizontal" aria-valuemin="0" aria-valuemax="100" aria-valuenow="34" aria-keyshortcuts="Home End Enter" tabindex="0"><span class="chat-snap-hint" aria-hidden="true" hidden></span></div>
+          <div id="chatResizeHandle" class="chat-resize-handle hidden" role="separator" aria-label="调整卡片和聊天布局" aria-controls="serverChat userCardsView activeVideoView" aria-orientation="horizontal" aria-valuemin="0" aria-valuemax="100" aria-valuenow="34" aria-keyshortcuts="Home End Enter" tabindex="0">
+            <button id="btnToggleCards" class="chat-pane-toggle chat-pane-toggle-cards" type="button" aria-controls="userCardsView activeVideoView" aria-expanded="true" aria-label="收起卡片" title="收起卡片"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5-5 5 5"/></svg></button>
+            <span class="chat-snap-hint" aria-hidden="true" hidden></span>
+            <button id="btnToggleChat" class="chat-pane-toggle chat-pane-toggle-chat" type="button" aria-controls="serverChat" aria-expanded="true" aria-label="收起聊天" title="收起聊天"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg></button>
+          </div>
           <section id="serverChat" class="server-chat hidden" aria-label="服务器文字聊天">
             <div class="chat-header"><span id="chatStatus" role="status"></span><button id="chatCancelUpload" type="button" class="btn btn-outline btn-sm hidden">取消上传</button><button id="chatLoadOlder" type="button" class="btn btn-outline btn-sm hidden">更早的消息</button></div>
             <div class="chat-message-area">
@@ -196,8 +200,8 @@
     <div id="screenPicker" class="modal hidden">
       <div class="modal-content source-dialog" role="dialog" aria-modal="true" aria-labelledby="sourceDialogTitle">
         <div class="modal-header"><h2 id="sourceDialogTitle">屏幕共享</h2><button id="btnCancelPicker" class="btn-close" aria-label="关闭">×</button></div>
-        <div class="source-surface"><div class="source-tabs" role="tablist" aria-label="共享源类型"><button id="btnSourceWindows" type="button" role="tab" data-source-tab="window" aria-selected="true" aria-controls="screenList" class="source-tab active">程序</button><button id="btnSourceScreens" type="button" role="tab" data-source-tab="screen" aria-selected="false" aria-controls="screenList" class="source-tab">屏幕</button><button type="button" role="tab" data-source-tab="obs" aria-selected="false" aria-controls="externalObsPanel" class="source-tab">外部 OBS</button><button type="button" role="tab" data-source-tab="settings" aria-selected="false" aria-controls="screenShareSettings" class="source-tab">屏幕共享设置</button></div><div id="screenList" class="screen-list" role="tabpanel" aria-label="可共享的画面"></div>
-          <section id="screenShareSettings" class="screen-share-settings hidden" role="tabpanel" aria-label="屏幕共享设置"></section>
+        <div class="source-surface"><div id="shareSourceTabs" class="source-tabs" role="tablist" aria-label="共享源类型"><button id="btnSourceWindows" type="button" role="tab" data-source-tab="window" aria-selected="true" aria-controls="screenList" class="source-tab active">程序</button><button id="btnSourceScreens" type="button" role="tab" data-source-tab="screen" aria-selected="false" aria-controls="screenList" class="source-tab">屏幕</button><button type="button" role="tab" data-source-tab="obs" aria-selected="false" aria-controls="externalObsPanel" class="source-tab">外部 OBS</button></div><div id="screenList" class="screen-list" role="tabpanel" aria-label="可共享的画面"></div>
+          <section id="screenShareSettings" class="screen-share-settings hidden" aria-label="屏幕共享设置"></section>
           <section id="externalObsPanel" class="external-obs-panel hidden" role="tabpanel" aria-label="外部 OBS">
             <p class="external-obs-help">先在 OBS 配置好场景和来源，并在「工具 → WebSocket 服务器设置」中启用服务器。<button type="button" class="help-tip" aria-label="外部 OBS 共享说明" data-tooltip="沿用 OBS 的画面、声音和编码。共享时自动设置推流地址，结束后恢复。">?</button></p>
             <form class="external-obs-form">
@@ -220,6 +224,7 @@
               <strong id="shareSourceName">请选择共享来源</strong>
             </div>
           </div>
+          <button id="btnBackShareSource" type="button" class="btn btn-outline hidden">返回选源</button>
           <button id="btnConfirmShare" type="button" class="btn btn-primary hidden">确认共享</button>
         </div>
       </div>
@@ -410,7 +415,7 @@
             </select>
           </div>
           <div class="form-group setting-room"><label><input id="useServerRelayCheckbox" type="checkbox" role="switch" /> 使用服务器转发 <button id="shareRelayHelp" type="button" class="help-tip" aria-label="使用服务器转发说明" data-tooltip="使用已配置节点的 MediaMTX，本机不启动 MediaMTX。">?</button></label><small id="shareRelayStatus" role="status"></small></div>
-          <div class="form-group setting-room"><label><input id="preferDirectShare" type="checkbox" role="switch" /> 仅直连（实验） <button type="button" class="help-tip" aria-label="仅直连说明" data-tooltip="最多 4 位远端观众，观众越多，上行带宽占用越高。本机静音预览使用共享原输出，不占观众位置。">?</button></label></div>
+          <div class="form-group setting-room"><label><input id="preferDirectShare" type="checkbox" role="switch" /> 仅直连（实验） <button type="button" class="help-tip" aria-label="仅直连说明" data-tooltip="程序和屏幕直连共享不设固定观众人数上限；外部 OBS 经本机 MediaMTX 直达观众，不使用服务器转发。每位观众都会增加发送端的上行带宽和负载。本机静音预览不占观众位置。">?</button></label></div>
           <div class="form-group setting-room">
             <label for="resolutionSelect">共享分辨率
 

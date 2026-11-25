@@ -35,6 +35,7 @@ process.on('message',async request=>{
   try{
     let result;
     if(request.action==='sources'){engine.init();result=listCaptureSources(engine.osn,request.displays||[]);}
+    else if(request.action==='check-video-encoder')result=engine.checkVideoEncoder(request.encoder);
     else if(request.action==='start'){engine.publishUrl=request.publishUrl;result=await engine.start(request.config);}
     else if(request.action==='start-output')result=await engine.startOutput(request.outputId,request.config,request.publishUrl);
     else if(request.action==='stop-output'){await engine.stopOutput(request.outputId);result=true;}

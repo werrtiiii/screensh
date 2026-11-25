@@ -22,6 +22,7 @@ test('H264 carries separate SPS/PPS into the first IDR and subsequent recovery I
   const units = [];
   const rtp = createDirectRtp(offer, { emit: unit => units.push(unit) });
   rtp.push('video', packet(96, 1, 100, [0x65, 1]));
+  assert.equal(rtp.videoBytesReceived, packet(96, 1, 100, [0x65, 1]).length);
   assert.equal(units.length, 0, 'an IDR without decoder parameters is not restartable');
   rtp.push('video', packet(96, 2, 200, [0x67, 0x42, 0xc0, 0x2a]));
   rtp.push('video', packet(96, 3, 300, [0x68, 0xce, 0x3c, 0x80]));

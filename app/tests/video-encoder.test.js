@@ -1,6 +1,42 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createVideoEncoder } = require('../main/video-encoder');
+const { ObsEngine } = require('../main/obs-engine');
+test('direct encoder preflight creates and releases the selected native encoder', () => {
+  let released=0;
+  const engine=new ObsEngine('unused');
+  engine.init=()=>{engine.osn={VideoEncoderFactory:{types:()=>['obs_nvenc_h264_tex'],create:()=>({id:'obs_nvenc_h264_tex',release(){released++;}})}};};
+  engine.checkVideoEncoder('nvenc');
+  assert.equal(released,1);
+});
+test('silent WHIP shares omit the audio encoder and select the video-only output', async () => {
+  for (const shareAudio of [false, true, undefined]) {
+    const audioExpected = shareAudio !== false;
+    const audioEncoders = [];
+    let serviceSettings, streamAudio;
+    const engine = new ObsEngine('unused');
+    engine.osn = {
+      VideoEncoderFactory: { types: () => ['obs_x264'], create: () => ({ id: 'obs_x264', release() {} }) },
+      AudioEncoderFactory: { create: id => { audioEncoders.push(id); return { id, bitrate: 0, release() {} }; } },
+      ServiceFactory: { types: () => ['whip_custom'], create: (_id, _name, settings) => { serviceSettings = settings; return {}; } },
+      SimpleStreamingFactory: { create: () => {
+        const stream = { start() { this.signalHandler({ signal: 'start' }); } };
+        Object.defineProperty(stream, 'audioEncoder', {
+          get: () => streamAudio,
+          set: value => { if (!value) throw Error('Invalid audio encoder'); streamAudio = value; },
+        });
+        return stream;
+      } },
+      ReconnectFactory: { create: () => ({ enabled: true }) },
+    };
+    engine.preparing = Promise.resolve({ video: {}, result: { width: 1280, height: 720, bitrate: 2500 } });
+    await engine.startOutput('main', { shareAudio, videoEncoder: 'x264', audioBitrate: 96 }, 'http://localhost/live/whip');
+    streamAudio = engine.outputs.get('main').stream.audioEncoder;
+    assert.deepEqual(audioEncoders, [audioExpected ? 'ffmpeg_opus' : 'ffmpeg_aac']);
+    assert.equal(streamAudio.id, audioExpected ? 'ffmpeg_opus' : 'ffmpeg_aac');
+    assert.equal(serviceSettings.video_only, !audioExpected);
+  }
+});
 test('bundled native factory receives AMD/QSV aliases and verifies returned OBS IDs', () => {
   for (const [choice, alias, actual] of [['amf', 'amd', 'h264_texture_amf'], ['qsv', 'qsv', 'obs_qsv11_v2'], ['nvenc', 'nvenc', 'obs_nvenc_h264_tex']]) {
     const calls = [];

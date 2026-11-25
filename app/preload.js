@@ -1,9 +1,9 @@
 const { contextBridge, ipcRenderer, sharedTexture } = require('electron');
-sharedTexture?.setSharedTextureReceiver(async ({ importedSharedTexture }, id, generation, due) => {
+sharedTexture?.setSharedTextureReceiver(async ({ importedSharedTexture }, id, generation, due, decodedAtMs) => {
   let frame;
   try {
     frame=importedSharedTexture.getVideoFrame();
-    window.postMessage({type:'screensh-native-direct-texture',id,generation,due,frame},'*',[frame]);
+    window.postMessage({type:'screensh-native-direct-texture',id,generation,due,decodedAtMs,frame},'*',[frame]);
   } finally { frame?.close(); importedSharedTexture.release(); }
 });
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -71,7 +71,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('update-progress', listener);
     return () => ipcRenderer.removeListener('update-progress', listener);
   },
-  getScreens: () => ipcRenderer.invoke('get-screens'),
+  getScreens: previewType => ipcRenderer.invoke('get-screens', previewType),
+  checkVideoEncoder: encoder => ipcRenderer.invoke('check-video-encoder',encoder),
   getExternalObsSettings: () => ipcRenderer.invoke('get-external-obs-settings'),
   connectExternalObs: settings => ipcRenderer.invoke('connect-external-obs',settings),
   inspectExternalObs: () => ipcRenderer.invoke('inspect-external-obs'),

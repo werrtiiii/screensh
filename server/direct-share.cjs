@@ -71,9 +71,6 @@ function createDirectShareSignaling({ members, io }) {
         const share = host.directShare, channel = guest.channelId, viewerOrder = guest.channelJoinedOrder;
         const checkSlot = () => {
           if (viewers.has(socket.id)) throw Error('请先退出当前直连观看');
-          const limit = host.directShareLimit || 1;
-          if ([...sessions.values()].filter(entry=>entry.publisher===target).length >= limit)
-            throw Error(`直连共享已达到 ${limit} 位远端观众上限`);
         };
         checkSlot();
         if (codecChanges.has(share)) await codecChanges.get(share);

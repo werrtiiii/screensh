@@ -36,7 +36,7 @@ function attachCapturePreviews(sources, previews) {
       if(sources.filter(s=>s.type==='window'&&String(s.name).replace(/^\[[^\]]+\]:\s*/,'')===title).length>1)candidates=[];
     }
     if(candidates.length!==1)return source;
-    try {const image=candidates[0].thumbnail;if(image&&!image.isEmpty())return {...source,thumbnail:image.toDataURL()};}catch{}
+    try {const image=candidates[0].thumbnail;if(image&&!image.isEmpty())return {...source,thumbnail:`data:image/jpeg;base64,${image.toJPEG(75).toString('base64')}`};}catch{}
     return source;
   });
 }

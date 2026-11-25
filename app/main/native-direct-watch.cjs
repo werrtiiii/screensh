@@ -38,7 +38,11 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
         const offer=await tunnel.remoteDescription({type:'offer',sdp});
         signal.throwIfAborted();
         const bridge=require('./direct-texture-bridge.cjs').createDirectTextureBridge(sender);
-        const child=session.child=utilityProcess.fork(path.join(__dirname,'direct-watch-worker.cjs'),[],{serviceName:'ScreenSh Direct Receiver'});
+        const trace=process.env.SCREENSH_TRACE==='1';
+        const child=session.child=utilityProcess.fork(path.join(__dirname,'direct-watch-worker.cjs'),[],{
+          serviceName:'ScreenSh Direct Receiver', ...(trace ? {stdio:['ignore','inherit','pipe']} : {}),
+        });
+        if(trace)child.stderr?.on('data',data=>process.stderr.write(data));
         const {port1,port2}=new MessageChannelMain();
         const answer=await new Promise((resolve,reject)=>{
           function finish(error,value){

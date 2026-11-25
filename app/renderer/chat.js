@@ -38,8 +38,10 @@ export function initChat({state,getSocket,requestServer}) {
   let activeUpload=null;
   let serverMaxAttachments=1,serverLimit=512,chatHeight=Number(localStorage.getItem('chatPanelHeight'))||0;
   const handle = $('#chatResizeHandle');
+  const cardsToggle = $('#btnToggleCards'), chatToggle = $('#btnToggleChat');
   const snapHint = handle.querySelector('.chat-snap-hint');
   let paneMode = 'split', drag;
+  const cardGapAdjustment = 12;
   function availableHeight() {
     return Math.max(0, root.clientHeight - topbar.offsetHeight - handle.offsetHeight);
   }
@@ -61,11 +63,17 @@ export function initChat({state,getSocket,requestServer}) {
     }
     const mode = dragging ? 'split' : paneMode;
     root.dataset.channelLayout = mode;
+    for (const [button, expanded, name] of [[cardsToggle, mode !== 'chat', '卡片'], [chatToggle, mode !== 'cards', '聊天']]) {
+      const label = (expanded ? '收起' : '展开') + name;
+      button.setAttribute('aria-expanded', String(expanded));
+      button.setAttribute('aria-label', label);
+      button.title = label;
+    }
     const available = availableHeight();
     const card = $('#userCardsView .user-card');
     const cardHeight = card?.getBoundingClientRect().height || 240;
-    const max = Math.max(0, Math.min(available, Math.max(80, available - cardHeight - 24)));
-    const requested = dragging ? drag.height : chatHeight || root.clientHeight * .34;
+    const max = Math.max(0, Math.min(available, Math.max(80, available - cardHeight - 24 + cardGapAdjustment)));
+    const requested = dragging ? drag.height : (chatHeight || root.clientHeight * .34) + cardGapAdjustment;
     const fromEdge = dragging && paneMode !== 'split';
     const minHeight = fromEdge ? 0 : Math.min(150, max);
     const maxHeight = fromEdge ? available : max;
@@ -80,7 +88,7 @@ export function initChat({state,getSocket,requestServer}) {
   }
   new ResizeObserver(() => { if (context) layout(); }).observe(root);
   handle.onpointerdown = event => {
-    if (event.button !== 0 || drag) return;
+    if (event.button !== 0 || drag || event.target.closest('.chat-pane-toggle')) return;
     event.preventDefault();
     handle.focus({ preventScroll: true });
     handle.setPointerCapture(event.pointerId);
@@ -101,12 +109,12 @@ export function initChat({state,getSocket,requestServer}) {
     drag = null;
     if (completed.mode && context?.channelId) {
       paneMode = completed.mode;
-      if (paneMode === 'split') chatHeight = completed.height;
+      if (paneMode === 'split') chatHeight = completed.height - cardGapAdjustment;
       // Commit the dragged height before re-enabling transitions for the snap.
       void panel.offsetHeight;
       const height = layout();
       if (paneMode === 'split') {
-        chatHeight = height;
+        chatHeight = height - cardGapAdjustment;
         localStorage.setItem('chatPanelHeight', String(chatHeight));
       }
     }
@@ -115,8 +123,11 @@ export function initChat({state,getSocket,requestServer}) {
   window.addEventListener('pointercancel', finishDrag);
   window.addEventListener('blur', finishDrag);
   handle.addEventListener('lostpointercapture', finishDrag);
-  handle.ondblclick = () => { paneMode = 'split'; layout(); };
+  cardsToggle.onclick = () => { paneMode = paneMode === 'chat' ? 'split' : 'chat'; layout(); };
+  chatToggle.onclick = () => { paneMode = paneMode === 'cards' ? 'split' : 'cards'; layout(); };
+  handle.ondblclick = event => { if (event.target !== handle) return; paneMode = 'split'; layout(); };
   handle.onkeydown = event => {
+    if (event.target !== handle) return;
     const { key } = event;
     if (event.isComposing || !['ArrowUp', 'ArrowDown', 'Home', 'End', 'Enter'].includes(key)) return;
     event.preventDefault();
@@ -124,8 +135,8 @@ export function initChat({state,getSocket,requestServer}) {
     else if (key === 'End') paneMode = 'chat';
     else if (key === 'Enter') paneMode = 'split';
     else if (paneMode === 'split') {
-      chatHeight = parseFloat(panel.style.height) + (key === 'ArrowUp' ? 20 : -20);
-      chatHeight = layout();
+      chatHeight = parseFloat(panel.style.height) + (key === 'ArrowUp' ? 20 : -20) - cardGapAdjustment;
+      chatHeight = layout() - cardGapAdjustment;
       localStorage.setItem('chatPanelHeight', String(chatHeight));
       return;
     } else if (key === (paneMode === 'cards' ? 'ArrowUp' : 'ArrowDown')) paneMode = 'split';

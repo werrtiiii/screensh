@@ -50,7 +50,12 @@ app.whenReady().then(async()=>{try{
    if(!captureSource)throw Error('fixture unavailable');
  }
  console.log('GPU_FEATURES',JSON.stringify(app.getGPUFeatureStatus()));console.log('ENCODERS',JSON.stringify(engine.osn.VideoEncoderFactory.types()));
- win=new BrowserWindow({show:false,width:720,height:480,webPreferences:{preload:nativePlayout?path.join(__dirname,'direct-playout-preload.cjs'):path.join(root,'preload.js'),backgroundThrottling:false}});await win.loadFile(path.join(root,'tests/integration/smoke-player.html'));win.showInactive();
+ win=new BrowserWindow({show:false,width:720,height:480,webPreferences:{preload:nativePlayout?path.join(__dirname,'direct-playout-preload.cjs'):path.join(root,'preload.js'),backgroundThrottling:false}});await win.loadFile(path.join(root,'tests/integration/smoke-player.html'));
+ if(process.env.SCREENSH_TRACE==='1'){
+   win.webContents.on('console-message',event=>{if(event.message?.startsWith('[ScreenSh TRACE]'))console.log(event.message);});
+   await win.webContents.executeJavaScript("localStorage.setItem('screenshTrace','1')");
+ }
+ win.showInactive();
  if(nativePlayout){
    assert.ok(nativeRtpPath && synthetic, 'native playout uses the native addon and a synthetic fixture');
    assert.ok(Number.isInteger(nativeTargetMs)&&nativeTargetMs>=0&&nativeTargetMs<=80,'native playout target must be between 0 and 80 ms');
@@ -109,7 +114,7 @@ app.whenReady().then(async()=>{try{
  }
  for(const variant of [{fps:60,target:null}]){
  const shareAudio=process.env.SCREENSH_TEST_SHARE_AUDIO==='true';
- const fileTone=shareAudio&&(direct||synthetic||process.env.SCREENSH_TEST_FILE_TONE==='true');
+ const fileTone=shareAudio&&(synthetic||process.env.SCREENSH_TEST_FILE_TONE==='true');
  if(fileTone){
    const wav=Buffer.alloc(44+48000*2);
    wav.write('RIFF');wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);
@@ -123,7 +128,7 @@ app.whenReady().then(async()=>{try{
    engine.osn={...engine.osn,InputFactory:{types:()=>factory.types(),create:(type,name,settings)=>type==='wasapi_process_output_capture'
      ? create('ffmpeg_source',name,{is_local_file:true,local_file:filename,looping:true})
      : create(type,name,settings)}};
- }else if(shareAudio)await fixture.webContents.executeJavaScript(`(async()=>{window.fixtureAudio=new AudioContext();const tone=fixtureAudio.createOscillator(),gain=fixtureAudio.createGain();gain.gain.value=0.0001;tone.connect(gain).connect(fixtureAudio.destination);tone.start();await fixtureAudio.resume();})()`,true);
+ }else if(shareAudio)await fixture.webContents.executeJavaScript(`(async()=>{window.fixtureAudio=new AudioContext();const tone=fixtureAudio.createOscillator(),gain=fixtureAudio.createGain();gain.gain.value=0.05;tone.connect(gain).connect(fixtureAudio.destination);tone.start();await fixtureAudio.resume();})()`,true);
  await fixture?.webContents.executeJavaScript('document.body.style.background="red"');await engine.start({sourceType:'window',sourceId:captureSource.id,resolution:process.env.SCREENSH_TEST_RESOLUTION||'1280x720',frameRate:variant.fps,maxBitrate:Number(process.env.SCREENSH_TEST_BITRATE??4000),audioBitrate:128,videoEncoder:process.env.SCREENSH_TEST_ENCODER||'x264',shareAudio});
  if(nativeRtp){
    await sleep(nativeDecode?5500:3000);nativeRtp.assertMedia(shareAudio);nativeDecode?.assertDecoded();
@@ -217,18 +222,27 @@ app.whenReady().then(async()=>{try{
    })`);
    await sleep(Math.max(4,sampleSeconds)*1000);
    const stats=await win.webContents.executeJavaScript('session.native.stats()');
+   const timingRows=await win.webContents.executeJavaScript('session.native.rows()');
    const elapsed=Date.now()-start;
    const audioCoverage=shareAudio?(stats.audio.played-warm.audio.played)/(48*elapsed):null;
    const videoFps=(stats.displayed-warm.displayed)*1000/elapsed;
    const result={delays,stats,warm,audioCoverage,videoFps};
    console.log('NATIVE_DIRECT_VIEW_RESULT',JSON.stringify(result));
    assert.ok(videoFps>=39,'native viewer keeps drawing after a renderer stall');
-   assert.ok(stats.queuePeak>0&&stats.queuePeak<=8);
+   assert.equal(stats.queuePeak,1);
+   assert.ok(Number.isFinite(stats.decodeToPresentMs),'FFmpeg completion-to-presentation timing is recorded');
+   assert.ok(Number.isFinite(stats.decodeInputToFfmpegMs),'FFmpeg decode input-to-output timing is recorded');
+   assert.match(timingRows.find(([label])=>label==='FFmpeg 完成到上屏')?.[1], /ms$/);
    assert.match(stats.decoder,/^FFmpeg/);
    if(process.env.SCREENSH_TEST_REQUIRE_LIBWEBRTC==='true')assert.equal(stats.transport,'libwebrtc');
    if(requireGpuBridge)assert.match(stats.decoder,/GPU 共享纹理/);
    assert.equal(stats.codec?.startsWith('av01.'),process.env.SCREENSH_TEST_ENCODER?.endsWith('-av1')===true);
-   if(shareAudio)assert.ok(stats.audio.peak>0.02&&stats.audio.maxQueuedMs<=80&&audioCoverage>=0.8,'native viewer keeps playing decoded audio');
+   if(shareAudio){
+     const audioSamplesPerPacket=stats.audioSamplesReceived/stats.audioPacketsReceived;
+     assert.ok(stats.audio.peak>0.02&&stats.audio.maxQueuedMs<=80&&audioCoverage>=0.8,'native viewer keeps playing decoded audio');
+     assert.ok(stats.audioPacketsReceived>100&&audioSamplesPerPacket>=400&&audioSamplesPerPacket<=560,
+       `WHIP Opus packets should be 10 ms at 48 kHz (received ${audioSamplesPerPacket} samples/packet)`);
+   } else assert.equal(stats.audioPacketsReceived, undefined, 'silent WHIP does not negotiate an audio track');
    fs.writeFileSync(path.join(dir,'results.json'),JSON.stringify(result,null,2));
    console.log('NATIVE_DIRECT_VIEW_OK');
    console.log('RESULT_FILE',path.join(dir,'results.json'));
@@ -271,6 +285,16 @@ app.whenReady().then(async()=>{try{
      } finally {await context.close();}
    })()`,true);
    console.log('OPUS_FIXTURE',JSON.stringify(audio));assert.equal(audio?.codec?.toLowerCase(),'audio/opus');assert.ok(audio.samples>10000&&audio.toneDb>-70,'receiver decodes the fixture tone');stats.audio=audio;
+ }else if(shareAudio){
+   const audio=await win.webContents.executeJavaScript(`(async()=>{
+     const report=await session.pc.getStats(),row=[...report.values()].find(s=>s.type==='inbound-rtp'&&s.kind==='audio');
+     return {codec:report.get(row?.codecId)?.mimeType,packets:row?.packetsReceived,samples:row?.totalSamplesReceived};
+   })()`);
+   audio.samplesPerPacket=audio.samples/audio.packets;
+   assert.equal(audio.codec?.toLowerCase(),'audio/opus');
+   assert.ok(audio.packets>100&&audio.samplesPerPacket>=400&&audio.samplesPerPacket<=560,
+     `WHIP Opus packets should be 10 ms at 48 kHz (received ${audio.samplesPerPacket} samples/packet)`);
+   stats.audio=audio;console.log('OPUS_PACKET_DURATION',JSON.stringify(audio));
  }
  assert.ok(stats.decoded>50,'continuous video decoding, not keyframes alone');const sorted=[...delays].sort((a,b)=>a-b);assert.ok(sorted.at(-1)<1000,'color changes cannot wait for the next periodic keyframe');const result={direct,hardware,encoder:process.env.SCREENSH_TEST_ENCODER||'x264',shareAudio,...variant,colorToCanvasMs:{samples:delays,min:sorted[0],median:sorted[Math.floor(sorted.length/2)],p95:sorted[Math.ceil(sorted.length*.95)-1]},stats,bufferSamples};result.native={frames:engine.streaming.totalFrames,fps:engine.osn.Global.currentFrameRate,lagged:engine.osn.Global.laggedFrames};result.actualWindowCapture=!synthetic;result.gpu=app.getGPUFeatureStatus();results.push(result);console.log('LATENCY_RESULT',JSON.stringify(result));
  if(direct){

@@ -9,16 +9,21 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
   const videoQueue = [];
   let closed = false, timer, audio, video, generation = 0, sequence = 0, formatGeneration = 0;
   let waitingForKey = true, pending = 0, pendingAudio = 0, frameFormat, codecName;
-  let dropped = 0, droppedAudio = 0, queuePeak = 0, received = 0, decoded = 0, resets = 0;
+  let dropped = 0, droppedAudio = 0, queueDropped = 0, lateDropped = 0, inputDropped = 0;
+  let queuePeak = 0, received = 0, decoded = 0, resets = 0;
+  let decodeInputToFfmpegMs = 0, decodeTimingCount = 0;
   let decoder = '等待首帧', lastKeyRequest = -Infinity;
   let gpuEnabled=!!sendTexture, nativeStats, bufferMs, audioBufferMs;
-  const bridgeDelay = openNative ? 20 : PLAYOUT_DELAY_MS;
+  const bridgeDelay = openNative ? 0 : PLAYOUT_DELAY_MS;
+  const maxVideoQueue = openNative ? 1 : MAX_VIDEO_QUEUE;
+  const maxVideoInFlight = openNative ? 1 : MAX_VIDEO_IN_FLIGHT;
   function release(frame) {
     if (frame.texture) video.releaseTexture(frame.texture.handle);
   }
   function clearVideoQueue() {
     for (const frame of videoQueue) release(frame);
     dropped += videoQueue.length;
+    queueDropped += videoQueue.length;
     videoQueue.length = 0;
   }
 
@@ -42,11 +47,12 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
   function deliver() {
     clearTimeout(timer);
     timer = undefined;
-    if (closed || pending >= MAX_VIDEO_IN_FLIGHT || !videoQueue.length) return;
+    if (closed || pending >= maxVideoInFlight || !videoQueue.length) return;
     const now = Date.now();
     while (videoQueue.length > 1 && videoQueue[1].due <= now) {
       release(videoQueue.shift());
       dropped++;
+      queueDropped++;
     }
     const next = videoQueue[0];
     if (next.due > now) {
@@ -54,7 +60,7 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
       return;
     }
     videoQueue.shift();
-    if (now - next.due > PLAYOUT_DELAY_MS) { dropped++; release(next); }
+    if (now - next.due > PLAYOUT_DELAY_MS) { dropped++; lateDropped++; release(next); }
     else {
       pending++;
       if (next.texture) sendTexture(next);
@@ -83,9 +89,10 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
       received++;
       if (unit.key && unit.codec) codecName = unit.codec;
       if (unit.reset && !waitingForKey) reset(false);
-      if (waitingForKey && !unit.key) { dropped++; askKey(); return; }
+      if (waitingForKey && !unit.key) { dropped++; inputDropped++; askKey(); return; }
       if (!video.push(unit, generation)) {
         dropped++;
+        inputDropped++;
         if (!waitingForKey) reset();
         else askKey();
         return;
@@ -95,7 +102,11 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
   });
   function videoFrame(frame) {
     if (closed) return;
-    if (frame.generation !== generation || frame.texture && !gpuEnabled) { release(frame); return; }
+    if (openNative && frame.format && Number.isFinite(frame.decodeMs)) {
+      decodeInputToFfmpegMs += frame.decodeMs;
+      decodeTimingCount++;
+    }
+    if (frame.generation !== generation || frame.texture && !gpuEnabled) { release(frame); inputDropped++; return; }
     if (!frame.format) { reset(!openNative); return; }
     decoded++;
     decoder = frame.texture ? 'FFmpeg · D3D11VA · GPU 共享纹理' : frame.flags & 1 ? 'FFmpeg · D3D11VA' : 'FFmpeg · 软件解码';
@@ -106,10 +117,10 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
       port.postMessage({ kind:'reset', generation:formatGeneration });
     }
     frameFormat = signature;
-    const due = frame.timestampUs / 1000 + bridgeDelay;
-    videoQueue.push({ ...frame, kind:'video', generation:formatGeneration, sequence:++sequence, due });
+    const due = openNative ? Date.now() : frame.timestampUs / 1000 + bridgeDelay;
+    videoQueue.push({ ...frame, decodedAtMs:frame.decodedAtMs || Date.now(), kind:'video', generation:formatGeneration, sequence:++sequence, due });
     videoQueue.sort((a,b) => a.due-b.due);
-    if (videoQueue.length > MAX_VIDEO_QUEUE) { release(videoQueue.shift()); dropped++; }
+    if (videoQueue.length > maxVideoQueue) { release(videoQueue.shift()); dropped++; queueDropped++; }
     queuePeak = Math.max(queuePeak, videoQueue.length);
     deliver();
   }
@@ -139,10 +150,25 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
   function publishStats() {
     if (closed) return;
     port.postMessage({
-      kind:'stats', received:nativeStats?.received ?? received, decoded, dropped, droppedAudio, queuePeak,
+      kind:'stats', received:nativeStats?.received ?? received, decoded, dropped, droppedAudio,
+      queueDropped, lateDropped, inputDropped, queuePeak,
+      videoBytesReceived:nativeStats?.videoBytesReceived ?? receiver?.videoBytesReceived ?? null,
+      rttMs:nativeStats?.rttMs,
+      packetsReceived:nativeStats?.packetsReceived, packetsLost:nativeStats?.packetsLost,
+      audioPacketsReceived:nativeStats?.audioPacketsReceived, audioSamplesReceived:nativeStats?.audioSamplesReceived,
+      nackCount:nativeStats?.nackCount, jitterMs:nativeStats?.jitterMs,
+      webrtcFramesReceived:nativeStats?.webrtcFramesReceived,
+      webrtcFramesDecoded:nativeStats?.webrtcFramesDecoded,
+      webrtcFramesDropped:nativeStats?.webrtcFramesDropped,
+      ffmpegFramesDecoded:nativeStats?.ffmpegFramesDecoded,
+      texturePoolDrops:nativeStats?.texturePoolDrops,
+      assemblySeconds:nativeStats?.assemblySeconds, assemblyCount:nativeStats?.assemblyCount,
+      webrtcDecodeSeconds:nativeStats?.webrtcDecodeSeconds, webrtcDecodeCount:nativeStats?.webrtcDecodeCount,
+      ffmpegDecodeSeconds:nativeStats?.ffmpegDecodeSeconds,
+      decodeInputToFfmpegMs:decodeTimingCount ? decodeInputToFfmpegMs / decodeTimingCount : null,
       resets, decoder, codec:codecName, transport:openNative ? 'libwebrtc' : 'libdatachannel',
       senderClock:nativeStats?.senderClock ?? receiver?.synchronized,
-      videoDrops:receiver?.videoDrops, nativeDrops:nativeStats?.dropped, bufferMs, audioBufferMs,
+      videoDrops:receiver?.videoDrops, bufferMs, audioBufferMs,
     });
   }
   port.on('message', ({ data }) => {

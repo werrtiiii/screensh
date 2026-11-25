@@ -3,6 +3,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
+#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -46,12 +48,12 @@ public:
     }
 
     void message(uint32_t format, std::string_view message) {
-        frame({0, static_cast<uint32_t>(message.size()), 0, 0, 0, format, 0}, message.data());
+        frame({0, static_cast<uint32_t>(message.size()), 0, 0, 0, format, 0, 0}, message.data());
     }
 
 private:
     const int64_t epochOffset = std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count() - TimeMillis() * 1000;
+        std::chrono::system_clock::now().time_since_epoch()).count() - TimeMicros();
     std::mutex mutex;
 };
 
@@ -82,7 +84,8 @@ class NativeDecoder : public VideoDecoder {
 public:
     NativeDecoder(DecodeSession& session, AVCodecID codec)
         : session(session), isAv1(codec == AV_CODEC_ID_AV1), decoder(codec, session.shareGpu.load(),
-            [this](const FrameHeader& header, const void* data) { return output(header, data); }) {
+            [this](FrameHeader& header, const void* data, bool display) { return output(header, data, display); },
+            [&session](const FrameHeader& header, const void* data) { return session.output.frame(header, data); }) {
         std::lock_guard lock(session.mutex);
         session.decoders.push_back(this);
     }
@@ -108,7 +111,14 @@ public:
             av_new_packet(packet, static_cast<int>(image.size())) < 0) return WEBRTC_VIDEO_CODEC_ERROR;
         std::memcpy(packet->data, image.data(), image.size());
         packet->pts = packet->dts = ++serial;
-        stamps.emplace(serial, TimestampMapping{image.RtpTimestamp(), renderTime > 0 ? renderTime : TimeMillis()});
+        const int64_t mappedRenderTime = renderTime > 0 ? renderTime : TimeMillis();
+        const int64_t decodeStartedAt = frameEpochMicros();
+        stamps.emplace(serial, TimestampMapping{image.RtpTimestamp(), mappedRenderTime, decodeStartedAt});
+        if (trace) {
+            std::fprintf(stderr, "[ScreenSh TRACE] decode_input frame_id=%lld rtp=%u epoch_us=%lld\n",
+                static_cast<long long>(session.output.epochMicros(mappedRenderTime)), image.RtpTimestamp(),
+                static_cast<long long>(decodeStartedAt));
+        }
         while (stamps.size() > 16) stamps.erase(stamps.begin());
         waitingForKey = false;
         hasOutput = false;
@@ -130,6 +140,9 @@ public:
 
     int32_t Release() override { return WEBRTC_VIDEO_CODEC_OK; }
     void releaseTexture(uint64_t handle) { decoder.releaseTexture(handle); }
+    uint64_t decodedFrames() const { return decoder.decodedFrames(); }
+    uint64_t textureDrops() const { return decoder.textureDrops(); }
+    uint64_t decodeTimeUs() const { return decoder.decodeTimeUs(); }
 
 private:
     bool fallback() {
@@ -137,12 +150,19 @@ private:
         return decoder.open(false);
     }
 
-    bool output(FrameHeader header, const void* data) {
+    bool output(FrameHeader& header, const void* data, bool display) {
         const auto timing = stamps.extract(header.timestamp);
         if (timing.empty()) return false;
+        header.decode_us = static_cast<uint32_t>(
+            std::max<int64_t>(0, header.decoded_at_us - timing.mapped().decodeStartedAt));
         header.timestamp = session.output.epochMicros(timing.mapped().renderTime);
+        if (trace) {
+            std::fprintf(stderr, "[ScreenSh TRACE] ffmpeg_output frame_id=%lld rtp=%u epoch_us=%lld decode_us=%u\n",
+                static_cast<long long>(header.timestamp), timing.mapped().rtp,
+                static_cast<long long>(header.decoded_at_us), header.decode_us);
+        }
         if (isAv1) header.flags |= 8;
-        if (!session.output.frame(header, data)) return false;
+        if (display && !session.output.frame(header, data)) return false;
         hasOutput = true;
         if (callback) {
             auto frame = VideoFrame::Builder()
@@ -155,9 +175,10 @@ private:
         return true;
     }
 
-    struct TimestampMapping { uint32_t rtp; int64_t renderTime; };
+    struct TimestampMapping { uint32_t rtp; int64_t renderTime; int64_t decodeStartedAt; };
     DecodeSession& session;
     const bool isAv1;
+    const bool trace = std::getenv("SCREENSH_TRACE") != nullptr;
     Decoder decoder;
     AVPacket* packet = av_packet_alloc();
     DecodedImageCallback* callback = nullptr;
@@ -193,7 +214,7 @@ private:
 
 class Stats : public RTCStatsCollectorCallback {
 public:
-    explicit Stats(OutputPipe& output) : output(output) {}
+    Stats(OutputPipe& output, DecodeSession& session) : output(output), session(session) {}
     void OnStatsDelivered(const scoped_refptr<const RTCStatsReport>& report) override {
         std::string message = "{";
         bool synced = true, hasVideo = false;
@@ -201,13 +222,45 @@ public:
             if (inbound->kind == "video") {
                 hasVideo = true;
                 message += "\"received\":" + std::to_string(inbound->frames_received.value_or(0)) + ",";
-                message += "\"dropped\":" + std::to_string(inbound->frames_dropped.value_or(0)) + ",";
+                message += "\"webrtcFramesReceived\":" + std::to_string(inbound->frames_received.value_or(0)) + ",";
+                message += "\"webrtcFramesDecoded\":" + std::to_string(inbound->frames_decoded.value_or(0)) + ",";
+                message += "\"webrtcFramesDropped\":" + std::to_string(inbound->frames_dropped.value_or(0)) + ",";
+                message += "\"packetsReceived\":" + std::to_string(inbound->packets_received.value_or(0)) + ",";
+                message += "\"packetsLost\":" + std::to_string(inbound->packets_lost.value_or(0)) + ",";
+                message += "\"nackCount\":" + std::to_string(inbound->nack_count.value_or(0)) + ",";
+                message += "\"jitterMs\":" + std::to_string(inbound->jitter.value_or(0) * 1000) + ",";
+                message += "\"videoBytesReceived\":" + std::to_string(inbound->bytes_received.value_or(0)) + ",";
+                message += "\"assemblySeconds\":" + std::to_string(inbound->total_assembly_time.value_or(0)) + ",";
+                message += "\"assemblyCount\":" + std::to_string(inbound->frames_assembled_from_multiple_packets.value_or(0)) + ",";
+                message += "\"webrtcDecodeSeconds\":" + std::to_string(inbound->total_decode_time.value_or(0)) + ",";
+                message += "\"webrtcDecodeCount\":" + std::to_string(inbound->frames_decoded.value_or(0)) + ",";
                 appendBuffer(message, *inbound, "videoBuffer");
             } else if (inbound->kind == "audio") {
+                message += "\"audioPacketsReceived\":" + std::to_string(inbound->packets_received.value_or(0)) + ",";
+                message += "\"audioSamplesReceived\":" + std::to_string(inbound->total_samples_received.value_or(0)) + ",";
                 appendBuffer(message, *inbound, "audioBuffer");
             }
             synced &= inbound->remote_id.has_value();
         }
+        for (auto* transport : report->GetStatsOfType<RTCTransportStats>()) {
+            if (!transport->selected_candidate_pair_id) continue;
+            const auto* pair = report->GetAs<RTCIceCandidatePairStats>(*transport->selected_candidate_pair_id);
+            if (pair && pair->current_round_trip_time)
+                message += "\"rttMs\":" + std::to_string(*pair->current_round_trip_time * 1000) + ",";
+            break;
+        }
+        uint64_t ffmpegFrames = 0, textureDrops = 0, ffmpegDecodeUs = 0;
+        {
+            std::lock_guard lock(session.mutex);
+            for (const auto* decoder : session.decoders) {
+                ffmpegFrames += decoder->decodedFrames();
+                textureDrops += decoder->textureDrops();
+                ffmpegDecodeUs += decoder->decodeTimeUs();
+            }
+        }
+        message += "\"ffmpegFramesDecoded\":" + std::to_string(ffmpegFrames) + ",";
+        message += "\"texturePoolDrops\":" + std::to_string(textureDrops) + ",";
+        message += "\"ffmpegDecodeSeconds\":" + std::to_string(ffmpegDecodeUs / 1000000.0) + ",";
         message += (hasVideo && synced) ? "\"senderClock\":true}" : "\"senderClock\":false}";
         output.message(kStats, message);
     }
@@ -219,11 +272,13 @@ private:
         message += field + "Count\":" + std::to_string(*stats.jitter_buffer_emitted_count) + ",";
     }
     OutputPipe& output;
+    DecodeSession& session;
 };
 
 class Receiver : public PeerConnectionObserver, public AudioTrackSinkInterface {
 public:
-    Receiver(OutputPipe& output, bool loopback) : output(output), loopback(loopback) {}
+    Receiver(OutputPipe& output, DecodeSession& session, bool loopback)
+        : output(output), session(session), loopback(loopback) {}
 
     void OnSignalingChange(PeerConnectionInterface::SignalingState) override {}
     void OnDataChannel(scoped_refptr<DataChannelInterface>) override {}
@@ -276,13 +331,13 @@ public:
             for (size_t frame = 0; frame < frames; ++frame)
                 planar[channel * frames + frame] = pcm[frame * channels + channel] / 32768.f;
         output.frame({output.epochMicros(TimeMillis()), static_cast<uint32_t>(frames * channels * sizeof(float)),
-            0, static_cast<uint32_t>(frames), static_cast<uint32_t>(channels), 3, 0}, planar);
+            0, static_cast<uint32_t>(frames), static_cast<uint32_t>(channels), 3, 0, 0}, planar);
     }
 
     void keyframe() { if (video) video->GetSource()->GenerateKeyFrame(); }
     void stats() {
         if (!pc) return;
-        auto observer = make_ref_counted<Stats>(output);
+        auto observer = make_ref_counted<Stats>(output, session);
         pc->GetStats(observer.get());
     }
     void stop() {
@@ -297,6 +352,7 @@ public:
 
 private:
     OutputPipe& output;
+    DecodeSession& session;
     const bool loopback;
     bool sentAnswer = false;
     scoped_refptr<AudioTrackInterface> audio;
@@ -370,7 +426,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     DecodeSession session{output, gpu, {}, {}};
-    Receiver receiver(output, loopback);
+    Receiver receiver(output, session, loopback);
     auto network = Thread::CreateWithSocketServer(), worker = Thread::Create(), signaling = Thread::Create();
     if (!network->Start() || !worker->Start() || !signaling->Start()) return 3;
     PeerConnectionFactoryDependencies deps;

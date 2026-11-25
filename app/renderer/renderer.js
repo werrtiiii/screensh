@@ -6,7 +6,7 @@ import { MAX_IMAGE_BYTES, isImageData } from './image-data.mjs';
 import { state, $, $$ } from './shared.js';
 import { toast } from './toast.js';
 import { socket, connectServer, requestServer, applyServerState, rememberJoinCredentials } from './signaling.js';
-import { openScreenPicker, closeScreenPicker, selectScreenSourceTab, startScreenCapture, stopSharing, stopWatch, externalObsEnded,
+import { openScreenPicker, closeScreenPicker, selectScreenSourceTab, confirmSharePicker, backToShareSource, stopSharing, stopWatch, externalObsEnded,
   sendDirectShareOffer, directShareFailed, recoverDirectShareEncoder } from './media.js';
 import { leaveRoom, enterRoom } from './room.js';
 import { normalizePeers } from './easytier-peers.mjs';
@@ -243,7 +243,8 @@ for (const [id, close] of [['screenPicker', 'btnCancelPicker'], ['channelDialog'
 }
 
 // --- 确认开始共享 ---
-$('#btnConfirmShare').addEventListener('click', startScreenCapture);
+$('#btnConfirmShare').addEventListener('click', confirmSharePicker);
+$('#btnBackShareSource').addEventListener('click', backToShareSource);
 
 // --- 停止共享 ---
 $('#btnStopShare').addEventListener('click', stopSharing);

@@ -31,10 +31,10 @@ function renderer(ipc = {},request=async()=>({})) {
   $('#room').classList.add('active');
   $('#runtimeCleanupStatus').classList.add('hidden');
   $('#btnRetryCleanup').classList.add('hidden');
-  const api = { startSharing: async () => ({}), stopSharing: async () => {}, leaveRuntime: async () => {}, ...ipc };
+  const api = { startSharing: async () => ({}), checkVideoEncoder: async () => {}, stopSharing: async () => {}, leaveRuntime: async () => {}, ...ipc };
   const context = vm.createContext({
     initServerPeerTests:()=>({reset(){}}),initRelaySettings(){},requestServer:request,
-    Event, console, setTimeout, clearTimeout, closeContextMenu() {}, syncLolPing() {}, closeLolPingConfig:async()=>{},
+    Event, console, setTimeout, clearTimeout, clearInterval() {}, closeContextMenu() {}, syncLolPing() {}, closeLolPingConfig:async()=>{},
     document: { dispatchEvent(){},querySelector: $, querySelectorAll: () => [], pictureInPictureElement: null },
     window: { electronAPI: api },
     socket: { connected: true, id: 'self', emit(...args) {emitted.push(args);} }, roomUsers: new Map(), disconnectSignaling() {},
@@ -56,6 +56,33 @@ test('a server member outside channels cannot start screen capture', async()=>{
   let starts=0;const r=renderer({startSharing:async()=>{starts++;}});
   Object.assign(r.state,{channelId:null,isSharing:false,selectedSourceId:0});r.updateSharingUI(false);
   assert.equal(r.$('#btnShare').disabled,true);await r.startScreenCapture();assert.equal(starts,0);assert.ok(r.notifications.includes('请先加入频道'));
+});
+test('direct sharing stops before server registration when the selected hardware encoder is unavailable', async()=>{
+  const checked=[],requests=[];
+  const r=renderer({checkVideoEncoder:async encoder=>{checked.push(encoder);throw Error('当前显卡或驱动未提供所选的 AV1 硬件编码器');}},async name=>{requests.push(name);return {};});
+  Object.assign(r.state,{isSharing:false,selectedSourceId:'window-1',selectedSourceType:'window',preferDirectShare:true,directShareSupported:true,videoEncoder:'nvenc-av1'});
+  await r.startScreenCapture();
+  assert.deepEqual(checked,['nvenc-av1']);assert.deepEqual(requests,[]);
+  assert.equal(r.state.isSharing,false);assert.equal(r.state.startingShare,false);
+  assert.ok(r.notifications.some(message=>message.includes('所选编码方式不可用')&&message.includes('AV1')));
+});
+test('direct sharing registers after the selected encoder passes the preflight', async()=>{
+  const checked=[],requests=[];
+  const r=renderer({checkVideoEncoder:async encoder=>{checked.push(encoder);}},async(name,payload)=>{requests.push({name,payload});return {};});
+  Object.assign(r.state,{isSharing:false,selectedSourceId:'window-1',selectedSourceType:'window',preferDirectShare:true,directShareSupported:true,videoEncoder:'nvenc'});
+  await r.startScreenCapture();
+  assert.deepEqual(checked,['nvenc']);assert.equal(requests[0]?.name,'start-sharing');
+  assert.equal(requests[0]?.payload.directCodec,'h264');assert.equal(r.state.isSharing,true);
+});
+test('cancelled direct encoder preflight ignores a late failure', async()=>{
+  const gate=deferred(),requests=[];
+  const r=renderer({checkVideoEncoder:()=>gate.promise},async name=>{requests.push(name);return {};});
+  Object.assign(r.state,{isSharing:false,selectedSourceId:'window-1',selectedSourceType:'window',preferDirectShare:true,directShareSupported:true});
+  const start=r.startScreenCapture();
+  await r.stopSharing();
+  gate.reject(Error('编码器不可用'));
+  await start;
+  assert.deepEqual(requests,[]);assert.equal(r.notifications.length,0);
 });
 test('sharing starts at original quality and frame rate without a low-bandwidth override', async () => {
   const r=renderer();Object.assign(r.state,{resolution:'1920x1080',frameRate:60,maxBitrate:5000,audioBitrate:128});
