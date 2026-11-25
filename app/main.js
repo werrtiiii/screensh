@@ -115,14 +115,30 @@ let easytierRpc=null;
 const {allocateRpcPortal,createMemberRoutes}=require('./main/member-routes.cjs');
 const memberRoutes=createMemberRoutes({exe:resource('easytier-cli.exe'),getContext:()=>easytier.child?.exitCode===null&&virtualIp?easytierRpc:null});
 const tunnelForwarder=require('./main/tunnel-forwarder.cjs').createTunnelForwarder({exe:resource('easytier-cli.exe'),getContext:()=>easytier.child?.exitCode===null&&virtualIp?easytierRpc:null});
-const nativeDirectWatch=require('./main/native-direct-watch.cjs').createNativeDirectWatch({utilityProcess,MessageChannelMain,forwarder:tunnelForwarder});
-ipcMain.handle('open-native-direct-watch',(event,{id,sdp,host}={})=>{
+const nativeDirectWatch=require('./main/native-direct-watch.cjs').createNativeDirectWatch({utilityProcess,MessageChannelMain,forwarder:tunnelForwarder,readRoutes:()=>memberRoutes.read()});
+ipcMain.handle('open-native-direct-watch',(event,{id,sdp,host,relayTransport,fromRelay}={})=>{
   requireMainWindow(event);
   const {isPrivateVirtualIp}=require('./main/virtual-address.cjs');
   const local=host==='127.0.0.1'&&directOutputs?.isLocal(id);
   if(process.platform!=='win32'||runtimeLeave||quitting||!virtualIp||(!local&&!isPrivateVirtualIp(host))||
     typeof id!=='string'||!(/^[a-f0-9-]{36}$/i.test(id))||typeof sdp!=='string'||sdp.length>65536)throw Error('原生直连不可用');
-  return nativeDirectWatch.open({id,sdp,host,virtualIp:local?host:virtualIp,noTun:!local&&!!easytierRpc?.noTun,sender:event.sender});
+  return nativeDirectWatch.open({id,sdp,host,virtualIp:local?host:virtualIp,noTun:!local&&!!easytierRpc?.noTun,sender:event.sender,relayTransport:!local&&relayTransport===true,fromRelay:fromRelay===true});
+});
+const directMediaId=id=>typeof id==='string' && /^[a-f0-9-]{36}$/i.test(id);
+ipcMain.handle('open-native-direct-relay',(event,{id,upstream,host}={})=>{
+  requireMainWindow(event);
+  if (process.platform!=='win32'||runtimeLeave||quitting||!virtualIp||!directMediaId(id)||!directMediaId(upstream)||
+    !require('./main/virtual-address.cjs').isPrivateVirtualIp(host)) throw Error('直连分流不可用');
+  return nativeDirectWatch.openRelay({id,upstream,host,virtualIp,noTun:!!easytierRpc?.noTun,sender:event.sender});
+});
+ipcMain.handle('answer-native-direct-relay',(event,{id,sdp}={})=>{
+  requireMainWindow(event);
+  if (!directMediaId(id)||typeof sdp!=='string'||sdp.length>65536) throw Error('无效的分流媒体描述');
+  return nativeDirectWatch.answerRelay(id,sdp);
+});
+ipcMain.handle('close-native-direct-relay',(event,id)=>{
+  requireMainWindow(event);
+  if (directMediaId(id)) nativeDirectWatch.closeRelay(id);
 });
 ipcMain.handle('close-native-direct-watch',(event,id)=>{
   requireMainWindow(event);if(typeof id==='string')nativeDirectWatch.close(id);
@@ -355,7 +371,7 @@ function validateConfig(config) {
     || !['auto', 'wgc', 'dxgi'].includes(config.captureMethod ?? 'auto')
     || !require('./main/video-encoder').isVideoEncoder(config.videoEncoder ?? 'x264')
     || !['auto', '1920x1080', '1280x720', '854x480'].includes(config.resolution)
-    || ![15, 30, 60].includes(config.frameRate)
+    || ![15, 30, 60, 90, 120].includes(config.frameRate)
     || !Number.isInteger(config.maxBitrate) || (config.maxBitrate !== 0 && (config.maxBitrate < 100 || config.maxBitrate > 10000))
     || ![32, 64, 128, 256].includes(config.audioBitrate) || typeof config.shareAudio !== 'boolean') throw new Error('共享设置无效');
 }

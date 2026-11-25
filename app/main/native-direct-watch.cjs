@@ -1,11 +1,63 @@
 const path = require('node:path');
 
-function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder }) {
-  let active;
+function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder, readRoutes }) {
+  const watches=new Map(), relays=new Map();
+  let tunnelModules, standby, standbyExpiry;
+  function spawnReceiver() {
+    const trace=process.env.SCREENSH_TRACE==='1';
+    const child=utilityProcess.fork(path.join(__dirname,'direct-watch-worker.cjs'),[],{
+      serviceName:'ScreenSh Direct Receiver', ...(trace ? {stdio:['ignore','inherit','pipe']} : {}),
+    });
+    if (trace) child.stderr?.on('data',data=>process.stderr.write(data));
+    return child;
+  }
+  function closeStandby() {
+    clearTimeout(standbyExpiry);
+    const child=standby;
+    standby=null;
+    child?.kill();
+  }
+  function prepareStandby() {
+    if (standby || watches.size!==1) return;
+    try {
+      const child=standby=spawnReceiver();
+      child.once('exit',()=>{ if (standby===child) standby=null; });
+    } catch {}
+  }
+  function takeReceiver(relayTransport) {
+    if (!relayTransport || !standby) return spawnReceiver();
+    clearTimeout(standbyExpiry);
+    const child=standby;
+    standby=null;
+    return child;
+  }
+  const imports=()=>tunnelModules??=Promise.all([import('../renderer/media-tunnel.mjs'),import('../renderer/direct-share-receiver.mjs')]);
+  const makeTunnel=(createMediaTunnel,host,noTun)=>createMediaTunnel(host,noTun,{
+    openTunnelScope:async ip=>forwarder.open(ip),
+    exposeTunnelPort:(...args)=>forwarder.expose(...args),
+    forwardTunnelPort:(...args)=>forwarder.forward(...args,false),
+    closeTunnelScope:id=>forwarder.close(id),
+  });
+  async function requireP2P(ip) {
+    const result=await readRoutes();
+    if (!result?.available || !result.rows.some(row=>row.ip===ip && row.route==='p2p')) throw Error('分流成员之间已没有 P2P 直连');
+  }
+  function closeRelay(id, message) {
+    const entry=relays.get(id);
+    if (!entry) return;
+    relays.delete(id);
+    clearInterval(entry.timer);
+    entry.finish?.(Error(message||'分流已结束'));
+    try { entry.session.child.postMessage({relayStop:id}); } catch {}
+    void entry.tunnel?.close();
+    if (message && !entry.sender.isDestroyed()) entry.sender.send('native-direct-relay-ended',{id,message});
+  }
   function close(id) {
-    const session=active;
-    if(!session||id!==undefined&&id!==session.id)return;
-    active=null;
+    if (id===undefined) { for (const key of watches.keys()) close(key); closeStandby(); return; }
+    const session=watches.get(id);
+    if (!session) return;
+    watches.delete(id);
+    for (const [key,entry] of relays) if (entry.session===session) closeRelay(key,'上游直连已中断');
     session.abort.abort();
     if(session.child){
       try{session.child.postMessage('stop');}catch{}
@@ -13,36 +65,29 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
       session.child.once('exit',()=>clearTimeout(timer));
     }
     void session.tunnel?.close();
+    if (!watches.size && standby) standbyExpiry=setTimeout(closeStandby,16000).unref();
+    else if ([...watches.values()].some(watch=>watch.relayTransport && watch.ready)) prepareStandby();
   }
   return {
-    async open({id,sdp,host,virtualIp,noTun,sender}) {
-      close();
+    async open({id,sdp,host,virtualIp,noTun,sender,relayTransport,fromRelay}) {
+      if (watches.has(id) || watches.size>=2) throw Error('直连会话正在使用');
       // Reject unsupported SDP before opening a native transport.
       require('./direct-rtp-playout.cjs').createDirectRtp(sdp,{emit(){}});
       try {
-        if (!require('./direct-decoder.cjs').hasDirectWebrtc()) require.resolve('node-datachannel');
+        if (relayTransport || !require('./direct-decoder.cjs').hasDirectWebrtc()) require.resolve('node-datachannel');
       }
       catch { throw Error('缺少原生直连接收组件，请重新安装 Windows 客户端'); }
-      const session=active={id,abort:new AbortController()};
+      const session={id,abort:new AbortController(),relayTransport,fromRelay};
+      watches.set(id,session);
       const signal=session.abort.signal;
       try{
-        const {createMediaTunnel}=await import('../renderer/media-tunnel.mjs');
-        const {advertiseDirectShare}=await import('../renderer/direct-share-receiver.mjs');
+        const [{createMediaTunnel},{advertiseDirectShare}]=await imports();
         signal.throwIfAborted();
-        const tunnel=session.tunnel=createMediaTunnel(host,noTun,{
-          openTunnelScope:async ip=>forwarder.open(ip),
-          exposeTunnelPort:(...args)=>forwarder.expose(...args),
-          forwardTunnelPort:(...args)=>forwarder.forward(...args,false),
-          closeTunnelScope:id=>forwarder.close(id),
-        });
+        const tunnel=session.tunnel=makeTunnel(createMediaTunnel,host,noTun);
         const offer=await tunnel.remoteDescription({type:'offer',sdp});
         signal.throwIfAborted();
         const bridge=require('./direct-texture-bridge.cjs').createDirectTextureBridge(sender);
-        const trace=process.env.SCREENSH_TRACE==='1';
-        const child=session.child=utilityProcess.fork(path.join(__dirname,'direct-watch-worker.cjs'),[],{
-          serviceName:'ScreenSh Direct Receiver', ...(trace ? {stdio:['ignore','inherit','pipe']} : {}),
-        });
-        if(trace)child.stderr?.on('data',data=>process.stderr.write(data));
+        const child=session.child=takeReceiver(relayTransport);
         const {port1,port2}=new MessageChannelMain();
         const answer=await new Promise((resolve,reject)=>{
           function finish(error,value){
@@ -50,10 +95,10 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
             error?reject(error):resolve(value);
           }
           const aborted=()=>finish(Error('观看已取消'));
-          const timeout=setTimeout(()=>finish(Error('原生接收启动超时')),4500);
+          const timeout=setTimeout(()=>finish(Error('原生接收启动超时')),relayTransport ? 7500 : 4500);
           signal.addEventListener('abort',aborted,{once:true});
           const fail=message=>{
-            if(active!==session)return;
+            if(watches.get(id)!==session)return;
             if(!session.ready){session.startupError=Error(message);finish(session.startupError);}
             else{
               if(!sender.isDestroyed())sender.send('native-direct-ended',{id,message});
@@ -61,6 +106,13 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
             }
           };
           child.on('message',data=>{
+            if (data.relaySdp || data.relayError) {
+              const relay=relays.get(data.relaySdp || data.relayError);
+              if (relay?.session!==session) return;
+              if (data.relayError) closeRelay(data.relayError,data.message);
+              else relay.finish?.(null,data.sdp);
+              return;
+            }
             if (data.texture) {
               const post=message=>{try{child.postMessage(message);}catch{}};
               let released=false;
@@ -69,7 +121,7 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
                 released=true;
                 post({releaseTexture:data.texture.texture.handle});
               };
-              if (!bridge || active!==session || sender.isDestroyed()) {release();post({textureDone:true});return;}
+              if (!bridge || watches.get(id)!==session || sender.isDestroyed()) {release();post({textureDone:true});return;}
               void bridge(id,data.texture,release).then(
                 ()=>post({textureDone:true}),
                 error=>{
@@ -82,7 +134,7 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
             else fail(data.message);
           });
           child.once('exit',()=>fail('原生接收进程已退出'));
-          try{child.postMessage({offer:offer.sdp,loopback:host==='127.0.0.1',gpu:!!bridge},[port1]);}
+          try{child.postMessage({offer:offer.sdp,loopback:host==='127.0.0.1',gpu:!!bridge,relayTransport,fromRelay},[port1]);}
           catch(error){finish(error);}
         }).catch(error=>{port2.close();throw error;});
         try{
@@ -91,11 +143,53 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
           if(session.startupError)throw session.startupError;
           sender.postMessage('native-direct-port',id,[port2]);
           session.ready=true;
+          if (relayTransport) prepareStandby();
           return advertised;
         }catch(error){port2.close();throw error;}
-      }catch(error){if(active===session)close(id);throw error;}
+      }catch(error){if(watches.get(id)===session)close(id);throw error;}
     },
     close,
+    async openRelay({id,upstream,host,virtualIp,noTun,sender}) {
+      const session=watches.get(upstream);
+      if (!session?.ready || !session.relayTransport || session.fromRelay || relays.size) throw Error('当前观看无法分流');
+      const entry={session,sender,host};
+      relays.set(id,entry);
+      const check=()=>{ if (relays.get(id)!==entry) throw Error('分流已结束'); };
+      try {
+        await requireP2P(host);
+        const [{createMediaTunnel},{advertiseDirectShare}]=await imports();
+        check();
+        const tunnel=entry.tunnel=makeTunnel(createMediaTunnel,host,noTun);
+        const offer=await new Promise((resolve,reject)=>{
+          const timer=setTimeout(()=>entry.finish?.(Error('分流启动超时')),4000);
+          entry.finish=(error,value)=>{
+            clearTimeout(timer);
+            entry.finish=null;
+            error ? reject(error) : resolve(value);
+          };
+          try { session.child.postMessage({relayOffer:id}); }
+          catch (error) { entry.finish(error); }
+        });
+        check();
+        const sdp=await advertiseDirectShare(tunnel,{type:'offer',sdp:offer},virtualIp);
+        check();
+        return sdp;
+      } catch (error) { closeRelay(id); throw error; }
+    },
+    async answerRelay(id,sdp) {
+      const entry=relays.get(id);
+      if (!entry || entry.timer) throw Error('分流会话已失效');
+      try {
+        await requireP2P(entry.host);
+        const answer=await entry.tunnel.remoteDescription({type:'answer',sdp});
+        if (relays.get(id)!==entry) throw Error('分流会话已失效');
+        entry.session.child.postMessage({relayAnswer:id,sdp:answer.sdp});
+        entry.timer=setInterval(()=>{
+          void requireP2P(entry.host).catch(error=>closeRelay(id,error.message));
+        },1500);
+      } catch (error) { closeRelay(id); throw error; }
+    },
+    closeRelay,
   };
 }
 module.exports={createNativeDirectWatch};

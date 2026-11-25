@@ -2,12 +2,12 @@ import { createDirectTrackPlayout } from './direct-track-playout.mjs';
 import { sampleNativeDirectNetwork } from './native-direct-metrics.mjs';
 
 export class NativeDirectView {
-  constructor({ id,sdp,host,video,onConnected,onFailure,onNetwork,audioEnabled=true }) {
-    Object.assign(this,{id,sdp,host,video,onConnected,onFailure,onNetwork,audioEnabled});
+  constructor({ id,sdp,host,video,onConnected,onFailure,onNetwork,audioEnabled=true,output,relayTransport,fromRelay }) {
+    Object.assign(this,{id,sdp,host,video,onConnected,onFailure,onNetwork,audioEnabled,output,relayTransport,fromRelay});
     this.api=window.electronAPI;
   }
   async start() {
-    const playout=await createDirectTrackPlayout(this.video,{
+    const playout=this.output ?? await createDirectTrackPlayout(this.video,{
       audioEnabled:this.audioEnabled,onFailure:this.onFailure,
       onFrame:()=>{
         if(this.closed||this.startedAt)return;
@@ -15,10 +15,10 @@ export class NativeDirectView {
         this.onConnected?.();
       },
     });
-    if(this.closed){playout.close();throw Error('观看已取消');}
+    if(this.closed){if (!this.output) playout.close();throw Error('观看已取消');}
     this.playout=playout;
     this.resumeAudio=()=>playout.resumeAudio();
-    this.video.addEventListener('click',this.resumeAudio);
+    if (!this.output) this.video.addEventListener('click',this.resumeAudio);
     let generation=0;
     this.onPort=event=>{
       if(event.source===window&&event.data?.type==='screensh-native-direct-texture'){
@@ -27,7 +27,7 @@ export class NativeDirectView {
         if(this.closed || data.generation<generation){data.frame.close();return;}
         generation=data.generation;
         this.lastFrame=Date.now();
-        void playout.gpu(data.frame,data.due,data.decodedAtMs).catch(error=>{
+        void playout.gpu(data.frame,data.due,data.decodedAtMs,data.sourceUs).catch(error=>{
           if(!this.closed)this.onFailure(error);
         }).finally(()=>data.frame.close());
         return;
@@ -59,12 +59,12 @@ export class NativeDirectView {
     };
     window.addEventListener('message',this.onPort);
     this.unsubscribe=this.api.onNativeDirectEnded(({id,message})=>{if(id===this.id&&!this.closed)this.onFailure(Error(message));});
-    const answer=await this.api.openNativeDirectWatch({id:this.id,sdp:this.sdp,host:this.host});
+    const answer=await this.api.openNativeDirectWatch({id:this.id,sdp:this.sdp,host:this.host,relayTransport:this.relayTransport,fromRelay:this.fromRelay});
     if(this.closed)throw Error('观看已取消');
-    playout.start();
+    if (!this.output) playout.start();
     this.timer=setInterval(()=>{
       this.port?.postMessage('stats');
-      if(this.lastFrame&&Date.now()-this.lastFrame>8000)this.onFailure(Error('低延迟画面持续停滞'));
+      if(this.lastFrame&&Date.now()-this.lastFrame>(this.fromRelay ? 1500 : 8000))this.onFailure(Error('低延迟画面持续停滞'));
     },1000);
     return answer;
   }
@@ -163,7 +163,7 @@ export class NativeDirectView {
     if(this.resumeAudio)this.video.removeEventListener('click',this.resumeAudio);
     this.unsubscribe?.();
     this.port?.close();
-    this.playout?.close();
+    if (!this.output) this.playout?.close();
     void this.api.closeNativeDirectWatch?.(this.id)?.catch(()=>{});
   }
 }

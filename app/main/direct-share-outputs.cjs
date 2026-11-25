@@ -61,6 +61,10 @@ function createDirectShareOutputs(engine, notify, forwarder) {
     isLocal(id) { return outputs.get(id)?.local === true; },
     async start({ peer, config, virtualIp, noTun, local = false }) {
       if (recovery) await recovery;
+      // The last output resets the shared OBS encoder. Finish its teardown before reusing it.
+      const current=[...outputs.values()];
+      if (current.length && current.every(output=>output.stopping))
+        await Promise.allSettled(current.map(output=>output.stopping));
       if (stopping || outputs.has(peer.id)) throw Error('直连输出正在清理');
       if (recoveryCount>=3) throw Error('共享编码器恢复次数已用尽，请重新开始共享');
       const encoder=fallbackEncoder && !config.videoEncoder?.endsWith('-av1') ? fallbackEncoder : config.videoEncoder || 'x264';

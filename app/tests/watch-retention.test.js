@@ -1,12 +1,12 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), vm = require('node:vm');
-function fixture() {
+function fixture(settings = new Map()) {
   const sessions = [], events = [], timers = new Map(), nodes = new Map(); let timerId = 0;
   const state = { roomId: 'room', channelId: 'main', serverUsers: [] };
   const roomUsers = new Map([['peer', { isSharing: true, virtualIp: '10.144.1.2' }], ['other', { isSharing: true, virtualIp: '10.144.1.3' }]]);
   function element() {
-    return { classList: { add() {}, remove() {}, toggle() {} }, setAttribute() {}, textContent: '', _html: '',
+    return { classList: { add() {}, remove() {}, toggle() {} }, addEventListener(event, fn) { this[event] = fn; }, setAttribute() {}, textContent: '', _html: '',
       set innerHTML(value) { this._html = value; this.video = value.includes('<video') ? { paused: true, srcObject: null, pause() { this.paused = true; }, async play() { this.paused = false; } } : null; },
       get innerHTML() { return this._html; }, querySelector() { return this.video; } };
   }
@@ -20,15 +20,16 @@ function fixture() {
   class DirectSession {
     constructor(options) { Object.assign(this, options); this.fail = options.onFailure; sessions.push(this); }
     async start() { this.connectionState = 'connected'; this.onConnected(); }
+    async setAllowRelay(value) { this.allowRelay = value; }
     close() { this.closed = true; this.connectionState = 'closed'; }
   }
-  const context = { state, roomUsers, $, socket: { id: 'self', emit: (...args) => events.push(args) }, console,
+  const context = { state, roomUsers, $, localStorage: { getItem: key => settings.get(key) ?? null, setItem: (key, value) => settings.set(key, value) }, socket: { id: 'self', emit: (...args) => events.push(args) }, console,
     document: { pictureInPictureElement: null }, MediaStream: Stream, WhepSession: Session, DirectWatchSession: DirectSession,
     getIceServers() {}, toast() {}, attachVideoStats: () => () => {}, attachLivePlayback: () => () => {}, attachWatchPresentation: () => ({ setStatus() {}, reset() {}, ready() {}, dispose() {} }),
     watchNetwork: () => () => {},
     setTimeout: (fn, delay) => { const id = ++timerId; timers.set(id, { fn, delay }); return id; }, clearTimeout: id => timers.delete(id) };
   vm.createContext(context);
-  vm.runInContext(fs.readFileSync(require.resolve('../renderer/media.js'), 'utf8').replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '') + '\nglobalThis.api = { displayRemoteVideo, stopWatch, validateRetainedWatch };', context);
+  vm.runInContext(fs.readFileSync(require.resolve('../renderer/media.js'), 'utf8').replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '') + '\nglobalThis.api = { displayRemoteVideo, stopWatch, validateRetainedWatch, initPeerRelaySetting };', context);
   return { ...context.api, state, roomUsers, sessions, events, timers, $ };
 }
 test('watching negotiates video only when the active publisher explicitly disabled audio', async () => {
@@ -119,4 +120,29 @@ test('retry stops after five attempts, on returning, and when sharing disappears
   await f.displayRemoteVideo('peer');f.sessions.at(-1).fail(Error('offline'));f.stopWatch({retain:true});assert.equal(f.timers.size,0);
   await f.displayRemoteVideo('peer');f.sessions.at(-1).fail(Error('offline'));f.roomUsers.get('peer').isSharing=false;await fireNext(f);
   assert.equal(f.state.watchingId,null);assert.equal(f.timers.size,0);
+});
+test('the default relay setting applies to new direct watches and changes persist through reconnect and reload', async () => {
+  const settings = new Map();
+  const open = async () => {
+    const f = fixture(settings);
+    Object.assign(f.roomUsers.get('peer'), { directShare: true, directRelayVersion: 1 });
+    f.initPeerRelaySetting();
+    await f.displayRemoteVideo('peer');
+    return f;
+  };
+  const f = await open();
+  const toggle = f.$('#allowPeerRelayCheckbox');
+  assert.equal(toggle.checked, true);
+  assert.equal(f.sessions[0].allowRelay, true);
+  toggle.checked = false;
+  toggle.change();
+  assert.equal(f.sessions[0].allowRelay, false);
+  f.sessions[0].fail(Error('transport lost'));
+  await fireNext(f);
+  assert.equal(f.sessions[1].allowRelay, false);
+  f.stopWatch();
+  const reloaded = await open();
+  assert.equal(reloaded.$('#allowPeerRelayCheckbox').checked, false);
+  assert.equal(reloaded.sessions[0].allowRelay, false);
+  reloaded.stopWatch();
 });

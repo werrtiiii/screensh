@@ -377,6 +377,11 @@
               <button id="btnOpenGitHubReleases" type="button" class="btn btn-outline btn-sm">手动下载</button>
             </div>
           </div>
+          <div class="form-group setting-peer-relay">
+            <h4 class="settings-group-title">直连屏幕共享</h4>
+            <label><input id="allowPeerRelayCheckbox" type="checkbox" role="switch" aria-describedby="allowPeerRelayHint" checked /> 允许分流</label>
+            <small id="allowPeerRelayHint">观看直连共享时，允许本机通过 P2P 向一位同频道观众转发视频流。</small>
+          </div>
           <div class="form-group setting-sounds">
             <h4 class="settings-group-title">音效</h4>
             <label for="softwareSoundVolume" class="sound-volume-label">软件音效音量<output id="softwareSoundVolumeValue" for="softwareSoundVolume">60%</output></label>
@@ -414,8 +419,8 @@
               <option value="amf-av1">硬件编码 · AV1 (AMD AMF)</option>
             </select>
           </div>
-          <div class="form-group setting-room"><label><input id="useServerRelayCheckbox" type="checkbox" role="switch" /> 使用服务器转发 <button id="shareRelayHelp" type="button" class="help-tip" aria-label="使用服务器转发说明" data-tooltip="使用已配置节点的 MediaMTX，本机不启动 MediaMTX。">?</button></label><small id="shareRelayStatus" role="status"></small></div>
-          <div class="form-group setting-room"><label><input id="preferDirectShare" type="checkbox" role="switch" /> 仅直连（实验） <button type="button" class="help-tip" aria-label="仅直连说明" data-tooltip="程序和屏幕直连共享不设固定观众人数上限；外部 OBS 经本机 MediaMTX 直达观众，不使用服务器转发。每位观众都会增加发送端的上行带宽和负载。本机静音预览不占观众位置。">?</button></label></div>
+          <div class="form-group setting-room"><label><input id="useServerRelayCheckbox" type="checkbox" role="switch" /> 使用服务器转发</label><small id="shareRelayStatus" role="status"></small></div>
+          <div class="form-group setting-room"><label><input id="preferDirectShare" type="checkbox" role="switch" /> 仅直连（实验） <button type="button" class="help-tip" aria-label="仅直连说明" data-tooltip="视频流数据直接传输，不经过mediamtx推拉流">?</button></label></div>
           <div class="form-group setting-room">
             <label for="resolutionSelect">共享分辨率
 
@@ -442,9 +447,11 @@
 
             </label>
             <select id="frameRateSelect" class="form-control">
+              <option value="15">15 FPS</option>
               <option value="30">30 FPS</option>
               <option value="60">60 FPS</option>
-              <option value="15">15 FPS</option>
+              <option value="90">90 FPS</option>
+              <option value="120">120 FPS</option>
             </select>
           </div>
           <div class="form-group setting-room">

@@ -69,6 +69,7 @@ function createDirectRtpTransport({ PeerConnection, RtcpReceivingSession, cleanu
       });
     },
     state:()=>pc.state(),
+    rtt:()=>closed ? undefined : pc.rtt?.(),
     close() {
       if(closed)return;
       closed=true;

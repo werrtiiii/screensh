@@ -48,6 +48,7 @@ function runtime(options={}) {
       this.streaming = null;
     }
     async startOutput(id,config,url) {
+      this.outputFrameRate = config.frameRate;
       if (this.startError) throw this.startError;
       this.outputs.set(id,url);
       this.streaming={};
@@ -92,8 +93,9 @@ test('only-direct capture starts and stops without MediaMTX', async () => {
   const r = runtime();
   const directPeer = { id:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', virtualIp:'10.144.1.2' };
   const second = { id:'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', virtualIp:'10.144.1.3' };
-  await r.start({directPeer});
-  await r.start({directPeer:second});
+  await r.start({directPeer, frameRate:120});
+  assert.equal(r.obs.outputFrameRate,120);
+  await r.start({directPeer:second, frameRate:120});
   const url = r.obs.outputs.get(directPeer.id);
   assert.equal(new URL(url).hostname,'127.0.0.1');
   await r.stopOutput(directPeer.id);

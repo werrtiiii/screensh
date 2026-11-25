@@ -7,7 +7,7 @@ import { state, $, $$ } from './shared.js';
 import { toast } from './toast.js';
 import { socket, connectServer, requestServer, applyServerState, rememberJoinCredentials } from './signaling.js';
 import { openScreenPicker, closeScreenPicker, selectScreenSourceTab, confirmSharePicker, backToShareSource, stopSharing, stopWatch, externalObsEnded,
-  sendDirectShareOffer, directShareFailed, recoverDirectShareEncoder } from './media.js';
+  sendDirectShareOffer, directShareFailed, recoverDirectShareEncoder, initPeerRelaySetting } from './media.js';
 import { leaveRoom, enterRoom } from './room.js';
 import { normalizePeers } from './easytier-peers.mjs';
 import { requestPassword } from './password-dialog.js';
@@ -72,6 +72,7 @@ $('#themeSelect').addEventListener('change', (e) => {
 initTheme();
 initGlassTransparency();
 const settingsNavigation = initSettingsNavigation();
+initPeerRelaySetting();
 initMemberSidebar();
 $('#btnRoomMore').addEventListener('click', event => {
   const anchor = event.currentTarget;
@@ -307,7 +308,7 @@ function initSettings() {
   });
   state.audioBitrate = parseInt(localStorage.getItem('audioBitrate')) || state.audioBitrate;
   if (!['auto', '1920x1080', '1280x720', '854x480'].includes(state.resolution)) state.resolution = '1280x720';
-  if (![15, 30, 60].includes(state.frameRate)) state.frameRate = 60;
+  if (![15, 30, 60, 90, 120].includes(state.frameRate)) state.frameRate = 60;
   if (!Number.isInteger(state.maxBitrate) || (state.maxBitrate !== 0 && (state.maxBitrate < 100 || state.maxBitrate > 10000))) state.maxBitrate = 0;
   if (![32, 64, 128, 256].includes(state.audioBitrate)) state.audioBitrate = 128;
 

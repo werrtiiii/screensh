@@ -1,9 +1,9 @@
 const { contextBridge, ipcRenderer, sharedTexture } = require('electron');
-sharedTexture?.setSharedTextureReceiver(async ({ importedSharedTexture }, id, generation, due, decodedAtMs) => {
+sharedTexture?.setSharedTextureReceiver(async ({ importedSharedTexture }, id, generation, due, decodedAtMs, sourceUs) => {
   let frame;
   try {
     frame=importedSharedTexture.getVideoFrame();
-    window.postMessage({type:'screensh-native-direct-texture',id,generation,due,decodedAtMs,frame},'*',[frame]);
+    window.postMessage({type:'screensh-native-direct-texture',id,generation,due,decodedAtMs,sourceUs,frame},'*',[frame]);
   } finally { frame?.close(); importedSharedTexture.release(); }
 });
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -36,6 +36,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getTunnelMode: () => ipcRenderer.invoke('get-tunnel-mode'),
   openTunnelScope: ip => ipcRenderer.invoke('open-tunnel-scope',ip),
   openNativeDirectWatch: config=>ipcRenderer.invoke('open-native-direct-watch',config),
+  openNativeDirectRelay: config=>ipcRenderer.invoke('open-native-direct-relay',config),
+  answerNativeDirectRelay: config=>ipcRenderer.invoke('answer-native-direct-relay',config),
+  closeNativeDirectRelay: id=>ipcRenderer.invoke('close-native-direct-relay',id),
+  onNativeDirectRelayEnded: callback=>{
+    const listener=(_event,value)=>callback(value);
+    ipcRenderer.on('native-direct-relay-ended',listener);
+    return ()=>ipcRenderer.removeListener('native-direct-relay-ended',listener);
+  },
   closeNativeDirectWatch: id=>ipcRenderer.invoke('close-native-direct-watch',id),
   onNativeDirectEnded: callback=>{
     const listener=(_event,value)=>callback(value);

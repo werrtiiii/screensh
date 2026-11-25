@@ -5,8 +5,19 @@ const PLAYOUT_DELAY_MS = 50;
 const MAX_VIDEO_QUEUE = 8;
 const MAX_VIDEO_IN_FLIGHT = 2;
 
-function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTexture, openNative) {
+function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTexture, openNative, readRtt) {
   const videoQueue = [];
+  const videoTimes=new Map(), audioTimes=new Map();
+  function remember(times,unit) {
+    if (!Number.isFinite(unit.sourceUs)) return;
+    times.set(Math.round(unit.time*1000),unit.sourceUs);
+    if (times.size>128) times.delete(times.keys().next().value);
+  }
+  function sourceTime(times,key) {
+    const value=times.get(key);
+    times.delete(key);
+    return value;
+  }
   let closed = false, timer, audio, video, generation = 0, sequence = 0, formatGeneration = 0;
   let waitingForKey = true, pending = 0, pendingAudio = 0, frameFormat, codecName;
   let dropped = 0, droppedAudio = 0, queueDropped = 0, lateDropped = 0, inputDropped = 0;
@@ -74,7 +85,7 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
     const due = frame.timestampUs / 1000 + bridgeDelay;
     if (pendingAudio >= 5 || due < Date.now() - 20) { droppedAudio++; return; }
     pendingAudio++;
-    port.postMessage({ kind:'audio', ...frame, due });
+    port.postMessage({ kind:'audio', ...frame, due, sourceUs:sourceTime(audioTimes,frame.timestampUs) });
   }
 
   const receiver = openNative ? null : createDirectRtp(offer, {
@@ -84,6 +95,7 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
       if (unit.kind === 'audio') {
         audio ??= createDirectDecoder('opus', audioFrame, onFailure);
         if (!audio.push(unit, 0)) droppedAudio++;
+        else remember(audioTimes,unit);
         return;
       }
       received++;
@@ -97,6 +109,7 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
         else askKey();
         return;
       }
+      remember(videoTimes,unit);
       waitingForKey = false;
     },
   });
@@ -118,7 +131,7 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
     }
     frameFormat = signature;
     const due = openNative ? Date.now() : frame.timestampUs / 1000 + bridgeDelay;
-    videoQueue.push({ ...frame, decodedAtMs:frame.decodedAtMs || Date.now(), kind:'video', generation:formatGeneration, sequence:++sequence, due });
+    videoQueue.push({ ...frame, sourceUs:sourceTime(videoTimes,frame.timestampUs), decodedAtMs:frame.decodedAtMs || Date.now(), kind:'video', generation:formatGeneration, sequence:++sequence, due });
     videoQueue.sort((a,b) => a.due-b.due);
     if (videoQueue.length > maxVideoQueue) { release(videoQueue.shift()); dropped++; queueDropped++; }
     queuePeak = Math.max(queuePeak, videoQueue.length);
@@ -153,7 +166,7 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
       kind:'stats', received:nativeStats?.received ?? received, decoded, dropped, droppedAudio,
       queueDropped, lateDropped, inputDropped, queuePeak,
       videoBytesReceived:nativeStats?.videoBytesReceived ?? receiver?.videoBytesReceived ?? null,
-      rttMs:nativeStats?.rttMs,
+      rttMs:nativeStats?.rttMs ?? readRtt?.(),
       packetsReceived:nativeStats?.packetsReceived, packetsLost:nativeStats?.packetsLost,
       audioPacketsReceived:nativeStats?.audioPacketsReceived, audioSamplesReceived:nativeStats?.audioSamplesReceived,
       nackCount:nativeStats?.nackCount, jitterMs:nativeStats?.jitterMs,

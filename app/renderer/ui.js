@@ -67,7 +67,7 @@ export function initSettingsNavigation() {
   const body = modal.querySelector('.modal-body');
   const categories = {
     system: [
-      ['general', '常规', '.setting-theme,.setting-startup,.setting-update,.setting-sounds'],
+      ['general', '常规', '.setting-theme,.setting-startup,.setting-update,.setting-peer-relay,.setting-sounds'],
       ['lolping', 'lolPing', '.setting-lolping'],
       ['network', 'EasyTier', '.setting-easytier'],
       ['chat', '聊天记录', '.setting-chat'],

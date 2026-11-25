@@ -7,7 +7,7 @@ import { attachLivePlayback, attachWatchPresentation } from './live-playback.mjs
 import { createShareAdaptation, watchNetwork } from './share-adaptation.mjs';
 import { createMediaTunnel } from './media-tunnel.mjs';
 import { createExternalObsPanel } from './external-obs-ui.mjs';
-import { DirectWatchSession } from './direct-share-watch.mjs';
+import { DirectWatchSession, reportDirectRoutes } from './direct-share-watch.mjs';
 import { LocalScenePreview } from './local-scene-preview.mjs';
 
 let session = null, sharingGeneration = 0;
@@ -281,10 +281,17 @@ export async function startScreenCapture() {
       state.activeShareAudio = config.shareAudio;
       await requestServer('start-sharing', {
         directShare:true, shareAudio:config.shareAudio,
-        directCodec:config.videoEncoder?.endsWith('-av1') ? 'av1' : 'h264', directCodecFallback:true,
+        directCodec:config.videoEncoder?.endsWith('-av1') ? 'av1' : 'h264', directCodecFallback:true, directRelayVersion:1,
       }, pending.socket);
       if (!directShareCurrent(pending)) return;
       state.isSharing = true;
+      const reportRoutes=()=>{
+        if (state.directRelayVersion===1 && directShareCurrent(pending)) void reportDirectRoutes(pending.socket);
+      };
+      if (state.directRelayVersion===1) {
+        pending.routeTimer=setInterval(reportRoutes,2000);
+        reportRoutes();
+      }
       $('#screenPicker').classList.add('hidden');
       stopSourceRefresh();
       if (state.autoPreview) void displayRemoteVideo(pending.socket.id);
@@ -425,6 +432,7 @@ export function receiveShareFeedback({ from, metrics }) {
 export function stopSharing({ reportErrors = true } = {}) {
   if (stoppingPromise) return stoppingPromise;
   const stoppedSocket=socket,stoppedRoom=state.roomId;
+  clearInterval(directShare?.routeTimer);
   directShare = null;
   activeScreenConfig = null; rawPreviewEnabled = false;
   sharingGeneration++; state.isSharing = false;state.pendingShareRelay=false;state.activeShareRelay=null;externalObsSessionId=null;
@@ -472,11 +480,33 @@ function reportViewing(context) {
   context.reported = connected;
   socket?.emit(connected ? 'request-view' : 'stop-viewing', { target: context.target });
 }
+const peerRelaySettingKey = 'allowPeerRelay';
+function peerRelayAllowed() {
+  return localStorage.getItem(peerRelaySettingKey) !== 'false';
+}
+export function initPeerRelaySetting() {
+  const toggle = $('#allowPeerRelayCheckbox');
+  toggle.checked = peerRelayAllowed();
+  toggle.addEventListener('change', () => {
+    localStorage.setItem(peerRelaySettingKey, String(toggle.checked));
+    const current = watchContext?.current;
+    if (watchContext?.relayVersion === 1 && current?.setAllowRelay && !current.closed) {
+      void current.setAllowRelay(toggle.checked).catch(error => toast(error.message, 'error'));
+    }
+  });
+}
+export function restoreDirectWatch() {
+  const context=watchContext;
+  const user=roomUsers.get(context?.target);
+  if (!context?.shareId || context.isSelf || context.current?.socket===socket ||
+    state.watchingId!==context.target || user?.directShareId!==context.shareId || context.channel!==state.channelId) return;
+  void displayRemoteVideo(context.target);
+}
 export function validateRetainedWatch() {
   if (!watchContext) return;
   const user = roomUsers.get(watchContext.target);
   if (watchContext.room !== state.roomId || watchContext.channel !== state.channelId
-    || (watchContext.isSelf ? !state.isSharing||JSON.stringify(state.activeShareRelay)!==watchContext.relayKey : !user?.isSharing || watchContext.direct !== !!user.directShare || JSON.stringify(user.videoRelay||null)!==watchContext.relayKey || !watchContext.relay&&user.virtualIp !== watchContext.host)) stopWatch();
+    || (watchContext.isSelf ? !state.isSharing||JSON.stringify(state.activeShareRelay)!==watchContext.relayKey : !user?.isSharing || watchContext.shareId && user.directShareId!==watchContext.shareId || watchContext.direct !== !!user.directShare || JSON.stringify(user.videoRelay||null)!==watchContext.relayKey || !watchContext.relay&&user.virtualIp !== watchContext.host)) stopWatch();
 }
 export async function displayRemoteVideo(targetSocketId) {
   const targetUser = roomUsers.get(targetSocketId);
@@ -534,6 +564,7 @@ export async function displayRemoteVideo(targetSocketId) {
     reportViewing(watchContext); watchContext.startFeedback?.(); return;
   }
   const context = { target: targetSocketId, isSelf, direct, videoOnly, room: state.roomId, channel: state.channelId,
+    shareId:targetUser?.directShareId, relayVersion:!isSelf && targetUser?.directRelayVersion,
     relay,relayKey:JSON.stringify(relay),host: relay?.host||(isSelf ? '127.0.0.1' : targetUser.virtualIp), stream: new MediaStream(), video, reported: false,
     retries: 0, retryTimer: null, disconnectTimer: null, connectedAt: null, feedbackStop: null };
   watchContext = context;
@@ -588,6 +619,7 @@ export async function displayRemoteVideo(targetSocketId) {
       : direct
       ? new DirectWatchSession({ socket, request:(event, payload) => requestServer(event, payload), target:context.target,
           host:context.host,video,localConfig:localPreview?.config,audioEnabled:!videoOnly,onFailure:fail,
+          shareId:context.shareId,relayVersion:context.relayVersion,allowRelay:context.relayVersion===1 && peerRelayAllowed(),
           onNetwork:metrics=>{
             if (!localPreview && watchContext === context && context.current === current &&
               state.watchingId === context.target && socket?.connected)
@@ -619,7 +651,8 @@ export async function displayRemoteVideo(targetSocketId) {
       }
     };
     current.pc?.addEventListener('connectionstatechange', connectionChanged);
-    disposeStats = attachVideoStats(container,current.pc,direct?()=>current.native?.rows()||[['状态','正在建立原生接收…']]:undefined);
+    disposeStats = attachVideoStats(container,current.pc,direct?()=>[...(context.relayVersion===1 ? [['拉流来源',current.relayed?'观众 P2P 分流':'共享者']] : []),
+      ...(current.native?.rows()||[['状态','正在建立原生接收…']])]:undefined);
     if (direct) context.disconnectTimer = setTimeout(() => fail(Error('直连媒体连接超时')), 20000);
     try { await current.start(); connectionChanged(); } catch (error) { fail(error); }
   };

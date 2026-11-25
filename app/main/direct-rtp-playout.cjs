@@ -71,7 +71,7 @@ function unpackH264(packets, track) {
   };
 }
 
-function createDirectRtp(offer, { emit, requestKeyframe = () => {} }) {
+function directRtpTracks(offer) {
   const tracks = {};
   for (const section of offer.split('\r\nm=').slice(1)) {
     const kind = section.split(' ')[0];
@@ -80,9 +80,14 @@ function createDirectRtp(offer, { emit, requestKeyframe = () => {} }) {
     const format = section.match(codec);
     if (!format) throw Error('低延迟播放不支持此直连编码');
     tracks[kind] = { pt:Number(format[1]), rate:kind === 'video' ? 90 : 48,
-      ...(kind==='video'?{format:format[2].toUpperCase()}:{channels:Number(format[2])}) };
+      ...(kind==='video'?{format:format[2].toUpperCase(),profile:section.split('\r\n').find(line=>line.startsWith('a=fmtp:'+format[1]+' '))?.split(' ').slice(1).join(' ')}:{channels:Number(format[2])}) };
   }
   if (!tracks.video) throw Error('直连缺少 H.264 或 AV1 视频轨');
+  return tracks;
+}
+
+function createDirectRtp(offer, { emit, requestKeyframe = () => {} }) {
+  const tracks=directRtpTracks(offer);
   const videoDrops={ incomplete:0,waitingForKey:0 };
   let clockOffset, frame, lookahead, previousMarker, previousStamp, awaitingKey = true, emittedVideo = false, lastRequest = -Infinity;
   const needKey = now => {
@@ -90,6 +95,9 @@ function createDirectRtp(offer, { emit, requestKeyframe = () => {} }) {
     if (now - lastRequest >= 250) { lastRequest = now; requestKeyframe(); }
   };
   const synchronized = () => Object.values(tracks).every(track => track.report);
+  function sourceUs(track, stamp) {
+    if (track.report) return Math.round((track.report.time-2208988800000+elapsed(stamp,track.report.stamp)/track.rate)*1000);
+  }
   function mediaTime(track, stamp, now) {
     if (synchronized()) {
       const senderTime = track.report.time + elapsed(stamp, track.report.stamp) / track.rate;
@@ -129,7 +137,7 @@ function createDirectRtp(offer, { emit, requestKeyframe = () => {} }) {
     const reset = awaitingKey && emittedVideo;
     awaitingKey = false;
     emittedVideo = true;
-    emit({ kind:'video', time:mediaTime(track, stamp, now), receivedAt:now, ...unit, reset });
+    emit({ kind:'video', time:mediaTime(track, stamp, now), receivedAt:now, sourceUs:sourceUs(track,stamp), ...unit, reset });
   }
   function releaseLookahead() {
     if (!lookahead) return;
@@ -187,7 +195,7 @@ function createDirectRtp(offer, { emit, requestKeyframe = () => {} }) {
       if (kind === 'audio') {
         if (track.seq !== undefined && ((seq - track.seq + 32768) & 65535) <= 32768) return;
         track.seq = seq;
-        emit({ kind, time:mediaTime(track, stamp, now), channels:track.channels, data:payload });
+        emit({ kind, time:mediaTime(track, stamp, now), channels:track.channels, sourceUs:sourceUs(track,stamp), data:payload });
         return;
       }
       queueVideo(track,parsed,now);
@@ -195,4 +203,4 @@ function createDirectRtp(offer, { emit, requestKeyframe = () => {} }) {
   };
 }
 
-module.exports = { createDirectRtp };
+module.exports = { createDirectRtp, directRtpTracks };

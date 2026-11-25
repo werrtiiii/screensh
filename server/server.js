@@ -269,13 +269,16 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
     });
   }
   const snapshot = () => ({ serverId: saved.serverId, serverName: saved.serverName, videoRelay:relayStatus(),networkSettings:{name:saved.networkSettings.name,dhcp:saved.networkSettings.dhcp,relayHost:saved.networkSettings.relayHost,relayPort:saved.networkSettings.relayPort,revision:saved.networkRevision}, lolping: 'easytier-udp-v1', channels: saved.channels.map(publicChannel), easytierPeers: saved.easytierPeers, passwordRequired: !!saved.password, serverIcon: imageRef(saved.serverIcon),
-    directShareSupported: true,
+    directShareSupported: true, directRelayVersion:1,
     serverStats: { users: members.size, maxUsers: 100, channels: saved.channels.length, uptimeMs: Math.max(0, performance.now() - uptimeStart), createdAt: saved.createdAt, serverTime: Date.now() },
     soundMembers: [...members.values(), ...[...disconnectedMembers.values()].map(record => record.user)].map(u => ({ memberId: u.memberId, channelId: u.channelId })),
     memberHistory: historicalMembers(),
     users: [...members].map(([socketId, u]) => ({ socketId, memberId: u.memberId, profileId: saved.memberHistory[u.key]?.id, name: u.name, virtualIp: u.virtualIp, videoRelay:u.isSharing&&u.relaySession?{...relayEndpoint(relay.status()),path:u.relaySession.path}:null,
-      channelId: u.channelId, channelJoinedOrder: u.channelJoinedOrder, lolpingEndpoint: u.lolpingEndpoint || null, isSharing: u.isSharing, directShare: !!(u.isSharing && u.directShare), shareAudio: u.isSharing ? u.shareAudio ?? null : null, voiceEnabled: !!u.voiceEnabled, voiceDeafened: !!u.voiceDeafened, voiceMuted: !!u.voiceMuted, microphoneMuted: !u.voiceEnabled || !!u.microphoneMuted, accompanimentActive: !!u.voiceEnabled && !!u.accompanimentActive, voiceSpeaking: !!u.voiceEnabled && !u.voiceMuted && (!u.microphoneMuted || !!u.accompanimentActive) && !!u.voiceSpeaking, watchingId: u.watchingId || null, role: role(u.key), avatar: imageRef(saved.userProfiles[u.key]?.avatar) })) });
+      channelId: u.channelId, channelJoinedOrder: u.channelJoinedOrder, lolpingEndpoint: u.lolpingEndpoint || null, isSharing: u.isSharing, directShare: !!(u.isSharing && u.directShare), directShareId: u.isSharing ? u.directShare || null : null, directRelayVersion: u.isSharing ? u.directRelayVersion || 0 : 0, shareAudio: u.isSharing ? u.shareAudio ?? null : null, voiceEnabled: !!u.voiceEnabled, voiceDeafened: !!u.voiceDeafened, voiceMuted: !!u.voiceMuted, microphoneMuted: !u.voiceEnabled || !!u.microphoneMuted, accompanimentActive: !!u.voiceEnabled && !!u.accompanimentActive, voiceSpeaking: !!u.voiceEnabled && !u.voiceMuted && (!u.microphoneMuted || !!u.accompanimentActive) && !!u.voiceSpeaking, watchingId: u.watchingId || null, role: role(u.key), avatar: imageRef(saved.userProfiles[u.key]?.avatar) })) });
   const directSharing = createDirectShareSignaling({ members, io });
+  const directRelayTimer = setInterval(directSharing.tick,500);
+  directRelayTimer.unref();
+  server.on('close',()=>clearInterval(directRelayTimer));
   const publish = () => {
     directSharing.prune();
     for(const user of members.values())if(user.relaySession?.channelId!==user.channelId)delete user.relaySession;
@@ -316,7 +319,7 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
       u.lolpingEndpoint = endpoint; publish();
       return {};
     });
-    handle('server-info', () => ({ protocol: 2, channelFeatures: 1, chatVersion: 1, serverId: saved.serverId, serverName: saved.serverName, passwordRequired: !!saved.password, appPresence: true }));
+    handle('server-info', () => ({ protocol: 2, channelFeatures: 1, chatVersion: 1, serverId: saved.serverId, serverName: saved.serverName, passwordRequired: !!saved.password, appPresence: true, directRelayVersion:1 }));
     handle('get-network-settings',()=>{
       if(role(requireMember().key)!=='host')throw Error('只有房主可以查看组网密码');
       return {network:{...saved.networkSettings},enabled:saved.videoRelayEnabled};
@@ -678,6 +681,7 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
       u.shareAudio = sharing && typeof payload?.shareAudio === 'boolean' ? payload.shareAudio : null;
       u.directShare = sharing && payload?.directShare === true && !u.relaySession ? randomUUID() : null;
       u.directCodec = u.directShare && ['h264','av1'].includes(payload.directCodec) ? payload.directCodec : null;
+      u.directRelayVersion = u.directCodec && payload.directRelayVersion===1 ? 1 : 0;
       u.directCodecFallback = u.directCodec === 'av1' && payload.directCodecFallback === true;
       u.isSharing = sharing; publish(); return {};
     });

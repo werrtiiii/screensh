@@ -112,7 +112,7 @@ app.whenReady().then(async()=>{try{
    directChannel=await require('./direct-share-fixture.cjs').createDirectShareFixture({receiveOffer,closeReceiver,startBrowserViewer:nativeRtp?null:startBrowserViewer,nativeView});
    engine.publishUrl=directChannel.url;
  }
- for(const variant of [{fps:60,target:null}]){
+ for(const variant of [{fps:Number(process.env.SCREENSH_TEST_FPS ?? 60),target:null}]){
  const shareAudio=process.env.SCREENSH_TEST_SHARE_AUDIO==='true';
  const fileTone=shareAudio&&(synthetic||process.env.SCREENSH_TEST_FILE_TONE==='true');
  if(fileTone){
