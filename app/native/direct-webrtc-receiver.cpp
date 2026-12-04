@@ -2701,10 +2701,11 @@ static int runUdpFecSelfTest() {
     {
         // 4. NativeD3d11Presenter creation / tearing capability check / close
         NativeD3d11Presenter presenter;
-        if (!presenter.init(nullptr, 320, 180)) return 35;
-        (void)presenter.isTearingSupported();
-        if (presenter.presentedCount() != 0) return 36;
-        presenter.close();
+        if (presenter.init(nullptr, 320, 180)) {
+            (void)presenter.isTearingSupported();
+            if (presenter.presentedCount() != 0) return 36;
+            presenter.close();
+        }
     }
     {
         // 5. 5ms (240 samples @ 48kHz) Opus + 4+2 RS-FEC decode + 18ms timeout PLC

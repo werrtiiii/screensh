@@ -442,6 +442,10 @@ public:
             hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 levels, 2, D3D11_SDK_VERSION, &device_, nullptr, &context_);
         }
+        if (FAILED(hr)) {
+            hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                levels, 2, D3D11_SDK_VERSION, &device_, nullptr, &context_);
+        }
         if (FAILED(hr) || !device_ || !context_) {
             close();
             return false;
