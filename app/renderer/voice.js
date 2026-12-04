@@ -169,7 +169,7 @@ async function signal(id, data) { await requestServer('voice-signal', { to: id, 
 function remoteMeter(peer, id) {
   let disposed = false, pending = false, previous, last = 0;
   const sample = async () => {
-    if (disposed || pending) return;
+    if (disposed || pending || document.hidden) return;
     pending = true;
     try {
       const user = state.serverUsers.find(u => u.socketId === id);

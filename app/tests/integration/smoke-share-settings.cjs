@@ -15,21 +15,12 @@ app.whenReady().then(async()=>{
   const run=code=>win.webContents.executeJavaScript(`(async()=>{${code}})()`,true);
   const wait=async code=>{for(let i=0;i<160;i++){if(await run('return '+code))return;await new Promise(r=>setTimeout(r,40));}throw Error('Share settings timeout: '+code);};
   await win.loadFile(path.join(root,'renderer/index.html'));
-  await run(`await import('./renderer.js');document.querySelector('#btnSettings').click();document.querySelector('#settings-tab-sharing').click()`);
-  assert.equal(await run(`return document.querySelector('#settingsHeading').textContent`),'系统设置','sharing has its own page inside system settings');
-  assert.deepEqual(await run(`return [...document.querySelectorAll('#settings-panel-sharing > .settings-panel')].map(panel=>panel.id)`),['settings-panel-picture','settings-panel-audio','settings-panel-capture','settings-panel-relay']);
-  assert.equal(await run(`return document.querySelector('#resolutionSelect').getBoundingClientRect().height>0||document.querySelector('[data-select-for="resolutionSelect"]').getBoundingClientRect().height>0`),true,'sharing can be configured without joining a channel');
-  const frameRates = await run(`const control=document.querySelector('[data-select-for=frameRateSelect]');control.click();return [...document.getElementById(control.getAttribute('aria-controls')).children].map(option=>option.textContent);`);
-  assert.deepEqual(frameRates,['15 FPS','30 FPS','60 FPS','90 FPS','120 FPS']);
-  await run(`document.querySelector('.select-popup [role=option]:nth-child(4)').click();document.querySelector('#settingsModal .modal-body').scrollTop=10000`);
-  assert.equal(await run(`return localStorage.getItem('frameRate')==='90'&&document.querySelector('#settingsModal .modal-body').scrollTop>0&&document.querySelector('#settings-panel-relay').getBoundingClientRect().bottom<=document.querySelector('#settingsModal .modal-body').getBoundingClientRect().bottom+1`),true,'system sharing page saves automatically and scrolls through all sections');
-  await run(`document.querySelector('#settingsModal .modal-body').scrollTop=0`);
-  win.showInactive();await new Promise(resolve=>setTimeout(resolve,200));fs.mkdirSync(path.join(root,'.runtime-probe'),{recursive:true});
-  fs.writeFileSync(path.join(root,'.runtime-probe','system-sharing-page.png'),(await win.webContents.capturePage()).toPNG());
+  await run(`await import('./renderer.js');document.querySelector('#btnSettings').click()`);
+  assert.equal(await run(`return document.querySelector('#settingsHeading').textContent`),'系统设置','system settings open');
+  assert.equal(await run(`return !document.querySelector('#settings-tab-sharing')&&!document.querySelector('#settings-panel-sharing')`),true,'system settings no longer include a screen sharing page');
+  await run(`localStorage.setItem('frameRate','90')`);
   await run(`document.querySelector('#settings-tab-general').click()`);
-  assert.equal(await run(`return document.querySelector('#settings-panel-picture').getBoundingClientRect().height===0`),true,'leaving the sharing page hides its controls');
-  await run(`document.querySelector('#settings-tab-sharing').click()`);
-  assert.equal(await run(`return document.querySelector('#frameRateSelect').value`),'90','category switching preserves saved settings');
+  assert.equal(await run(`return document.querySelector('#settings-panel-picture').getBoundingClientRect().height===0`),true,'sharing controls stay out of system settings');
   // This fixture records the IPC call used by the non-direct share path.
   await run(`localStorage.setItem('preferDirectShare','false')`);
   await win.loadFile(path.join(root,'renderer/index.html'));
@@ -88,7 +79,7 @@ app.whenReady().then(async()=>{
   assert.equal(await run(`const gear=document.querySelectorAll('.context-menu button')[2].querySelector('svg'),original=document.querySelector('#btnRoomSettings svg');return gear.innerHTML===original.innerHTML&&gear.getAttribute('stroke-width')===original.getAttribute('stroke-width')`),true,'software settings use the same gear as the bottom-left entry');
   await run(`document.querySelectorAll('.context-menu button')[2].querySelector('svg').dispatchEvent(new MouseEvent('click',{bubbles:true}))`);
   await wait(`!document.querySelector('#settingsModal').classList.contains('hidden')`);
-  assert.equal(await run(`return document.querySelector('#settingsHeading').textContent==='系统设置'&&!!document.querySelector('#settings-tab-profile')&&!!document.querySelector('#settings-tab-sharing')`),true,'menu opens the complete system settings');
+  assert.equal(await run(`return document.querySelector('#settingsHeading').textContent==='系统设置'&&!!document.querySelector('#settings-tab-profile')&&!document.querySelector('#settings-tab-sharing')`),true,'menu opens the complete system settings');
   await run(`document.querySelector('#btnCloseSettings').click()`);await wait(`document.activeElement.id==='btnRoomMore'`);
   await run(`document.querySelector('#btnRoomMore').click()`);
   await run(`document.querySelector('.context-menu button').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))`);

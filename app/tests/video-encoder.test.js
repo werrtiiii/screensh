@@ -91,3 +91,24 @@ test('AV1 selections require a matching hardware encoder and never substitute H.
     assert.throws(() => createVideoEncoder({ types: () => ['ffmpeg_svt_av1'] }, choice, {}, 'test'), /未提供所选的 AV1/);
   }
 });
+
+test('HEVC selections keep the hardware codec and configure Main profile', () => {
+  const { videoEncoderSettings } = require('../main/video-encoding.cjs');
+  for (const [choice, id] of [
+    ['nvenc-hevc', 'obs_nvenc_hevc_tex'],
+    ['qsv-hevc', 'obs_qsv11_hevc'],
+    ['amf-hevc', 'h265_texture_amf'],
+  ]) {
+    const settings = videoEncoderSettings(choice, 900, 60);
+    assert.equal(settings.profile, 'main');
+    assert.equal(settings.bitrate, 900);
+    assert.equal(settings.repeat_headers, true);
+    assert.equal(settings.bf, 0);
+    let rejected = 0;
+    const factory = { types: () => [id], create: name =>
+      name === id ? { id } : { id: 'obs_x264', release() { rejected++; } } };
+    assert.equal(createVideoEncoder(factory, choice, settings, 'test').id, id);
+    assert.equal(rejected, 1);
+    assert.throws(() => createVideoEncoder({ types: () => ['obs_x264'] }, choice, settings, 'test'));
+  }
+});

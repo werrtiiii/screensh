@@ -24,19 +24,24 @@ function listCaptureSources(o, displays) {
   }
   return sources;
 }
-function attachCapturePreviews(sources, previews) {
+function attachCapturePreviews(sources, previews, quality = 75) {
   const windows=previews.filter(p=>p.id.startsWith('window:')),screens=previews.filter(p=>p.id.startsWith('screen:'));
   return sources.map(source=>{
     let candidates;
     if(source.type==='screen')candidates=source.displayId?screens.filter(p=>p.display_id===source.displayId):screens.length===1?screens:[];
     else {
-      const title=String(source.name).replace(/^\[[^\]]+\]:\s*/,''),selector=typeof source.id==='string'?source.id.split(':')[0]:'';
-      candidates=windows.filter(p=>p.name===title||p.name===selector);
-      // OBS selectors and Chromium IDs are different. An ambiguous title must not show another window's content.
-      if(sources.filter(s=>s.type==='window'&&String(s.name).replace(/^\[[^\]]+\]:\s*/,'')===title).length>1)candidates=[];
+      const byHwnd=source.hwnd?windows.filter(p=>p.id===`window:${source.hwnd}:0`):[];
+      if(byHwnd.length===1){
+        candidates=byHwnd;
+      }else{
+        const title=String(source.name).replace(/^\[[^\]]+\]:\s*/,''),selector=typeof source.id==='string'?source.id.split(':')[0]:'';
+        candidates=windows.filter(p=>p.name===title||p.name===selector);
+        // OBS selectors and Chromium IDs are different. An ambiguous title must not show another window's content.
+        if(sources.filter(s=>s.type==='window'&&String(s.name).replace(/^\[[^\]]+\]:\s*/,'')===title).length>1)candidates=[];
+      }
     }
     if(candidates.length!==1)return source;
-    try {const image=candidates[0].thumbnail;if(image&&!image.isEmpty())return {...source,thumbnail:`data:image/jpeg;base64,${image.toJPEG(75).toString('base64')}`};}catch{}
+    try {const image=candidates[0].thumbnail;if(image&&!image.isEmpty())return {...source,thumbnail:`data:image/jpeg;base64,${image.toJPEG(quality).toString('base64')}`};}catch{}
     return source;
   });
 }

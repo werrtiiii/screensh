@@ -2,6 +2,23 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { sharedTexture, app } = require('electron');
 
+let cachedGpuId;
+async function getActiveGpuAdapterId() {
+  if (cachedGpuId !== undefined) return cachedGpuId;
+  if (process.platform !== 'win32' || !app?.getGPUInfo) return cachedGpuId = '';
+  try {
+    const info = await app.getGPUInfo('basic');
+    const devices = Array.isArray(info?.gpuDevice) ? info.gpuDevice : [];
+    const active = devices.find(d => d?.active && d.vendorId && d.deviceId) ||
+      devices.find(d => d?.vendorId && d.deviceId);
+    if (active) {
+      cachedGpuId = `${Number(active.vendorId).toString(16)}:${Number(active.deviceId).toString(16)}`;
+      return cachedGpuId;
+    }
+  } catch {}
+  return cachedGpuId = '';
+}
+
 function createDirectTextureBridge(sender) {
   if (process.platform !== 'win32' || !sharedTexture || !app?.isHardwareAccelerationEnabled()) return;
   const root = app.isPackaged ? process.resourcesPath : path.resolve(__dirname,'../res');
@@ -10,10 +27,10 @@ function createDirectTextureBridge(sender) {
   let handles;
   try { handles=require(filename); }
   catch (error) { console.warn('[Direct texture]',error.message); return; }
+  const ntHandle = Buffer.allocUnsafe(8);
   return async (id, unit, release) => {
     const { pid,handle,codedWidth,codedHeight }=unit.texture;
     const duplicate=handles.duplicate(pid,handle);
-    const ntHandle=Buffer.alloc(8);
     ntHandle.writeBigUInt64LE(duplicate);
     const colors=unit.flags&4 ? 'bt709' : 'smpte170m';
     const pixelFormat=unit.texture.pixelFormat ?? 'nv12';
@@ -33,4 +50,4 @@ function createDirectTextureBridge(sender) {
   };
 }
 
-module.exports = { createDirectTextureBridge };
+module.exports = { createDirectTextureBridge, getActiveGpuAdapterId };

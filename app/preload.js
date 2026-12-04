@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   startEasyTier: (roomId, peers, network) => ipcRenderer.invoke('start-easytier', roomId, peers, network),
   getTunnelMode: () => ipcRenderer.invoke('get-tunnel-mode'),
   openTunnelScope: ip => ipcRenderer.invoke('open-tunnel-scope',ip),
+  canUseNativeDirectRelay: ()=>ipcRenderer.invoke('can-use-native-direct-relay'),
   openNativeDirectWatch: config=>ipcRenderer.invoke('open-native-direct-watch',config),
   openNativeDirectRelay: config=>ipcRenderer.invoke('open-native-direct-relay',config),
   answerNativeDirectRelay: config=>ipcRenderer.invoke('answer-native-direct-relay',config),
@@ -80,7 +81,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('update-progress', listener);
   },
   getScreens: previewType => ipcRenderer.invoke('get-screens', previewType),
+  prewarmScreens: () => ipcRenderer.send('prewarm-screens'),
   checkVideoEncoder: encoder => ipcRenderer.invoke('check-video-encoder',encoder),
+  getEncoderRecommendations: () => ipcRenderer.invoke('get-encoder-recommendations'),
   getExternalObsSettings: () => ipcRenderer.invoke('get-external-obs-settings'),
   connectExternalObs: settings => ipcRenderer.invoke('connect-external-obs',settings),
   inspectExternalObs: () => ipcRenderer.invoke('inspect-external-obs'),

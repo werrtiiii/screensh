@@ -2,11 +2,41 @@ import("//webrtc.gni")
 
 rtc_executable("screensh-direct-webrtc") {
   check_includes = false
+  cflags = [ "-mssse3" ]
   sources = [ "direct-webrtc-receiver.cpp" ]
   include_dirs = [ "ffmpeg" ]
   libs = [
     "d3d11.lib",
+    "dxgi.lib",
+    "user32.lib",
     "dxguid.lib",
+    "ole32.lib",
+    "mmdevapi.lib",
+    "avcodec.lib",
+    "avutil.lib",
+  ]
+  lib_dirs = [ "." ]
+  deps = [
+    "//:webrtc",
+    "//modules/audio_device:test_audio_device_module",
+  ]
+}
+
+rtc_executable("screensh-direct-publisher") {
+  check_includes = false
+  cflags = [ "-mssse3" ]
+  sources = [ "direct-webrtc-publisher.cpp" ]
+  include_dirs = [ "ffmpeg" ]
+  libs = [
+    "d3d11.lib",
+    "d3dcompiler.lib",
+    "dxgi.lib",
+    "dxguid.lib",
+    "ole32.lib",
+    "runtimeobject.lib",
+    "user32.lib",
+    "dwmapi.lib",
+    "mmdevapi.lib",
     "avcodec.lib",
     "avutil.lib",
   ]

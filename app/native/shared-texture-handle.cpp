@@ -1,8 +1,15 @@
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
 #include <windows.h>
 #include <node_api.h>
 #include <cstdint>
 
 #define NODE_API(name) reinterpret_cast<decltype(&name)>(GetProcAddress(GetModuleHandleW(nullptr), #name))
+
+static SRWLOCK processCacheLock = SRWLOCK_INIT;
+static uint32_t cachedPid = 0;
+static HANDLE cachedProcessHandle = nullptr;
 
 static napi_value duplicate(napi_env env, napi_callback_info info) {
     size_t count = 2;
@@ -16,11 +23,24 @@ static napi_value duplicate(napi_env env, napi_callback_info info) {
         NODE_API(napi_throw_type_error)(env, nullptr, "Invalid shared texture handle");
         return nullptr;
     }
-    HANDLE owner = OpenProcess(PROCESS_DUP_HANDLE, FALSE, pid);
     HANDLE copy = nullptr;
-    const BOOL ok = owner && DuplicateHandle(owner, reinterpret_cast<HANDLE>(source),
+    AcquireSRWLockExclusive(&processCacheLock);
+    if (pid != cachedPid || cachedProcessHandle == nullptr) {
+        if (cachedProcessHandle != nullptr) {
+            CloseHandle(cachedProcessHandle);
+            cachedProcessHandle = nullptr;
+        }
+        cachedPid = pid;
+        cachedProcessHandle = OpenProcess(PROCESS_DUP_HANDLE, FALSE, pid);
+    }
+    const BOOL ok = cachedProcessHandle && DuplicateHandle(cachedProcessHandle, reinterpret_cast<HANDLE>(source),
         GetCurrentProcess(), &copy, 0, FALSE, DUPLICATE_SAME_ACCESS);
-    if (owner) CloseHandle(owner);
+    if (!ok && cachedProcessHandle != nullptr) {
+        CloseHandle(cachedProcessHandle);
+        cachedProcessHandle = nullptr;
+        cachedPid = 0;
+    }
+    ReleaseSRWLockExclusive(&processCacheLock);
     if (!ok) {
         NODE_API(napi_throw_error)(env, nullptr, "Shared texture handle is no longer available");
         return nullptr;

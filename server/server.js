@@ -156,7 +156,7 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
   const disconnectedMembers = new Map();
   const forgetDisconnected = key => {
     const record = disconnectedMembers.get(key);
-    if (record) clearTimeout(record.timer);
+    if (record) { clearTimeout(record.timer); directSharing.expire(record.socketId); }
     disconnectedMembers.delete(key);
   };
   server.on('close', () => { for (const key of disconnectedMembers.keys()) forgetDisconnected(key); });
@@ -269,7 +269,8 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
     });
   }
   const snapshot = () => ({ serverId: saved.serverId, serverName: saved.serverName, videoRelay:relayStatus(),networkSettings:{name:saved.networkSettings.name,dhcp:saved.networkSettings.dhcp,relayHost:saved.networkSettings.relayHost,relayPort:saved.networkSettings.relayPort,revision:saved.networkRevision}, lolping: 'easytier-udp-v1', channels: saved.channels.map(publicChannel), easytierPeers: saved.easytierPeers, passwordRequired: !!saved.password, serverIcon: imageRef(saved.serverIcon),
-    directShareSupported: true, directRelayVersion:1,
+    directShareSupported: true, directRelayVersion:1, directResumeSupported:true, directHevcSupported:true,
+    suspendedDirectShares: [...disconnectedMembers.values()].filter(({user})=>user.isSharing&&user.directShare&&user.directResume).map(({socketId,user})=>({socketId,channelId:user.channelId,directShareId:user.directShare})),
     serverStats: { users: members.size, maxUsers: 100, channels: saved.channels.length, uptimeMs: Math.max(0, performance.now() - uptimeStart), createdAt: saved.createdAt, serverTime: Date.now() },
     soundMembers: [...members.values(), ...[...disconnectedMembers.values()].map(record => record.user)].map(u => ({ memberId: u.memberId, channelId: u.channelId })),
     memberHistory: historicalMembers(),
@@ -280,13 +281,17 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
   directRelayTimer.unref();
   server.on('close',()=>clearInterval(directRelayTimer));
   const publish = () => {
+    for (const [key,record] of disconnectedMembers) {
+      if (record.user.channelId && !saved.channels.some(channel=>channel.id===record.user.channelId)) forgetDisconnected(key);
+    }
     directSharing.prune();
     for(const user of members.values())if(user.relaySession?.channelId!==user.channelId)delete user.relaySession;
     void relay.revalidate();
     syncTemporaryChannels();
     for (const u of members.values()) {
       const target = members.get(u.watchingId);
-      if (!target?.isSharing || target.channelId !== u.channelId) u.watchingId = null;
+      if ((!target?.isSharing || target.channelId !== u.channelId) &&
+        ![...disconnectedMembers.values()].some(record=>record.socketId===u.watchingId && record.user.directResume && record.user.isSharing && record.user.channelId===u.channelId)) u.watchingId = null;
     }
     io.to('members').emit('server-update', snapshot());
   };
@@ -432,16 +437,13 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
       if (channelId !== null && !saved.channels.some(item => item.id === channelId)) throw new Error('频道不存在');
       if (saved.networkSettings.dhcp&&payload.networkRevision!==saved.networkRevision)throw Error('组网配置已变更或客户端版本过旧，请重新进入服务器');
       if (members.has(socket.id)) throw new Error('已进入服务器');
-      if (members.size >= 100) throw new Error('服务器已满（最多100人）');
       previous = [...members.entries()].find(([, u]) => u.key === key);
-      if (previous) {
-        members.delete(previous[0]);
-        const stale = io.sockets.sockets.get(previous[0]);
-        stale?.leave('members'); stale?.leave(group(previous[1].channelId)); stale?.disconnect(true);
-      }
+      if (members.size >= 100 && !previous) throw new Error('服务器已满（最多100人）');
       if (saved.networkSettings.relayHost && payload.virtualIp === saved.networkSettings.relayHost) throw new Error('此虚拟 IP 为服务器转发保留，请重新连接');
-      if ([...members.values()].some(u => u.virtualIp === payload.virtualIp)) throw new Error('虚拟 IP 冲突，请重新连接');
-      if ([...members.values()].some(u => nameKey(u.name) === nameKey(payload.userName.trim()))) throw new Error('名称已被使用，请换一个');
+      if ([...members.values()].some(u => u.key!==key && u.virtualIp === payload.virtualIp) ||
+        [...disconnectedMembers.values()].some(record=>record.user.key!==key && record.user.virtualIp===payload.virtualIp && directSharing.isSuspended(record.socketId)))
+        throw new Error('虚拟 IP 冲突，请重新连接');
+      if ([...members.values()].some(u => u.key!==key && nameKey(u.name) === nameKey(payload.userName.trim()))) throw new Error('名称已被使用，请换一个');
       const avatar = validateImage(Object.hasOwn(payload, 'avatar') ? payload.avatar : saved.userProfiles[key]?.avatar ?? null, '用户头像');
       const history = saved.memberHistory[key] || { id: returning?.memberId || randomUUID() };
       if (!saved.owner || avatar !== (saved.userProfiles[key]?.avatar || null) || history.name !== payload.userName.trim()) {
@@ -450,11 +452,33 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
         persist({ ...saved, owner: saved.owner || key, userProfiles,
           memberHistory: { ...saved.memberHistory, [key]: { ...history, name: payload.userName.trim() } } });
       }
-      forgetDisconnected(key);
+      const record = previous ? {socketId:previous[0],user:previous[1]} : disconnectedMembers.get(key);
+      const canResume = record && record.socketId === payload.resumeDirectFrom && record.user === returning &&
+        record.user.virtualIp === payload.virtualIp && record.user.channelId === channelId;
       const channelJoinedOrder = returning?.channelId === channelId ? returning.channelJoinedOrder : ++channelEntrySequence;
-      members.set(socket.id, { key, memberId: returning?.memberId || randomUUID(), name: payload.userName.trim(), virtualIp: payload.virtualIp, channelId, channelPasswordHash: saved.channels.find(item => item.id === channelId)?.password?.hash, channelJoinedOrder, isSharing: false, voiceEnabled: false, voiceDeafened: !!payload.voiceDeafened, voiceMuted: mutedIdentities.has(key) });
+      const user = { key, memberId: returning?.memberId || randomUUID(), name: payload.userName.trim(), virtualIp: payload.virtualIp, channelId, channelPasswordHash: saved.channels.find(item => item.id === channelId)?.password?.hash, channelJoinedOrder, isSharing: false, voiceEnabled: false, voiceDeafened: !!payload.voiceDeafened, voiceMuted: mutedIdentities.has(key) };
+      if (previous) {
+        const [previousId, previousUser] = previous;
+        members.delete(previousId);
+        if (canResume) directSharing.suspend(previousId,previousUser);
+        const stale = io.sockets.sockets.get(previousId);
+        stale?.leave('members'); stale?.leave(group(previousUser.channelId)); stale?.disconnect(true);
+      }
+      let directResume;
+      if (canResume) {
+        const previous = record.user;
+        if (previous.isSharing && previous.directShare && previous.directResume) {
+          const {isSharing,directShare,directCodec,directRelayVersion,directCodecFallback,shareAudio} = previous;
+          Object.assign(user,{isSharing,directShare,directCodec,directRelayVersion,directCodecFallback,shareAudio,directResume:true});
+          for (const member of members.values()) if (member.watchingId===record.socketId) member.watchingId = socket.id;
+        }
+        directResume = directSharing.resume(record.socketId,socket.id,user);
+        if (directResume?.watch) user.watchingId = directResume.watch.target;
+      }
+      forgetDisconnected(key);
+      members.set(socket.id,user);
       socket.join('members'); if (channelId) socket.join(group(channelId)); publish();
-      return snapshot();
+      return {...snapshot(),directResume};
     });
     handle('get-image', payload => {
       requireMember();
@@ -680,21 +704,23 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
       else delete u.relaySession;
       u.shareAudio = sharing && typeof payload?.shareAudio === 'boolean' ? payload.shareAudio : null;
       u.directShare = sharing && payload?.directShare === true && !u.relaySession ? randomUUID() : null;
-      u.directCodec = u.directShare && ['h264','av1'].includes(payload.directCodec) ? payload.directCodec : null;
+      u.directResume = !!u.directShare && payload.directResume===true;
+      u.directCodec = u.directShare && ['h264','hevc','av1'].includes(payload.directCodec) ? payload.directCodec : null;
       u.directRelayVersion = u.directCodec && payload.directRelayVersion===1 ? 1 : 0;
-      u.directCodecFallback = u.directCodec === 'av1' && payload.directCodecFallback === true;
+      u.directCodecFallback = ['av1','hevc'].includes(u.directCodec) && payload.directCodecFallback === true;
       u.isSharing = sharing; publish(); return {};
     });
     function leave(unexpected = false) {
       const u = members.get(socket.id); if (!u) return;
       members.delete(socket.id); socket.leave('members'); socket.leave(group(u.channelId));
-      if (unexpected) {
+      if (unexpected && disconnectGraceMs>0) {
         forgetDisconnected(u.key);
         if (disconnectedMembers.size >= 100) forgetDisconnected(disconnectedMembers.keys().next().value);
-        const record = { user: u, timer: null };
+        const record = { user: u, socketId:socket.id, timer: null };
+        directSharing.suspend(socket.id,u);
         record.timer = setTimeout(() => {
           if (disconnectedMembers.get(u.key) !== record) return;
-          disconnectedMembers.delete(u.key); publish();
+          forgetDisconnected(u.key); publish();
         }, disconnectGraceMs);
         record.timer.unref?.(); disconnectedMembers.set(u.key, record);
       }

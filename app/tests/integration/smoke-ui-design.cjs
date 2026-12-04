@@ -179,7 +179,7 @@ app.whenReady().then(async () => {
       window.watchTestPresentation=attachWatchPresentation(video,status);
       window.watchTestPresentation.setStatus('');
       window.watchTestCanvas=canvas;window.watchTestStream=canvas.captureStream(12);video.muted=true;
-      window.disposeWatchPlayback=attachLivePlayback(video);
+      window.disposeWatchPlayback=attachLivePlayback(video,{actions:[document.querySelector('#btnRawPreview'),document.querySelector('#btnPip')]});
       const {attachVideoStats}=await import('./video-stats.mjs');window.disposeWatchPreview=attachVideoStats(container,{getStats:async()=>new Map()});
     })()`);
     assert.equal(await run(`(()=>{const status=document.querySelector('.watch-connection-status'), video=document.querySelector('#videoContainer video'), s=status.getBoundingClientRect(), v=video.getBoundingClientRect();return !status.hidden&&Math.abs(s.top+s.height/2-v.top-v.height/2)<2&&getComputedStyle(video).opacity==='0'})()`),true,'the centered connecting state remains until a video frame arrives');
@@ -191,7 +191,7 @@ app.whenReady().then(async () => {
       const stage=document.querySelector('#videoContainer'), video=stage.querySelector('video');
       const controls=stage.querySelector('.live-video-controls'), slider=controls.querySelector('input');
       slider.value='36';slider.dispatchEvent(new Event('input'));
-      return !video.controls && !video.muted && video.volume===.36 && controls.querySelectorAll("button").length===2;
+      return !video.controls && !video.muted && video.volume===.36 && controls.querySelectorAll("button:not(.hidden)").length===3;
     })()`),true,'the live-only controls replace the native overflow menu and change volume');
     await run(`document.querySelector('[data-live-mute]').click()`);
     await wait(`document.querySelector('#videoContainer video').muted && document.querySelector('.live-video-controls input').value==='0'`);
@@ -206,7 +206,7 @@ app.whenReady().then(async () => {
     assert.equal(await run(`document.querySelector('#videoContainer video').dispatchEvent(new KeyboardEvent('keydown',{key:' ',code:'Space',bubbles:true,cancelable:true}))`),false,'Space cannot pause a live stream');
     assert.equal(await run(`document.querySelector('.video-debug-button').textContent`),'?');
     assert.equal(await run(`document.querySelector('.video-debug-button').getAttribute('aria-label')`),'观看诊断信息');
-    assert.equal(await run(`!!document.querySelector('.video-header #btnPip')&&!document.querySelector('#videoContainer .pip-bar')`),true,'picture-in-picture does not cover playback controls');
+    assert.equal(await run(`!!document.querySelector('.live-video-controls #btnPip')&&!document.querySelector('.video-header #btnPip')&&!document.querySelector('#videoContainer .pip-bar')`),true,'picture-in-picture sits inline with the playback controls');
     for (const theme of ['light','dark']) {
       await run(`document.documentElement.dataset.theme='${theme}'`);
       await new Promise(r=>setTimeout(r,300));
@@ -231,7 +231,7 @@ app.whenReady().then(async () => {
     await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
     await run(`document.querySelector('[data-live-mute]').focus()`);
     await wait(`${overlayOpacity}.every(value=>value==='1')`);
-    await run(`document.querySelector('.video-debug-button').click();document.querySelector('#viewerNames').textContent='观众（20）：'+Array(20).fill('很长的观众名称').join('、')`);
+    await run(`document.querySelector('.video-debug-button').click();document.querySelector('#watchAudience').classList.remove('hidden');document.querySelector('#viewerNames').textContent=Array(20).fill('很长的观众名称').join('、')`);
     assert.equal(await run(`document.querySelector('.video-header').scrollWidth<=document.querySelector('.video-header').clientWidth`),true,'long audience lists do not force horizontal overflow');
     await run(`document.querySelector('#serverChat').classList.add('hidden');document.querySelector('#mainContent').classList.remove('chat-enabled')`);
     assert.equal(await run(`(()=>{const c=document.querySelector('#mainContent').getBoundingClientRect(),a=document.querySelector('#activeVideoView').getBoundingClientRect(),v=document.querySelector('#videoContainer').getBoundingClientRect();return Math.abs(a.left-c.left)<1&&v.left-a.left>=10&&v.bottom<=c.bottom&&v.height>100;})()`),true,'without chat, watching keeps a single inset and fits the content area');

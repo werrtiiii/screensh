@@ -45,23 +45,25 @@ function picker(getScreens) {
   });
   const source = fs.readFileSync(path.join(__dirname, '../renderer/media.js'), 'utf8')
     .replace(/^import[\s\S]*?from '[^']+';\r?\n/gm, '').replace(/^export /gm, '');
-  vm.runInContext(source + '\nglobalThis.pickerApi = { openScreenPicker, closeScreenPicker, selectScreenSourceTab };', context);
+  vm.runInContext(source + '\nglobalThis.pickerApi = { openScreenPicker, closeScreenPicker, selectScreenSourceTab, backToShareSource };', context);
   return { ...context.pickerApi, $, intervals, state: context.state };
 }
 
-test('picker refreshes its thumbnails every half second without replacing a selected source', async () => {
-  let calls = 0;
+test('picker refreshes its thumbnails every 2s without replacing a selected source', async () => {
+  let previewCalls = 0;
   const source = { id: 'window-1', type: 'window', name: 'Editor' };
-  const p = picker(async type => [type === 'window' ? { ...source, thumbnail: thumbnail(++calls === 1 ? 'OLD' : 'NEW') } : source]);
+  const p = picker(async type => [type === 'window' ? { ...source, thumbnail: thumbnail(++previewCalls === 1 ? 'OLD' : 'NEW') } : source]);
   p.openScreenPicker();
   await tick();
   const list = p.$('#screenList'), item = list.children[0];
   item.onclick();
+  assert.equal(previewCalls, 1);
+  assert.equal(item.querySelector('img').src, thumbnail('OLD'));
   const interval = [...p.intervals.values()][0];
-  assert.equal(interval.ms, 500);
+  assert.equal(interval.ms, 2000);
   interval.fn();
   await tick();
-  assert.equal(calls, 2);
+  assert.equal(previewCalls, 2, '2s timer re-fetches thumbnails');
   assert.equal(list.children[0], item);
   assert.equal(item.querySelector('img').src, thumbnail('NEW'));
   assert.equal(p.$('#shareSourceImage').src, thumbnail('NEW'));
@@ -80,56 +82,55 @@ test('picker skips overlapping thumbnail requests and ignores a result after clo
   });
   p.openScreenPicker();
   await tick();
-  const item = p.$('#screenList').children[0], interval = [...p.intervals.values()][0];
-  interval.fn();
-  interval.fn();
+  const item = p.$('#screenList').children[0];
+  p.backToShareSource();
+  p.backToShareSource();
   assert.equal(calls, 2);
   p.closeScreenPicker();
-  resolve([{ id: 'window-1', type: 'window', name:'Editor', thumbnail: thumbnail('LATE') }]);
+  resolve([{ id: 'window-1', type: 'window', name: 'Editor', thumbnail: thumbnail('LATE') }]);
   await tick();
   assert.equal(item.querySelector('img').src, thumbnail('OLD'));
 });
 
 test('picker updates opened, renamed and closed windows while preserving selection and scroll', async () => {
-  let sources=[{id:'one',type:'window',name:'Editor',thumbnail:thumbnail('A')}];
-  const p = picker(async type => type === 'window' ? sources : sources.map(({thumbnail, ...source}) => source));
+  let sources = [{ id: 'one', type: 'window', name: 'Editor', thumbnail: thumbnail('A') }];
+  const p = picker(async type => type === 'window' ? sources : sources.map(({ thumbnail, ...source }) => source));
   p.openScreenPicker();
   await tick();
-  const list=p.$('#screenList'),selected=list.children[0];
+  const list = p.$('#screenList'), selected = list.children[0];
   selected.onclick();
-  list.scrollTop=42;
-  sources=[{id:'one',type:'window',name:'Editor 2',thumbnail:thumbnail('B')},
-    {id:'two',type:'window',name:'Browser',thumbnail:thumbnail('C')}];
+  list.scrollTop = 42;
+  sources = [{ id: 'one', type: 'window', name: 'Editor 2', thumbnail: thumbnail('B') },
+    { id: 'two', type: 'window', name: 'Browser', thumbnail: thumbnail('C') }];
   [...p.intervals.values()][0].fn();
   await tick();
-  assert.deepEqual(list.children.map(item=>item.title),['Editor 2','Browser']);
-  assert.equal(list.scrollTop,42);
-  assert.equal(p.state.selectedSourceId,'one');
-  assert.equal(p.$('#shareSourceName').textContent,'Editor 2');
-  sources=[{id:'two',type:'window',name:'Browser',thumbnail:thumbnail('D')}];
+  assert.deepEqual(list.children.map(item => item.title), ['Editor 2', 'Browser']);
+  assert.equal(list.scrollTop, 42);
+  assert.equal(p.state.selectedSourceId, 'one');
+  assert.equal(p.$('#shareSourceName').textContent, 'Editor 2');
+  sources = [{ id: 'two', type: 'window', name: 'Browser', thumbnail: thumbnail('D') }];
   [...p.intervals.values()][0].fn();
   await tick();
-  assert.deepEqual(list.children.map(item=>item.title),['Browser']);
-  assert.equal(p.state.selectedSourceId,null);
-  assert.equal(p.$('#btnConfirmShare').classList.contains('hidden'),true);
+  assert.deepEqual(list.children.map(item => item.title), ['Browser']);
+  assert.equal(p.state.selectedSourceId, null);
+  assert.equal(p.$('#btnConfirmShare').classList.contains('hidden'), true);
   p.closeScreenPicker();
 });
 
-test('picker clears a stale thumbnail when a source no longer has a preview', async () => {
-  let sources=[{id:'one',type:'window',name:'Editor',thumbnail:thumbnail('OLD')}];
-  const p = picker(async type => type === 'window' ? sources : sources.map(({thumbnail, ...source}) => source));
+test('picker clears a stale thumbnail when a refreshed preview no longer has an image', async () => {
+  let sources = [{ id: 'one', type: 'window', name: 'Editor', thumbnail: thumbnail('OLD') }];
+  const p = picker(async type => type === 'window' ? sources : sources.map(({ thumbnail, ...source }) => source));
   p.openScreenPicker();
   await tick();
-  const item=p.$('#screenList').children[0];
+  const item = p.$('#screenList').children[0];
   item.onclick();
-  sources=[{id:'one',type:'window',name:'Editor'}];
-  [...p.intervals.values()][0].fn();
+  sources = [{ id: 'one', type: 'window', name: 'Editor' }];
+  p.backToShareSource();
   await tick();
-  assert.equal(item.querySelector('img'),null);
-  assert.equal(p.$('#shareSourceImage').hidden,true);
+  assert.equal(item.querySelector('img'), null);
+  assert.equal(p.$('#shareSourceImage').hidden, true);
   p.closeScreenPicker();
 });
-
 
 test('a slow window preview does not block source list updates or screen previews', async () => {
   let resolveWindow;

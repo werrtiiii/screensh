@@ -1,6 +1,6 @@
 {
   "name": "screensh",
-  "version": "1.5.10",
+  "version": "1.5.11",
   "screenshBuild": 1,
   "description": "P2P Screen Sharing Application",
   "main": "main.js",
@@ -63,8 +63,7 @@
       "zh-TW"
     ],
     "asarUnpack": [
-      "node_modules/obs-studio-node/**/*",
-      "node_modules/@node-datachannel/**/*"
+      "node_modules/obs-studio-node/**/*"
     ],
     "afterPack": "scripts/after-pack.cjs",
     "files": [
@@ -135,8 +134,5 @@
         "repo": "screensh"
       }
     ]
-  },
-  "optionalDependencies": {
-    "node-datachannel": "0.33.6"
   }
 }

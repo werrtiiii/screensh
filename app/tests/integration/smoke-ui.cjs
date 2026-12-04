@@ -177,7 +177,7 @@ app.whenReady().then(async () => {
       await peerRequest('request-view', { target: selfId });
       await until(() => $('#viewerNames').textContent.includes('Other'));
       await peerRequest('stop-viewing', { target: selfId });
-      await until(() => $('#viewerNames').textContent.includes('暂无观众'));
+      await until(() => $('#viewerNames').textContent === '' && $('#watchAudience').classList.contains('hidden'));
       await peerRequest('start-sharing', {});
       await (await import('./media.js')).displayRemoteVideo(peer.id);
       if (!$('#btnRawPreview').classList.contains('hidden')) throw new Error('Raw preview leaked into remote viewing');

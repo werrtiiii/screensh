@@ -23,11 +23,13 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
   let dropped = 0, droppedAudio = 0, queueDropped = 0, lateDropped = 0, inputDropped = 0;
   let queuePeak = 0, received = 0, decoded = 0, resets = 0;
   let decodeInputToFfmpegMs = 0, decodeTimingCount = 0;
+  let portQueueDelayMs = 0, portQueueDelayCount = 0;
   let decoder = '等待首帧', lastKeyRequest = -Infinity;
   let gpuEnabled=!!sendTexture, nativeStats, bufferMs, audioBufferMs;
   const bridgeDelay = openNative ? 0 : PLAYOUT_DELAY_MS;
-  const maxVideoQueue = openNative ? 1 : MAX_VIDEO_QUEUE;
-  const maxVideoInFlight = openNative ? 1 : MAX_VIDEO_IN_FLIGHT;
+  const maxVideoQueue = openNative ? 3 : MAX_VIDEO_QUEUE;
+  const maxVideoInFlight = openNative ? 2 : MAX_VIDEO_IN_FLIGHT;
+  const nativeQueueHistory = [];
   function release(frame) {
     if (frame.texture) video.releaseTexture(frame.texture.handle);
   }
@@ -36,6 +38,7 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
     dropped += videoQueue.length;
     queueDropped += videoQueue.length;
     videoQueue.length = 0;
+    nativeQueueHistory.length = 0;
   }
 
   function askKey() {
@@ -60,10 +63,23 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
     timer = undefined;
     if (closed || pending >= maxVideoInFlight || !videoQueue.length) return;
     const now = Date.now();
-    while (videoQueue.length > 1 && videoQueue[1].due <= now) {
-      release(videoQueue.shift());
-      dropped++;
-      queueDropped++;
+    if (openNative) {
+      nativeQueueHistory.push({ ts: now, len: videoQueue.length });
+      while (nativeQueueHistory.length && now - nativeQueueHistory[0].ts > 500) {
+        nativeQueueHistory.shift();
+      }
+      const frameDropTarget = (nativeQueueHistory.length < 2 || nativeQueueHistory.some(entry => entry.len <= 1)) ? 3 : 1;
+      while (videoQueue.length > frameDropTarget) {
+        release(videoQueue.shift());
+        dropped++;
+        queueDropped++;
+      }
+    } else {
+      while (videoQueue.length > 1 && videoQueue[1].due <= now) {
+        release(videoQueue.shift());
+        dropped++;
+        queueDropped++;
+      }
     }
     const next = videoQueue[0];
     if (next.due > now) {
@@ -74,6 +90,10 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
     if (now - next.due > PLAYOUT_DELAY_MS) { dropped++; lateDropped++; release(next); }
     else {
       pending++;
+      if (Number.isFinite(next.queuedAtMs)) {
+        portQueueDelayMs += Math.max(0, performance.now() - next.queuedAtMs);
+        portQueueDelayCount++;
+      }
       if (next.texture) sendTexture(next);
       else port.postMessage(next);
     }
@@ -83,9 +103,9 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
   function audioFrame(frame) {
     if (closed) return;
     const due = frame.timestampUs / 1000 + bridgeDelay;
-    if (pendingAudio >= 5 || due < Date.now() - 20) { droppedAudio++; return; }
+    if (pendingAudio >= 32 || (!openNative && due < Date.now() - 60)) { droppedAudio++; return; }
     pendingAudio++;
-    port.postMessage({ kind:'audio', ...frame, due, sourceUs:sourceTime(audioTimes,frame.timestampUs) });
+    port.postMessage({ kind:'audio', ...frame, due, sourceUs:Number.isFinite(frame.sourceUs) ? frame.sourceUs : sourceTime(audioTimes,frame.timestampUs) });
   }
 
   const receiver = openNative ? null : createDirectRtp(offer, {
@@ -131,8 +151,8 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
     }
     frameFormat = signature;
     const due = openNative ? Date.now() : frame.timestampUs / 1000 + bridgeDelay;
-    videoQueue.push({ ...frame, sourceUs:sourceTime(videoTimes,frame.timestampUs), decodedAtMs:frame.decodedAtMs || Date.now(), kind:'video', generation:formatGeneration, sequence:++sequence, due });
-    videoQueue.sort((a,b) => a.due-b.due);
+    videoQueue.push({ ...frame, sourceUs:Number.isFinite(frame.sourceUs) ? frame.sourceUs : sourceTime(videoTimes,frame.timestampUs), decodedAtMs:frame.decodedAtMs || Date.now(), queuedAtMs:performance.now(), kind:'video', generation:formatGeneration, sequence:++sequence, due });
+    videoQueue.sort((a,b) => a.due - b.due || a.sequence - b.sequence);
     if (videoQueue.length > maxVideoQueue) { release(videoQueue.shift()); dropped++; queueDropped++; }
     queuePeak = Math.max(queuePeak, videoQueue.length);
     deliver();
@@ -154,8 +174,7 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
       videoFrame(frame);
     } else {
       received++;
-      if (frame.flags & 8) codecName = 'av01.0';
-      else codecName = 'avc1';
+      codecName = (frame.flags & 16) ? 'hvc1' : (frame.flags & 8) ? 'av01.0' : 'avc1';
       videoFrame(frame);
     }
   }) : createDirectDecoder(receiver.videoFormat, videoFrame, onFailure, gpuEnabled);
@@ -167,7 +186,11 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
       queueDropped, lateDropped, inputDropped, queuePeak,
       videoBytesReceived:nativeStats?.videoBytesReceived ?? receiver?.videoBytesReceived ?? null,
       rttMs:nativeStats?.rttMs ?? readRtt?.(),
-      packetsReceived:nativeStats?.packetsReceived, packetsLost:nativeStats?.packetsLost,
+      rttVarianceMs:nativeStats?.rttVarianceMs,
+      packetsReceived:nativeStats?.packetsReceived ?? receiver?.packetsReceived,
+      packetsLost:nativeStats?.packetsLost ?? receiver?.packetsLost,
+      rawPacketsLost:nativeStats?.rawPacketsLost, rawPacketsExpected:nativeStats?.rawPacketsExpected,
+      framesRecoveredByFec:nativeStats?.framesRecoveredByFec,
       audioPacketsReceived:nativeStats?.audioPacketsReceived, audioSamplesReceived:nativeStats?.audioSamplesReceived,
       nackCount:nativeStats?.nackCount, jitterMs:nativeStats?.jitterMs,
       webrtcFramesReceived:nativeStats?.webrtcFramesReceived,
@@ -178,8 +201,13 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
       assemblySeconds:nativeStats?.assemblySeconds, assemblyCount:nativeStats?.assemblyCount,
       webrtcDecodeSeconds:nativeStats?.webrtcDecodeSeconds, webrtcDecodeCount:nativeStats?.webrtcDecodeCount,
       ffmpegDecodeSeconds:nativeStats?.ffmpegDecodeSeconds,
+      videoQueueDelaySeconds:nativeStats?.videoQueueDelaySeconds,
+      videoQueueDelayCount:nativeStats?.videoQueueDelayCount,
+      portQueueDelayMs,
+      portQueueDelayCount,
       decodeInputToFfmpegMs:decodeTimingCount ? decodeInputToFfmpegMs / decodeTimingCount : null,
-      resets, decoder, codec:codecName, transport:openNative ? 'libwebrtc' : 'libdatachannel',
+      resets, decoder, codec:codecName, transport:nativeStats?.transport || (openNative ? 'libwebrtc' : 'libdatachannel'),
+      senderDiag:nativeStats?.senderDiag,
       senderClock:nativeStats?.senderClock ?? receiver?.synchronized,
       videoDrops:receiver?.videoDrops, bufferMs, audioBufferMs,
     });
@@ -191,7 +219,7 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
     else if (data === 'stats') {
       if (openNative) video.stats();
       else publishStats();
-    }
+    } else if (data && typeof data === 'object' && data.kind === 'volume') video.setAudioVolume?.(data.gain);
   });
   port.start();
   return {

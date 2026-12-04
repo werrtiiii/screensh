@@ -15,6 +15,7 @@ release/
 *.exe
 !app/res/easytier-cli.exe
 !app/res/easytier-core-no-tun.exe
+!app/res/screensh-direct-publisher.exe
 !app/res/screensh-direct-webrtc.exe
 *.dll
 *.node

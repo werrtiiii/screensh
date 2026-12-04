@@ -72,13 +72,11 @@ export function initSettingsNavigation() {
       ['network', 'EasyTier', '.setting-easytier'],
       ['chat', '聊天记录', '.setting-chat'],
       ['voice', '语音', '.setting-voice'],
-      ['sharing', '屏幕共享', '.setting-sharing'],
       ['profile', '个人资料', '.setting-profile'],
     ],
     sharing: [
-      ['picture', '画面', '#videoEncoderSelect,#resolutionSelect,#frameRateSelect,#bitrateInput,#autoPreviewCheckbox,#adaptiveResolutionCheckbox', '共享设置自动保存，下次确认共享时生效。外部 OBS 沿用 OBS 设置。'],
+      ['picture', '画面', '#sharePresets,#resolutionSelect,#frameRateSelect,#autoPreviewCheckbox,#videoEncoderSelect,#captureMethodSelect,#bitrateInput', '共享设置自动保存，下次确认共享时生效。外部 OBS 沿用 OBS 设置。'],
       ['audio', '声音', '#shareAudioCheckbox,#audioBitrateSelect'],
-      ['capture', '采集', '#captureMethodSelect'],
       ['relay', '传输', '#useServerRelayCheckbox,#preferDirectShare'],
     ],
   };
@@ -104,6 +102,20 @@ export function initSettingsNavigation() {
         heading.append(help);
       }
       panel.append(heading, ...controls);
+      if (id === 'picture') {
+        const advancedSelectors = ['#videoEncoderSelect', '#captureMethodSelect', '#bitrateInput'];
+        const advancedGroups = advancedSelectors
+          .map(sel => panel.querySelector(sel)?.closest('.form-group'))
+          .filter(Boolean);
+        if (advancedGroups.length) {
+          const details = document.createElement('details');
+          details.className = 'share-advanced-settings';
+          const summary = document.createElement('summary');
+          summary.textContent = '高级设置（编码器 / 采集方式 / 手动码率）';
+          details.append(summary, ...advancedGroups);
+          panel.append(details);
+        }
+      }
       body.append(panel);
       section.push(panel);
     }
@@ -144,7 +156,6 @@ export function initSettingsNavigation() {
     navigation.style.removeProperty('--selection-offset');
     navigation.style.removeProperty('--selection-height');
     for (const panel of body.querySelectorAll('.settings-panel')) panel.hidden = true;
-    if (mode === 'system') mountSharing(document.querySelector('#settings-panel-sharing'));
     const sections = categories[mode];
     const select = index => {
       [...navigation.children].forEach((button, i) => {
@@ -153,9 +164,6 @@ export function initSettingsNavigation() {
         button.toggleAttribute('aria-current', i === index);
         sections[i].at(-1).hidden = i !== index;
       });
-      if (mode === 'system') {
-        for (const panel of sharingPanels) panel.hidden = sections[index][0] !== 'sharing';
-      }
       body.scrollTop = 0;
       placeSelection();
     };
@@ -182,4 +190,37 @@ export function initSettingsNavigation() {
     requestAnimationFrame(placeSelection);
   }
   return { open, restoreSharing };
+}
+
+export function initVideoFloatingChrome() {
+  const view = document.querySelector('#activeVideoView');
+  if (!view) return;
+  let idleTimer = null;
+  let wasHidden = view.classList.contains('hidden');
+  const setIdle = idle => {
+    if (view.classList.contains('video-chrome-idle') !== idle) {
+      view.classList.toggle('video-chrome-idle', idle);
+    }
+  };
+  const reset = () => {
+    setIdle(false);
+    clearTimeout(idleTimer);
+    if (view.classList.contains('hidden')) return;
+    idleTimer = setTimeout(() => {
+      if (!view.classList.contains('hidden')) setIdle(true);
+    }, 2000);
+  };
+  view.addEventListener('pointermove', reset, { passive: true });
+  view.addEventListener('pointerdown', reset, { passive: true });
+  view.addEventListener('pointerleave', () => {
+    clearTimeout(idleTimer);
+    if (!view.classList.contains('hidden')) setIdle(true);
+  });
+  new MutationObserver(() => {
+    const isHidden = view.classList.contains('hidden');
+    if (isHidden === wasHidden) return;
+    wasHidden = isHidden;
+    if (!isHidden) reset();
+    else { clearTimeout(idleTimer); setIdle(false); }
+  }).observe(view, { attributes: true, attributeFilter: ['class'] });
 }

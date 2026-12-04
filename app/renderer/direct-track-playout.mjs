@@ -1,4 +1,4 @@
-export async function createDirectTrackPlayout(video, { audioEnabled, onFrame, onFailure }) {
+export async function createDirectTrackPlayout(video, { audioEnabled, onFrame, onFailure, onLegVideo=()=>{}, onLegAudio=()=>{} }) {
   if (typeof MediaStreamTrackGenerator !== 'function' || typeof VideoFrame !== 'function')
     throw Error('当前 Electron 不支持直连解码帧的视频轨道');
   const track = new MediaStreamTrackGenerator({ kind:'video' });
@@ -30,7 +30,10 @@ export async function createDirectTrackPlayout(video, { audioEnabled, onFrame, o
       });
       volume = clock.createGain();
       output.connect(volume).connect(clock.destination);
-      output.port.onmessage = ({ data }) => { stats.audio = data; };
+      output.port.onmessage = ({ data }) => {
+        if (data.playedLeg) onLegAudio(data.playedLeg);
+        else stats.audio = data;
+      };
       updateVolume();
       video.addEventListener('volumechange', updateVolume);
     }
@@ -44,6 +47,7 @@ export async function createDirectTrackPlayout(video, { audioEnabled, onFrame, o
     const key=Math.round(info.mediaTime*1e6), frameTime=frameTimes.get(key);
     if(frameTime!==undefined){
       frameTimes.delete(key);
+      if (frameTime.leg) onLegVideo(frameTime.leg);
       const presentedAtMs=performance.timeOrigin + info.presentationTime;
       const delay=presentedAtMs-frameTime.decodedAtMs;
       if(delay>=0&&delay<1000){
@@ -56,25 +60,27 @@ export async function createDirectTrackPlayout(video, { audioEnabled, onFrame, o
     callback = video.requestVideoFrameCallback(presented);
     onFrame();
   }
+  const videoWritable=due=>!closed && Date.now()-due<=50 && writer.desiredSize>0;
   function canPresent(due) {
     if (closed) return false;
-    if (Date.now()-due<=50 && writer.desiredSize>0) return true;
+    if (videoWritable(due)) return true;
     stats.dropped++;
     return false;
   }
 
   return {
+    canWriteVideo:videoWritable,
     start() {
       video.srcObject = stream;
       callback = video.requestVideoFrameCallback(presented);
       void video.play().catch(() => {});
       void clock?.resume().catch(() => {});
     },
-    async video(unit) {
+    async video(unit, leg) {
       if (!canPresent(unit.due)) return;
       const { width, height, format, flags, data, timestampUs } = unit;
       timestamp = Math.max(timestamp + 1, timestampUs);
-      frameTimes.set(timestamp, { decodedAtMs:Number.isFinite(unit.decodedAtMs)?unit.decodedAtMs:Date.now(), frameId:unit.timestampUs });
+      frameTimes.set(timestamp, { decodedAtMs:Number.isFinite(unit.decodedAtMs)?unit.decodedAtMs:Date.now(), frameId:unit.timestampUs, leg });
       if(frameTimes.size>120)frameTimes.delete(frameTimes.keys().next().value);
       const frame = new VideoFrame(data, {
         format:format === 2 ? 'NV12' : 'I420', codedWidth:width, codedHeight:height, timestamp,
@@ -83,22 +89,23 @@ export async function createDirectTrackPlayout(video, { audioEnabled, onFrame, o
       try { await writer.write(frame); }
       finally { frame.close(); }
     },
-    async gpu(frame,due,decodedAtMs) {
+    async gpu(frame,due,decodedAtMs,leg) {
       if (!canPresent(due)) return;
       timestamp=Math.max(timestamp+1,frame.timestamp);
-      frameTimes.set(timestamp, { decodedAtMs:Number.isFinite(decodedAtMs)?decodedAtMs:Date.now(), frameId:frame.timestamp });
+      frameTimes.set(timestamp, { decodedAtMs:Number.isFinite(decodedAtMs)?decodedAtMs:Date.now(), frameId:frame.timestamp, leg });
       if(frameTimes.size>120)frameTimes.delete(frameTimes.keys().next().value);
       if (timestamp===frame.timestamp) { await writer.write(frame); return; }
       const timed=new VideoFrame(frame,{timestamp});
       try { await writer.write(timed); }
       finally { timed.close(); }
     },
-    audio({ data, width:samples, height:channels, due }) {
+    audio({ data, width:samples, height:channels, due }, leg) {
       if (!output || closed) return;
       const left = new Float32Array(data.buffer, data.byteOffset, samples);
       const right = channels === 1 ? left : new Float32Array(data.buffer, data.byteOffset + samples*4, samples);
-      output.port.postMessage({ due, left, right }, [data.buffer]);
+      output.port.postMessage({ due, left, right, leg }, [data.buffer]);
     },
+    discardAudioLeg(leg) { output?.port.postMessage({discardLeg:leg}); },
     resumeAudio() { void clock?.resume().catch(onFailure); },
     stats: () => stats,
     close,

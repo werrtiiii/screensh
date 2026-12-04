@@ -91,7 +91,7 @@
       <div class="room-main">
         <div id="mainContent" class="main-content">
           <div class="room-topbar">
-            <div class="room-info"><span id="currentChannelIcon" aria-hidden="true"></span><span id="channelNameDisplay"></span></div>
+            <div class="room-info"><span id="currentChannelIcon" aria-hidden="true"></span><span id="channelNameDisplay"></span><span id="shareTransportBadge" class="transport-badge hidden" role="status" aria-live="polite"><span class="transport-dot" aria-hidden="true"></span><span id="shareTransportLabel"></span></span></div>
             <div class="room-actions">
               <button id="btnShare" class="btn btn-primary btn-sm">屏幕共享</button>
               <button id="btnStopShare" class="btn btn-danger btn-sm hidden">停止共享</button>
@@ -107,9 +107,11 @@
           <div id="activeVideoView" class="active-video-view hidden">
             <div class="video-header">
               <button id="btnStopWatch" type="button" class="btn btn-outline btn-sm"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 5-5 5 5 5M3 10h14" /></svg><span>返回</span></button>
-              <div class="watch-audience"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="7.5" cy="6.5" r="2.5"/><path d="M2.5 16v-1a5 5 0 0 1 10 0v1m1-12a2.5 2.5 0 0 1 0 5m1 3a4 4 0 0 1 3 4"/></svg><span id="viewerNames" class="viewer-names" aria-live="polite">观众（0）：暂无观众</span></div>
-              <button id="btnRawPreview" type="button" class="btn btn-outline btn-sm watch-raw-preview hidden" aria-pressed="false" title="使用 OBS 编码前画面预览">原始画面</button>
-              <button id="btnPip" type="button" class="btn btn-outline btn-sm watch-pip-button" title="画中画" aria-label="切换画中画"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><rect x="9" y="9" width="7" height="5" rx="1"/></svg></button>
+              <div id="watchAudience" class="watch-audience hidden"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="7.5" cy="6.5" r="2.5"/><path d="M2.5 16v-1a5 5 0 0 1 10 0v1m1-12a2.5 2.5 0 0 1 0 5m1 3a4 4 0 0 1 3 4"/></svg><span id="viewerNames" class="viewer-names" aria-live="polite"></span></div>
+            </div>
+            <div class="watch-action-slot" hidden>
+              <button id="btnRawPreview" type="button" class="watch-raw-preview hidden" aria-pressed="false" title="原始画面（OBS 编码前预览）" aria-label="原始画面预览"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2m6 0h2a2 2 0 0 1 2 2v2m0 6v2a2 2 0 0 1-2 2h-2m-6 0H5a2 2 0 0 1-2-2v-2"/><circle cx="10" cy="10" r="2.4"/></svg></button>
+              <button id="btnPip" type="button" class="watch-pip-button" title="画中画" aria-label="切换画中画"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><rect x="9" y="9" width="7" height="5" rx="1"/></svg></button>
             </div>
             <div id="videoContainer" class="video-container"></div>
           </div>
@@ -200,6 +202,7 @@
     <div id="screenPicker" class="modal hidden">
       <div class="modal-content source-dialog" role="dialog" aria-modal="true" aria-labelledby="sourceDialogTitle">
         <div class="modal-header"><h2 id="sourceDialogTitle">屏幕共享</h2><button id="btnCancelPicker" class="btn-close" aria-label="关闭">×</button></div>
+        <div class="source-layout">
         <div class="source-surface"><div id="shareSourceTabs" class="source-tabs" role="tablist" aria-label="共享源类型"><button id="btnSourceWindows" type="button" role="tab" data-source-tab="window" aria-selected="true" aria-controls="screenList" class="source-tab active">程序</button><button id="btnSourceScreens" type="button" role="tab" data-source-tab="screen" aria-selected="false" aria-controls="screenList" class="source-tab">屏幕</button><button type="button" role="tab" data-source-tab="obs" aria-selected="false" aria-controls="externalObsPanel" class="source-tab">外部 OBS</button></div><div id="screenList" class="screen-list" role="tabpanel" aria-label="可共享的画面"></div>
           <section id="screenShareSettings" class="screen-share-settings hidden" aria-label="屏幕共享设置"></section>
           <section id="externalObsPanel" class="external-obs-panel hidden" role="tabpanel" aria-label="外部 OBS">
@@ -212,6 +215,35 @@
             <p class="external-obs-status" role="status">未连接 OBS</p>
             <div class="external-obs-preview">OBS</div><div class="external-obs-scene">当前场景</div>
           </section>
+        </div>
+        <aside id="shareQuickPanel" class="share-quick-panel" data-share-kind="window" aria-label="基本共享设置">
+          <section class="quick-group" aria-labelledby="quickResolutionTitle">
+            <h3 id="quickResolutionTitle">分辨率</h3>
+            <div class="quick-options quick-options-4" role="group" aria-labelledby="quickResolutionTitle">
+              <button type="button" class="quick-option" data-quick-resolution="854x480" aria-pressed="false">480P</button>
+              <button type="button" class="quick-option" data-quick-resolution="1280x720" aria-pressed="false">720P</button>
+              <button type="button" class="quick-option" data-quick-resolution="1920x1080" aria-pressed="false">1080P</button>
+              <button type="button" class="quick-option" data-quick-resolution="auto" aria-pressed="false" title="按共享源原始尺寸输出">原画</button>
+            </div>
+          </section>
+          <section class="quick-group" aria-labelledby="quickFrameRateTitle">
+            <h3 id="quickFrameRateTitle">帧率</h3>
+            <div class="quick-options" role="group" aria-labelledby="quickFrameRateTitle">
+              <button type="button" class="quick-option" data-quick-fps="15" aria-pressed="false">15帧</button>
+              <button type="button" class="quick-option" data-quick-fps="30" aria-pressed="false">30帧</button>
+              <button type="button" class="quick-option" data-quick-fps="60" aria-pressed="false">60帧</button>
+              <button type="button" class="quick-option" data-quick-fps="90" aria-pressed="false">90帧</button>
+              <button type="button" class="quick-option" data-quick-fps="120" aria-pressed="false">120帧</button>
+            </div>
+          </section>
+          <section class="quick-group" aria-labelledby="quickAudioTitle">
+            <h3 id="quickAudioTitle">音频</h3>
+            <label class="quick-audio"><input id="pickerShareAudio" type="checkbox" /><span id="pickerShareAudioLabel">共享该程序的声音</span></label>
+            <p id="pickerAudioHint" class="quick-hint">只共享所选程序发出的声音。</p>
+          </section>
+          <p class="quick-obs-note">外部 OBS 沿用 OBS 中的画面、编码和声音设置，可在下方高级设置中调整传输与预览选项。</p>
+          <button id="btnPickerAdvanced" type="button" class="quick-advanced" aria-expanded="false"><span>高级设置</span><span class="quick-advanced-caret" aria-hidden="true">›</span></button>
+        </aside>
         </div>
         <div class="share-picker-footer">
           <div class="share-source-summary">
@@ -405,6 +437,14 @@
               <label><input type="checkbox" role="switch" data-voice-processing="autoGainControl" />自动增益</label>
             </div>
           </div>
+          <div class="form-group setting-room share-presets-group">
+            <label>快捷画质预设</label>
+            <div id="sharePresets" class="share-presets" role="group" aria-label="快捷画质预设">
+              <button type="button" class="share-preset-btn" data-preset="smooth"><strong>流畅省流</strong><span>720p · 30fps</span></button>
+              <button type="button" class="share-preset-btn" data-preset="balanced"><strong>高清均衡</strong><span>1080p · 60fps</span></button>
+              <button type="button" class="share-preset-btn" data-preset="ultra"><strong>极速高刷</strong><span>原画 · 120fps</span></button>
+            </div>
+          </div>
           <div class="form-group setting-room">
             <label for="videoEncoderSelect">视频编码器
               <span class="help-tip" data-tooltip="AV1 需要显卡支持硬件编码、观看端支持解码。兼容性优先选 H.264。">?</span>
@@ -414,6 +454,9 @@
               <option value="nvenc">硬件编码 · H.264 (NVIDIA NVENC)</option>
               <option value="qsv">硬件编码 · H.264 (Intel 核显 / QSV)</option>
               <option value="amf">硬件编码 · H.264 (AMD 核显 / 独显 AMF)</option>
+              <option value="nvenc-hevc">硬件编码 · H.265 / HEVC (NVIDIA NVENC)</option>
+              <option value="amf-hevc">硬件编码 · H.265 / HEVC (AMD AMF)</option>
+              <option value="qsv-hevc">硬件编码 · H.265 / HEVC (Intel QSV)</option>
               <option value="nvenc-av1">硬件编码 · AV1 (NVIDIA NVENC)</option>
               <option value="qsv-av1">硬件编码 · AV1 (Intel QSV)</option>
               <option value="amf-av1">硬件编码 · AV1 (AMD AMF)</option>
@@ -464,10 +507,10 @@
           <div class="form-group setting-room">
             <label for="bitrateInput" style="display: flex; justify-content: space-between; align-items: center;">
               <span>视频码率 (kbps)
-                <span class="help-tip" data-tooltip="推荐值按分辨率和帧率自动计算；关闭推荐可手动填写。">?</span>
+                <span class="help-tip" data-tooltip="切换分辨率或帧率会自动更新为推荐码率，之后可随时手动修改。开启「动态码率」时，画面变化小自动降码率省流，最高不超过设定值；关闭则使用固定码率 (CBR)。">?</span>
               </span>
               <label style="font-size: 12px; font-weight: normal; cursor: pointer; display: flex; align-items: center; gap: 4px;">
-                <input type="checkbox" role="switch" id="autoBitrateCheckbox"> 推荐
+                <input type="checkbox" role="switch" id="dynamicBitrateCheckbox" checked> 动态码率
               </label>
             </label>
             <input type="number" id="bitrateInput" class="form-control" min="100" max="10000" step="100">
@@ -475,11 +518,6 @@
           <div class="form-group setting-room">
             <label><input type="checkbox" role="switch" id="autoPreviewCheckbox" checked> 自动预览
 
-            </label>
-          </div>
-          <div class="form-group setting-room">
-            <label><input type="checkbox" role="switch" id="adaptiveResolutionCheckbox"> 自动调整分辨率
-              <span class="help-tip" data-tooltip="按观众网络调整分辨率，影响所有观众。下次共享生效。">?</span>
             </label>
           </div>
           <div class="form-group setting-room">

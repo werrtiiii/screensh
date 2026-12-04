@@ -14,10 +14,13 @@ const gnExecutable = path.join(source, 'buildtools/win/gn.exe');
 
 const exportsByLibrary = {
   'avcodec-61': ['avcodec_alloc_context3', 'avcodec_find_decoder', 'avcodec_find_decoder_by_name',
-    'avcodec_flush_buffers', 'avcodec_free_context', 'avcodec_open2', 'avcodec_receive_frame',
-    'avcodec_send_packet', 'av_new_packet', 'av_packet_alloc', 'av_packet_free', 'av_packet_unref'],
-  'avutil-59': ['av_frame_alloc', 'av_frame_free', 'av_frame_unref', 'av_hwdevice_ctx_create',
-    'av_hwframe_transfer_data', 'av_image_copy_to_buffer', 'av_image_get_buffer_size', 'av_log_set_level'],
+    'avcodec_find_encoder_by_name', 'avcodec_flush_buffers', 'avcodec_free_context', 'avcodec_open2',
+    'avcodec_receive_frame', 'avcodec_receive_packet', 'avcodec_send_frame', 'avcodec_send_packet',
+    'av_new_packet', 'av_packet_alloc', 'av_packet_free', 'av_packet_unref'],
+  'avutil-59': ['av_buffer_ref', 'av_buffer_unref', 'av_frame_alloc', 'av_frame_free', 'av_frame_unref',
+    'av_hwdevice_ctx_alloc', 'av_hwdevice_ctx_create', 'av_hwdevice_ctx_create_derived', 'av_hwdevice_ctx_init',
+    'av_hwframe_ctx_alloc', 'av_hwframe_ctx_init', 'av_hwframe_get_buffer', 'av_hwframe_map', 'av_hwframe_transfer_data',
+    'av_image_copy_to_buffer', 'av_image_get_buffer_size', 'av_log_set_level', 'av_opt_set', 'av_opt_set_int'],
 };
 
 function run(file, args, capture = false) {
@@ -48,12 +51,15 @@ LicenseBuilder([out], [label]).generate_license_text(target)
 
 function build() {
   if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('Windows x64 required');
+  if (!fs.existsSync(source)) throw Error('WebRTC m144 source not found. Set SCREENSH_WEBRTC_SOURCE to the synced checkout.');
   if (run('git', ['rev-parse', 'HEAD'], true) !== revision) throw Error(`Expected WebRTC revision ${revision}`);
   if (!fs.existsSync(path.join(ffmpeg, 'libavutil', 'avconfig.h'))) throw Error('Build the FFmpeg direct decoder first');
   fs.mkdirSync(target, { recursive:true });
   for (const [input, output] of [
     ['direct-webrtc.BUILD.gn', 'BUILD.gn'],
     ['direct-webrtc-receiver.cpp', 'direct-webrtc-receiver.cpp'],
+    ['direct-webrtc-publisher.cpp', 'direct-webrtc-publisher.cpp'],
+    ['direct-udp-fec.hpp', 'direct-udp-fec.hpp'],
     ['direct-decoder.cpp', 'direct-decoder.cpp'],
   ]) fs.copyFileSync(path.join(app, 'native', input), path.join(target, output));
   for (const name of ['libavcodec', 'libavutil']) {
@@ -65,11 +71,27 @@ function build() {
   const gn = fs.readFileSync(rootBuild, 'utf8');
   const visibility = '      "//:webrtc_lib_link_test",';
   const receiver = '      "//screensh:screensh-direct-webrtc",';
-  if (!gn.includes(receiver)) {
-    if (!gn.includes(visibility)) throw Error('Cannot locate WebRTC library visibility');
-    fs.writeFileSync(rootBuild, gn.replace(visibility, visibility + '\n' + receiver));
+  const publisher = '      "//screensh:screensh-direct-publisher",';
+  let updatedGn = gn;
+  if (!updatedGn.includes(receiver)) {
+    if (!updatedGn.includes(visibility)) throw Error('Cannot locate WebRTC library visibility');
+    updatedGn = updatedGn.replace(visibility, visibility + '\n' + receiver);
   }
+  if (!updatedGn.includes(publisher)) {
+    updatedGn = updatedGn.replace(receiver, receiver + '\n' + publisher);
+  }
+  if (updatedGn !== gn) fs.writeFileSync(rootBuild, updatedGn);
   const rtpReceiver = path.join(source, 'video', 'rtp_video_stream_receiver2.cc');
+  const timingSourcePath = path.join(source, 'modules', 'video_coding', 'timing', 'timing.cc');
+  const timingSource = fs.readFileSync(timingSourcePath, 'utf8');
+  if (timingSource.includes('max_playout_delay_(TimeDelta::Seconds(10))')) {
+    fs.writeFileSync(timingSourcePath, timingSource.replace('max_playout_delay_(TimeDelta::Seconds(10))', 'max_playout_delay_(TimeDelta::Zero())'));
+  }
+  const delayManagerPath = path.join(source, 'modules', 'audio_coding', 'neteq', 'delay_manager.cc');
+  const delayManagerSource = fs.readFileSync(delayManagerPath, 'utf8');
+  if (delayManagerSource.includes('constexpr int kStartDelayMs = 80;')) {
+    fs.writeFileSync(delayManagerPath, delayManagerSource.replace('constexpr int kStartDelayMs = 80;', 'constexpr int kStartDelayMs = 20;'));
+  }
   const rtpSource = fs.readFileSync(rtpReceiver, 'utf8').replaceAll('\r\n', '\n');
   const assemblyHook = '  RTC_DCHECK(frame);\n\n  const std::optional<RTPVideoHeader::GenericDescriptorInfo>& descriptor';
   if (!rtpSource.includes('[ScreenSh TRACE] webrtc_assembled')) {
@@ -93,10 +115,18 @@ function build() {
     run(process.env.SCREENSH_MSVC_LIB || 'lib.exe',
       ['/nologo', '/machine:x64', `/def:${def}`, `/out:${path.join(target, name + '.lib')}`]);
   }
+  const gnArgs = path.join(source, out, 'args.gn');
+  fs.mkdirSync(path.dirname(gnArgs), { recursive:true });
+  const currentArgs = fs.existsSync(gnArgs) ? fs.readFileSync(gnArgs, 'utf8') : '';
+  const hevcArgs = currentArgs.replace(/^([ \t]*rtc_use_h265[ \t]*=[ \t]*)false\b/m, '$1true');
+  const updatedArgs = /^\s*rtc_use_h265\s*=\s*true\b/m.test(hevcArgs)
+    ? hevcArgs : hevcArgs + '\nrtc_use_h265 = true\n';
+  if (updatedArgs !== currentArgs) fs.writeFileSync(gnArgs, updatedArgs);
   run(gnExecutable, ['gen', out, '--root-target=' + label]);
-  run(path.join(source, 'third_party/ninja/ninja.exe'), ['-C', out, '-j', '6', 'screensh-direct-webrtc']);
+  run(path.join(source, 'third_party/ninja/ninja.exe'), ['-C', out, '-j', '6', 'screensh-direct-webrtc', 'screensh-direct-publisher']);
   buildNotice();
   fs.copyFileSync(path.join(source, out, 'screensh-direct-webrtc.exe'), path.join(app, 'res', 'screensh-direct-webrtc.exe'));
+  fs.copyFileSync(path.join(source, out, 'screensh-direct-publisher.exe'), path.join(app, 'res', 'screensh-direct-publisher.exe'));
   console.log('DIRECT_WEBRTC_BUILT');
 }
 

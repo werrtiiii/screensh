@@ -2,6 +2,7 @@ const { unpackAV1 } = require('./direct-av1.cjs');
 const startCode = Buffer.from([0, 0, 0, 1]);
 const MAX_FRAME_BYTES = 2 * 1024 * 1024;
 const MAX_FRAME_PACKETS = 2048;
+const VIDEO_SEQUENCE_WINDOW = 2048;
 const elapsed = (stamp, anchor) => (stamp - anchor) | 0;
 
 function decodePacket(packet, payloadType) {
@@ -89,7 +90,22 @@ function directRtpTracks(offer) {
 function createDirectRtp(offer, { emit, requestKeyframe = () => {} }) {
   const tracks=directRtpTracks(offer);
   const videoDrops={ incomplete:0,waitingForKey:0 };
+  const seenVideoSequences = new Float64Array(VIDEO_SEQUENCE_WINDOW);
+  let firstVideoSequence, highestVideoSequence, packetsReceived = 0;
   let clockOffset, frame, lookahead, previousMarker, previousStamp, awaitingKey = true, emittedVideo = false, lastRequest = -Infinity;
+  function countVideoPacket(sequence) {
+    firstVideoSequence ??= sequence;
+    highestVideoSequence ??= sequence;
+    // Unwrap around the latest sequence and allow recent packets to fill gaps.
+    const distance = ((sequence - highestVideoSequence + 32768) & 65535) - 32768;
+    const extended = highestVideoSequence + distance;
+    if (extended < firstVideoSequence || distance <= -VIDEO_SEQUENCE_WINDOW) return;
+    const slot = extended % VIDEO_SEQUENCE_WINDOW;
+    if (seenVideoSequences[slot] === extended + 1) return;
+    seenVideoSequences[slot] = extended + 1;
+    highestVideoSequence = Math.max(highestVideoSequence, extended);
+    packetsReceived++;
+  }
   const needKey = now => {
     awaitingKey = true;
     if (now - lastRequest >= 250) { lastRequest = now; requestKeyframe(); }
@@ -174,6 +190,8 @@ function createDirectRtp(offer, { emit, requestKeyframe = () => {} }) {
     videoFormat:tracks.video.format.toLowerCase(),
     videoDrops,
     get videoBytesReceived() { return tracks.video.bytesReceived ?? 0; },
+    get packetsReceived() { return packetsReceived; },
+    get packetsLost() { return packetsReceived ? highestVideoSequence - firstVideoSequence + 1 - packetsReceived : 0; },
     close() { clearTimeout(lookahead?.timer); lookahead=null; frame=null; },
     report(kind, { rtpTimestamp, ntpTimestamp }) {
       if (!tracks[kind] || !ntpTimestamp) return;
@@ -191,13 +209,14 @@ function createDirectRtp(offer, { emit, requestKeyframe = () => {} }) {
       const { seq, stamp, ssrc, marker, payload } = parsed;
       track.ssrc ??= ssrc;
       if (track.ssrc !== ssrc) return;
-      if (kind === 'video') track.bytesReceived = (track.bytesReceived ?? 0) + packet.length;
       if (kind === 'audio') {
         if (track.seq !== undefined && ((seq - track.seq + 32768) & 65535) <= 32768) return;
         track.seq = seq;
         emit({ kind, time:mediaTime(track, stamp, now), channels:track.channels, sourceUs:sourceUs(track,stamp), data:payload });
         return;
       }
+      track.bytesReceived = (track.bytesReceived ?? 0) + packet.length;
+      countVideoPacket(seq);
       queueVideo(track,parsed,now);
     },
   };

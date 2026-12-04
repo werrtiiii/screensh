@@ -116,7 +116,8 @@
 .chat-resize-handle::before { content:''; position:absolute; top:12px; left:0; right:0; height:1px; background:var(--border); }
 .chat-resize-handle::after { content:''; position:absolute; width:36px; height:3px; border-radius:3px; background:var(--text2); top:11px; right:8px; transition:width var(--motion-fast),background-color var(--motion-fast); }
 .chat-resize-handle:hover::after,.chat-resize-handle:focus-visible::after,.channel-panel-dragging > .chat-resize-handle::after { background:var(--primary); width:48px; }
-.chat-pane-toggle { position:absolute; z-index:1; left:50%; width:68px; height:12px; padding:0; display:grid; place-items:center; transform:translateX(-50%); border:1px solid var(--border); background:var(--surface2); color:var(--text2); cursor:pointer; }
+.chat-pane-toggle { position:absolute; z-index:1; left:50%; width:68px; height:12px; padding:0; display:grid; place-items:center; transform:translateX(-50%); border:1px solid var(--border); background:var(--surface2); color:var(--text2); cursor:pointer; opacity:0; pointer-events:none; transition:opacity var(--motion-fast),background-color var(--motion-fast),color var(--motion-fast); }
+.chat-resize-handle:hover .chat-pane-toggle,.chat-resize-handle:focus-within .chat-pane-toggle,.channel-panel-dragging > .chat-resize-handle .chat-pane-toggle { opacity:1; pointer-events:auto; }
 .chat-pane-toggle:hover { background:var(--hover); color:var(--text); }
 .chat-pane-toggle:focus-visible { outline:2px solid var(--primary); outline-offset:-2px; }
 .chat-pane-toggle svg { width:12px; height:12px; }

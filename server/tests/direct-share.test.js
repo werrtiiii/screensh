@@ -82,9 +82,9 @@ test('direct sharing admits more than four viewers and expires each session inde
   assert.equal(old.ok,true);
   extra.once('direct-share-offer',(_offer,answer)=>answer({sdp:sdp('10.144.2.3')}));
   assert.equal((await request(host,'direct-share-offer',{id:old.id,sdp:videoOffer('AV1')})).ok,true);
-  let switches=0;
+  let switches=0, from='av1';
   host.on('direct-share-codec-request',(change,answer)=>{
-    assert.deepEqual(change,{from:'av1',to:'h264'});
+    assert.deepEqual(change,{from,to:'h264'});
     switches++; answer({ok:true});
   });
   const obsolete=once(extra,'direct-share-ended');
@@ -106,4 +106,64 @@ test('direct sharing admits more than four viewers and expires each session inde
   assert.equal(viewerCaps.ok,true);
   assert.equal((await request(host,'direct-share-fallback-encoder',{})).ok,true);
   assert.equal(switches,2);
+
+  from='hevc';
+  assert.equal((await request(host,'start-sharing',{directShare:true,directCodec:'hevc',directCodecFallback:true})).ok,true);
+  const hevcWatch=await request(extra,'direct-share-watch',{target:host.id,videoCodecs:['h264','hevc','av1']});
+  assert.equal(hevcWatch.ok,true);
+  assert.equal((await request(host,'direct-share-offer',{id:hevcWatch.id,sdp:videoOffer('AV1')})).ok,false);
+  extra.once('direct-share-offer',(_offer,answer)=>answer({sdp:sdp('10.144.2.3')}));
+  assert.equal((await request(host,'direct-share-offer',{id:hevcWatch.id,sdp:videoOffer('H265')})).ok,true);
+  const obsoleteHevc=once(extra,'direct-share-ended');
+  const oldViewer=await request(viewer,'direct-share-watch',{target:host.id});
+  assert.equal(oldViewer.ok,true);
+  assert.equal((await obsoleteHevc)[0].id,hevcWatch.id);
+  viewer.once('direct-share-offer',(_offer,answer)=>answer({sdp:sdp('10.144.2.2')}));
+  assert.equal((await request(host,'direct-share-offer',{id:oldViewer.id,sdp:videoOffer('H264')})).ok,true);
+  assert.equal(switches,3);
+});
+
+test('authenticated signal reconnect preserves established direct media on both sides', async t => {
+  const {server,io}=createSignalingServer({initialPeers:'test.example:11010'});
+  server.listen(0,'127.0.0.1'); await once(server,'listening');
+  const url=`http://127.0.0.1:${server.address().port}`, clients=[];
+  t.after(async()=>{clients.forEach(socket=>socket.disconnect()); await new Promise(resolve=>io.close(resolve));});
+  const profile=(name,n)=>({userName:name,identity:randomBytes(32).toString('hex'),virtualIp:`10.144.12.${n}`,channelId:'main',easytierPeers:['tcp://test.example:11010']});
+  async function join(payload) {
+    const socket=connect(url,{transports:['websocket'],reconnection:false}); clients.push(socket);
+    await once(socket,'connect');
+    const result=await request(socket,'join-server',payload);
+    assert.equal(result.ok,true,result.message);
+    return {socket,result};
+  }
+  const hostProfile=profile('Host',1), viewerProfile=profile('Viewer',2);
+  const {socket:host}=await join(hostProfile), {socket:viewer}=await join(viewerProfile);
+  const update=once(viewer,'server-update');
+  await request(host,'start-sharing',{directShare:true,directResume:true});
+  const share=(await update)[0].users.find(u=>u.socketId===host.id).directShareId;
+  const watch=await request(viewer,'direct-share-watch',{target:host.id,directResume:true});
+  viewer.once('direct-share-offer',(_offer,answer)=>answer({sdp:sdp(viewerProfile.virtualIp)}));
+  assert.equal((await request(host,'direct-share-offer',{id:watch.id,sdp:sdp(hostProfile.virtualIp)})).ok,true);
+  const oldHost=host.id, oldViewer=viewer.id;
+  const hostOffline=once(viewer,'server-update');
+  host.io.engine.close();
+  assert.ok((await hostOffline)[0].suspendedDirectShares.some(u=>u.socketId===oldHost&&u.directShareId===share));
+  const {socket:unrelated,result:unrelatedJoin}=await join({...profile('Other',3),resumeDirectFrom:oldHost});
+  assert.equal(unrelatedJoin.directResume,undefined);
+  assert.equal((await request(unrelated,'direct-share-end',{id:watch.id})).ok,true);
+  const {socket:hostAgain,result:hostJoin}=await join({...hostProfile,resumeDirectFrom:oldHost});
+  assert.equal(hostJoin.users.find(u=>u.socketId===hostAgain.id).directShareId,share);
+  const viewerOffline=once(hostAgain,'server-update');
+  viewer.io.engine.close(); await viewerOffline;
+  const {socket:viewerAgain,result:viewerJoin}=await join({...viewerProfile,resumeDirectFrom:oldViewer});
+  assert.deepEqual(viewerJoin.directResume.watch,{target:hostAgain.id,active:watch.id});
+  assert.deepEqual(hostJoin.directResume.outputs,[watch.id]);
+  const replaced=once(hostAgain,'disconnect');
+  const {socket:hostThird,result:thirdJoin}=await join({...hostProfile,resumeDirectFrom:hostAgain.id});
+  await replaced;
+  assert.equal(thirdJoin.users.find(u=>u.socketId===hostThird.id).directShareId,share);
+  assert.deepEqual(thirdJoin.directResume.outputs,[watch.id]);
+  const ended=once(hostThird,'direct-share-ended');
+  await request(viewerAgain,'direct-share-end',{id:watch.id});
+  assert.equal((await ended)[0].id,watch.id);
 });

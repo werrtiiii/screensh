@@ -153,7 +153,8 @@ index 49e3eee..bc9c434 100644
  
  #include <obs.hpp>
  #include <util/platform.h>
-+#include <cstdlib>
++#include <cmath>
+ #include <cstdlib>
  
  /*
   * Sets the maximum size for a video fragment. Effective range is
@@ -161,13 +162,37 @@ index 49e3eee..bc9c434 100644
  const char *video_mid = "1";
  const uint8_t video_payload_type = 96;
  
-+class TracedPacingHandler final : public rtc::PacingHandler {
++class DynamicPacingHandler final : public rtc::MediaHandler {
 +public:
-+	using rtc::PacingHandler::PacingHandler;
++	DynamicPacingHandler(double bitsPerSecond, std::chrono::milliseconds sendInterval, bool traced)
++		: send_interval_(sendInterval), traced_(traced), current_bps_(bitsPerSecond),
++		  inner_(std::make_shared<rtc::PacingHandler>(bitsPerSecond, sendInterval))
++	{
++	}
++
++	void setBitsPerSecond(double bitsPerSecond)
++	{
++		if (bitsPerSecond <= 0)
++			return;
++		std::lock_guard<std::mutex> lock(mutex_);
++		if (std::abs(bitsPerSecond - current_bps_) < current_bps_ * 0.1)
++			return;
++		current_bps_ = bitsPerSecond;
++		inner_ = std::make_shared<rtc::PacingHandler>(bitsPerSecond, send_interval_);
++	}
 +
 +	void outgoing(rtc::message_vector &messages, const rtc::message_callback &send) override
 +	{
-+		rtc::PacingHandler::outgoing(messages, [send, last = last_timestamp](rtc::message_ptr packet) {
++		std::shared_ptr<rtc::PacingHandler> pacer;
++		{
++			std::lock_guard<std::mutex> lock(mutex_);
++			pacer = inner_;
++		}
++		if (!traced_) {
++			pacer->outgoing(messages, send);
++			return;
++		}
++		pacer->outgoing(messages, [send, last = last_timestamp](rtc::message_ptr packet) {
 +			const auto *rtp = packet->type == rtc::Message::Binary && packet->size() >= sizeof(rtc::RtpHeader)
 +						  ? reinterpret_cast<const rtc::RtpHeader *>(packet->data())
 +						  : nullptr;
@@ -190,6 +215,11 @@ index 49e3eee..bc9c434 100644
 +	}
 +
 +private:
++	std::chrono::milliseconds send_interval_;
++	bool traced_;
++	std::mutex mutex_;
++	double current_bps_;
++	std::shared_ptr<rtc::PacingHandler> inner_;
 +	std::shared_ptr<std::atomic<uint64_t>> last_timestamp =
 +		std::make_shared<std::atomic<uint64_t>>(UINT64_MAX);
 +};
@@ -197,16 +227,27 @@ index 49e3eee..bc9c434 100644
  // ~3 seconds of 8.5 Megabit video
  const int video_nack_buffer_size = 4000;
  
-@@ -96,7 +130,7 @@ void WHIPOutput::Data(struct encoder_packet *packet)
+@@ -96,7 +145,15 @@ void WHIPOutput::Data(struct encoder_packet *packet)
  		last_audio_timestamp = packet->dts_usec;
  	} else if (video_track && packet->type == OBS_ENCODER_VIDEO) {
++		if (video_pacer && (packet->dts_usec - last_bitrate_check_us >= 500000 || last_bitrate_check_us == 0)) {
++			last_bitrate_check_us = packet->dts_usec;
++			if (const obs_encoder_t *enc = obs_output_get_video_encoder2(output, 0)) {
++				OBSDataAutoRelease settings = obs_encoder_get_settings(enc);
++				const int kbps = (int)obs_data_get_int(settings, "bitrate");
++				if (kbps > 0 && kbps != video_bitrate) {
++					video_bitrate = kbps;
++					video_pacer->setBitsPerSecond(static_cast<double>(video_bitrate) * 10000);
++				}
++			}
++		}
  		int64_t duration = packet->dts_usec - last_video_timestamp;
 -		Send(packet->data, packet->size, duration, packet->pts, packet->dts_usec, true, video_track,
 +		Send(packet->data, packet->size, duration, packet->pts, packet->sys_dts_usec, true, video_track,
  		     video_sr_reporter);
  		last_video_timestamp = packet->dts_usec;
  	}
-@@ -180,8 +214,12 @@ void WHIPOutput::ConfigureVideoTrack(std::string media_stream_id, std::string cn
+@@ -180,8 +237,10 @@ void WHIPOutput::ConfigureVideoTrack(std::string media_stream_id, std::string cn
  	packetizer->addToChain(std::make_shared<rtc::RtcpNackResponder>(video_nack_buffer_size));
  
  	if (video_bitrate != 0) {
@@ -214,10 +255,8 @@ index 49e3eee..bc9c434 100644
 -									    std::chrono::milliseconds(5)));
 +		const auto rate = static_cast<double>(video_bitrate) * 10000;
 +		constexpr auto interval = std::chrono::milliseconds(5);
-+		if (std::getenv("SCREENSH_TRACE"))
-+			packetizer->addToChain(std::make_shared<TracedPacingHandler>(rate, interval));
-+		else
-+			packetizer->addToChain(std::make_shared<rtc::PacingHandler>(rate, interval));
++		video_pacer = std::make_shared<DynamicPacingHandler>(rate, interval, std::getenv("SCREENSH_TRACE") != nullptr);
++		packetizer->addToChain(video_pacer);
  	}
  
  	video_track = peer_connection->addTrack(video_description);
@@ -250,7 +289,16 @@ diff --git a/plugins/obs-webrtc/whip-output.h b/plugins/obs-webrtc/whip-output.h
 index 2db60d6..d395b0b 100644
 --- a/plugins/obs-webrtc/whip-output.h
 +++ b/plugins/obs-webrtc/whip-output.h
-@@ -37,7 +37,8 @@ private:
+@@ -11,6 +11,8 @@
+ #include <atomic>
+ #include <thread>
+ 
++class DynamicPacingHandler;
++
+ class WHIPOutput {
+ public:
+ 	WHIPOutput(obs_data_t *settings, obs_output_t *output, bool video_only);
+@@ -37,7 +39,8 @@ private:
  	void StopThread(bool signal);
  	void ParseLinkHeader(std::string linkHeader, std::vector<rtc::IceServer> &iceServers);
  
@@ -260,6 +308,13 @@ index 2db60d6..d395b0b 100644
  		  std::shared_ptr<rtc::RtcpSrReporter> rtcp_sr_reporter);
  
  	obs_output_t *output;
+@@ -66,4 +69,5 @@ private:
+ 	std::shared_ptr<rtc::Track> video_track;
+ 	std::shared_ptr<rtc::RtcpSrReporter> video_sr_reporter;
++	std::shared_ptr<DynamicPacingHandler> video_pacer;
++	int video_bitrate = 0;
++	int64_t last_bitrate_check_us = 0;
+ 	std::string video_codec;
 diff --git a/plugins/obs-webrtc/whip-service.cpp b/plugins/obs-webrtc/whip-service.cpp
 index 33690fb..82018a1 100644
 --- a/plugins/obs-webrtc/whip-service.cpp

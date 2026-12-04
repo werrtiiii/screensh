@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const directWebrtcResources = ['screensh-direct-webrtc.exe', 'screensh-direct-webrtc-NOTICE.md'];
+const directWebrtcResources = ['screensh-direct-webrtc.exe', 'screensh-direct-publisher.exe', 'screensh-direct-webrtc-NOTICE.md'];
 const requiredResources = ['easytier-core.exe', 'easytier-core-no-tun.exe', 'easytier-cli.exe', 'mediamtx.exe', 'wintun.dll', 'Packet.dll', 'screensh-process-audio.exe', 'lolping-hook-helper.exe', 'screensh-direct-decoder.exe', 'screensh-shared-texture.node', ...directWebrtcResources];
 
 function collectResources(directory) {

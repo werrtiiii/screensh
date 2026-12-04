@@ -152,6 +152,37 @@ test('a late fragment can finish a frame after the next timestamp arrives', () =
   assert.equal(rtp.videoDrops.incomplete,0);
 });
 
+test('the RTP receiver reports video packet loss across wrap, duplicates and late arrivals', () => {
+  const filename=require.resolve('../main/direct-decoded-port.cjs');
+  const module={exports:{}};
+  const runtime=createContext({module,require:id=>id==='./direct-decoder.cjs'
+    ? {createDirectDecoder:()=>({push:()=>true,close(){}})} : {createDirectRtp},setTimeout,clearTimeout});
+  runInContext(readFileSync(filename,'utf8'),runtime);
+  const reports=[];
+  const port=Object.assign(new EventEmitter(),{start(){},close(){},postMessage:report=>reports.push(report)});
+  const playback=module.exports.createDirectDecodedPort(port,offer,()=>{},()=>{},undefined,undefined,()=>25);
+  try {
+    const video=seq=>packet(96,seq,seq*1500,[0x09,0x10]);
+    const counts=()=>{
+      port.emit('message',{data:'stats'});
+      const {packetsReceived,packetsLost,rttMs}=reports.at(-1);
+      return [packetsReceived,packetsLost,rttMs];
+    };
+    playback.packet('video',video(65534));
+    playback.packet('video',video(0));
+    playback.packet('video',video(0));
+    const foreign=video(1);
+    foreign.writeUInt32BE(99,8);
+    playback.packet('video',foreign);
+    playback.packet('video',packet(97,1,1500,[0x09,0x10]));
+    playback.packet('audio',packet(111,100,480,[1]));
+    assert.deepEqual(counts(),[2,1,25]);
+    playback.packet('video',video(65535));
+    playback.packet('video',video(1));
+    assert.deepEqual(counts(),[4,0,25]);
+  } finally { playback.close(); }
+});
+
 test('audio ignores stale packets and RTP wrap preserves packet spacing', () => {
   const units = [];
   const rtp = createDirectRtp(offer, { emit: unit => units.push(unit) });
@@ -184,32 +215,55 @@ test('an initially late arrival does not permanently shift the shared clock', ()
   assert.equal(units.at(-1).time,3400);
 });
 
-test('audio worklet discards expired PCM, clips the horizon and plays fresh PCM after a stall', () => {
-  let clock = 1000, Processor;
+test('audio worklet primes smoothly, trims excess backlog and plays continuously without wall-clock slicing', () => {
+  let Processor;
   const reports = [];
   const runtime = createContext({
     AudioWorkletProcessor:class { port = { postMessage:data => reports.push(data) }; },
     registerProcessor:(_name, Type) => { Processor = Type; },
-    Date:{ now:() => clock }, currentFrame:0, sampleRate:48000,
+    currentFrame:0, sampleRate:48000,
   });
   const filename = require.resolve('../renderer/direct-playout-audio.js');
   runInContext(readFileSync(filename,'utf8'),runtime);
   const worklet = new Processor();
-  const send = (due, samples, signal) => {
+  const send = (samples, signal) => {
     const left = new Float32Array(samples).fill(signal);
-    worklet.port.onmessage({ data:{due,left,right:left} });
+    worklet.port.onmessage({ data:{due:0,left,right:left} });
   };
   const render = () => {
     const output = [new Float32Array(128),new Float32Array(128)];
     worklet.process([], [output]);
     return output[0];
   };
-  send(900,960,0.75);
-  send(1040,6400,0.5);
+  // Below 20ms pre-buffer: stays silent while priming.
+  send(480, 0.5);
   assert.ok(render().every(value => value === 0));
-  assert.equal(reports[0].maxQueuedMs,80);
-  assert.equal(reports[0].late,960);
-  runtime.currentFrame = 8192; clock = 1171;
-  send(1171,960,0.25);
-  assert.ok(render().every(value => value === 0.25));
+  // Exceeding 80ms cap trims old backlog down to 25ms (1200 samples) and records dropped samples in late.
+  send(4800, 0.25);
+  assert.equal(reports[0].maxQueuedMs <= 80, true);
+  // Once primed, renders continuous audio (first block fades in, second block reaches full signal).
+  runtime.currentFrame = 128;
+  render();
+  runtime.currentFrame = 256;
+  const second = render();
+  assert.ok(second.every(value => value === 0.25));
+});
+
+test('playback confirmation identifies the candidate PCM that actually reaches output',()=>{
+  let Processor;
+  const reports=[];
+  const runtime=createContext({
+    AudioWorkletProcessor:class { port={postMessage:data=>reports.push(data)}; },
+    registerProcessor:(_name,Type)=>{Processor=Type;}, currentFrame:0,sampleRate:48000,
+  });
+  runInContext(readFileSync(require.resolve('../renderer/direct-playout-audio.js'),'utf8'),runtime);
+  const worklet=new Processor();
+  const frame=new Float32Array(1728).fill(.2);
+  worklet.port.onmessage({data:{due:1010,left:frame,right:frame,leg:'discarded'}});
+  worklet.port.onmessage({data:{discardLeg:'discarded'}});
+  worklet.port.onmessage({data:{due:1010,left:frame,right:frame,leg:'candidate'}});
+  const output=[new Float32Array(128),new Float32Array(128)];
+  worklet.process([], [output]);
+  assert.deepEqual(reports.flatMap(data=>data.playedLeg?[data.playedLeg]:[]),['candidate']);
+  assert.ok(output[0].some(value=>value>0));
 });

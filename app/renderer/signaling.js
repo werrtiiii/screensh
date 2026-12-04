@@ -9,7 +9,7 @@ import { saveChannelPreference } from './server-channel-preferences.mjs';
 import { toast } from './toast.js';
 import { updateUserList, leaveRoom, renderCurrentChannel } from './room.js';
 import { stopWatch, stopSharing, renderViewerNames, validateRetainedWatch, receiveShareFeedback, updateSharingUI,
-  hasDirectShare, restoreDirectWatch, receiveDirectShareRequest, receiveDirectShareEnded, receiveDirectShareCodecRequest } from './media.js';
+  hasDirectShare, restoreDirectShare, restoreDirectWatch, isDirectWatchWaitingForHost, receiveDirectShareRequest, receiveDirectShareEnded, receiveDirectShareCodecRequest } from './media.js';
 
 export let socket = null;
 export const roomUsers = new Map();
@@ -19,6 +19,7 @@ let joinCredentials = null;
 let kickedOut = false;
 let reconnectPromise = null;
 let reconnectGeneration = 0;
+let resumeDirectFrom;
 let connectedServerUrl = null, connectedServerEndpoint = null, bookmarkSocketId = null;
 const isImageRef = value => /^image:[a-f0-9]{64}\.(png|jpg|webp|gif)$/.test(value || '');
 function cachedImage(value) {
@@ -67,6 +68,7 @@ export function applyServerState(data, restoring = false) {
   if (!state.roomId || data.serverId !== state.roomId) return;
   const me = data.users.find(u => u.socketId === socket?.id);
   if (!me) return;
+  resumeDirectFrom=socket.id;
   syncChannelSounds(data, socket.id, restoring);
   const revision = ++imageRevision, connection = socket;
   const raw = data;
@@ -104,7 +106,10 @@ export function applyServerState(data, restoring = false) {
   state.easytierPeers = data.easytierPeers || [];
   state.videoRelay=data.videoRelay||null;state.networkSettings=data.networkSettings||null;
   state.directRelayVersion = data.directRelayVersion;
+  state.directResumeSupported = data.directResumeSupported === true;
+  state.suspendedDirectShares = data.suspendedDirectShares;
   state.directShareSupported = data.directShareSupported === true;
+  state.directHevcSupported = data.directHevcSupported === true;
   document.dispatchEvent(new Event('video-relay-state'));
   if(state.pendingShareRelay&&!state.videoRelay?.ready||state.isSharing&&state.activeShareRelay&&!state.startingShare&&(!state.videoRelay?.ready||!me.isSharing))void stopSharing();
   state.serverUsers = data.users;
@@ -112,7 +117,7 @@ export function applyServerState(data, restoring = false) {
   data.users.filter(u => state.channelId && u.channelId === state.channelId).forEach(u => roomUsers.set(u.socketId, u));
   validateRetainedWatch();
   syncInteractions();
-  if (state.watchingId && (!roomUsers.has(state.watchingId) || !roomUsers.get(state.watchingId).isSharing)) stopWatch();
+  if (state.watchingId && !isDirectWatchWaitingForHost() && (!roomUsers.has(state.watchingId) || !roomUsers.get(state.watchingId).isSharing)) stopWatch();
   renderCurrentChannel(data.channels.find(c => c.id === state.channelId));
   updateSharingUI(state.isSharing);
   updateUserList(data.users, data.memberHistory || data.users);
@@ -168,6 +173,7 @@ async function reconnectJoin(deadline, previousChannel) {
   const credentials = joinCredentials;
   if (!credentials || !state.roomId || !state.virtualIp || state.leaving || kickedOut) throw new Error('已取消重连');
   const generation = reconnectGeneration;
+  const previousSocketId=resumeDirectFrom;
   const connection = connectServer();
   const remaining = () => Math.max(1, deadline - Date.now());
   const check = () => { if (Date.now() >= deadline || generation !== reconnectGeneration || state.leaving || kickedOut || socket !== connection || !state.roomId) throw new Error('已取消重连'); };
@@ -183,23 +189,31 @@ async function reconnectJoin(deadline, previousChannel) {
   if (!Array.isArray(access.easytierPeers)) throw new Error('请更新服务端以使用统一组网节点');
   if(credentials.networkRevision&&access.network?.revision!==credentials.networkRevision)throw Error('组网配置已变更，请重新进入服务器');
   let joined = await request('join-server', {
-    userName: credentials.userName, identity: credentials.identity, password: credentials.password,
+    userName: credentials.userName, identity: credentials.identity, password: credentials.password, resumeDirectFrom:previousSocketId,
     easytierPeers: access.easytierPeers,networkRevision:access.network?.revision, channelId: previousChannel, virtualIp: state.virtualIp, avatar: state.userAvatar, voiceDeafened: localStorage.getItem('voiceDeafened') === 'true',
   });
   if (generation !== reconnectGeneration || !connection.connected) throw new Error('连接已断开');
+  resumeDirectFrom=connection.id;
+  const savedDirect=joined.directResume;
+  const me=joined.users.find(u=>u.socketId===connection.id);
   if (previousChannel === null || previousChannel !== 'main' && joined.channels.some(c => c.id === previousChannel)) joined = await request('switch-channel', { channelId: previousChannel });
-  if (state.isSharing) {
+  if (hasDirectShare()) {
+    if (!restoreDirectShare(connection,me,savedDirect)) await stopSharing();
+  } else if (savedDirect && me?.directShare) {
+    await request('stop-sharing');
+    joined=await request('switch-channel',{channelId:previousChannel});
+  } else if (state.isSharing) {
     if (joined.users.find(u => u.socketId === connection.id)?.channelId !== previousChannel) await stopSharing();
     else { await request('start-sharing', {shareAudio:state.activeShareAudio}); joined = await request('switch-channel', { channelId: previousChannel }); }
   }
   check();
   applyServerState(joined, true);
-  restoreDirectWatch();
+  void restoreDirectWatch(savedDirect);
   return joined;
 }
 function startReconnect() {
   if (reconnectPromise) return;
-  if(state.activeShareRelay||state.startingShare||hasDirectShare())void stopSharing();
+  if(state.activeShareRelay||state.startingShare||hasDirectShare()&&!state.directResumeSupported)void stopSharing();
   const deadline = Date.now() + 5000;
   const previousChannel = state.channelId;
   const generation = reconnectGeneration;
@@ -240,6 +254,7 @@ export function disconnectSignaling() {
   reconnectGeneration++;
   reconnectPromise = null;
   joinCredentials = null;
+  resumeDirectFrom = undefined;
   if (socket) { socket.removeAllListeners(); socket.disconnect(); socket = null; }
 }
 

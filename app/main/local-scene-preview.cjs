@@ -21,7 +21,7 @@ function createLocalScenePreview(runtime) {
     return stopping = cleanup;
   }
 
-  async function open({ id, config, sender }) {
+  async function open({ id, config, sender, externalSource = false }) {
     const bridge = createDirectTextureBridge(sender);
     if (!bridge) throw Error('原始画面预览需要启用硬件加速');
     const previous = close();
@@ -101,7 +101,7 @@ function createLocalScenePreview(runtime) {
     try {
       await previous;
       signal.throwIfAborted();
-      const result = await runtime.startPreview(id, config);
+      const result = externalSource ? {} : await runtime.startPreview(id, config);
       signal.throwIfAborted();
       await once(server.listen(runtime.previewPipe), 'listening', {signal});
       await Promise.race([displayed, once(signal, 'abort').then(() => { throw signal.reason; })]);

@@ -17,6 +17,11 @@ export class NativeDirectView {
     });
     if(this.closed){if (!this.output) playout.close();throw Error('观看已取消');}
     this.playout=playout;
+    this.syncNativeVolume = () => {
+      const gain = (this.audioEnabled && !this.video.muted) ? this.video.volume : 0;
+      this.port?.postMessage({ kind: 'volume', gain });
+    };
+    this.video.addEventListener('volumechange', this.syncNativeVolume);
     this.resumeAudio=()=>playout.resumeAudio();
     if (!this.output) this.video.addEventListener('click',this.resumeAudio);
     let generation=0;
@@ -35,6 +40,7 @@ export class NativeDirectView {
       if(event.source!==window||event.data?.type!=='screensh-native-direct-port'||event.data.id!==this.id)return;
       if(this.closed||this.port){event.ports[0]?.close();return;}
       const port=this.port=event.ports[0];
+      this.syncNativeVolume();
       port.onmessage=async ({data})=>{
         if(this.closed)return;
         switch(data.kind){
@@ -64,13 +70,14 @@ export class NativeDirectView {
     if (!this.output) playout.start();
     this.timer=setInterval(()=>{
       this.port?.postMessage('stats');
-      if(this.lastFrame&&Date.now()-this.lastFrame>(this.fromRelay ? 1500 : 8000))this.onFailure(Error('低延迟画面持续停滞'));
+      if(this.lastFrame&&Date.now()-this.lastFrame>(this.fromRelay ? 4500 : 8000))this.onFailure(Error('低延迟画面持续停滞'));
     },1000);
     return answer;
   }
   elapsed() { return this.startedAt?(Date.now()-this.startedAt)/1000:0; }
   reportNetwork(stats) {
-    if (!this.onNetwork || !this.startedAt || !Number.isFinite(stats.packetsReceived) || !Number.isFinite(stats.packetsLost)) return;
+    const readyForFeedback=this.output ? this.lastFrame : this.startedAt;
+    if (!this.onNetwork || !readyForFeedback || !Number.isFinite(stats.packetsReceived) || !Number.isFinite(stats.packetsLost)) return;
     const sample={ ...stats, at:Date.now() };
     const previous=this.networkSample;
     if (previous && sample.at-previous.at<1950) return;
@@ -85,10 +92,11 @@ export class NativeDirectView {
     const transport=this.transportStats;
     return {
       ...output, received:transport?.received, decoded:transport?.decoded, decoder:transport?.decoder,
-      videoBytesReceived:transport?.videoBytesReceived, rttMs:transport?.rttMs,
+      videoBytesReceived:transport?.videoBytesReceived, rttMs:transport?.rttMs, rttVarianceMs:transport?.rttVarianceMs,
       packetsReceived:transport?.packetsReceived, packetsLost:transport?.packetsLost,
       audioPacketsReceived:transport?.audioPacketsReceived, audioSamplesReceived:transport?.audioSamplesReceived,
       nackCount:transport?.nackCount, jitterMs:transport?.jitterMs,
+      framesRecoveredByFec:transport?.framesRecoveredByFec,
       webrtcFramesReceived:transport?.webrtcFramesReceived,
       webrtcFramesDecoded:transport?.webrtcFramesDecoded,
       webrtcFramesDropped:transport?.webrtcFramesDropped,
@@ -96,6 +104,9 @@ export class NativeDirectView {
       decodeInputToFfmpegMs:transport?.decodeInputToFfmpegMs,
       texturePoolDrops:transport?.texturePoolDrops,
       webrtcDecodeSeconds:transport?.webrtcDecodeSeconds, webrtcDecodeCount:transport?.webrtcDecodeCount,
+      ffmpegDecodeSeconds:transport?.ffmpegDecodeSeconds, ffmpegFramesDecoded:transport?.ffmpegFramesDecoded,
+      videoQueueDelaySeconds:transport?.videoQueueDelaySeconds, videoQueueDelayCount:transport?.videoQueueDelayCount,
+      portQueueDelayMs:transport?.portQueueDelayMs, portQueueDelayCount:transport?.portQueueDelayCount,
       codec:transport?.codec, queuePeak:transport?.queuePeak ?? 0, resets:transport?.resets ?? 0,
       queueDropped:transport?.queueDropped ?? 0, lateDropped:transport?.lateDropped ?? 0,
       inputDropped:transport?.inputDropped ?? 0,
@@ -106,49 +117,84 @@ export class NativeDirectView {
     const stats=this.stats();
     if(!stats)return [['状态','正在连接低延迟播放器…']];
     const now=Date.now(),previous=this.previous;
-    const sample={now,displayed:stats.displayed,decoded:stats.decoded,received:stats.received,videoBytesReceived:stats.videoBytesReceived};
+    const sample={
+      now,
+      displayed:stats.displayed,
+      decoded:stats.decoded,
+      received:stats.received,
+      videoBytesReceived:stats.videoBytesReceived,
+      webrtcFramesReceived:stats.webrtcFramesReceived,
+      webrtcFramesDropped:stats.webrtcFramesDropped,
+      queueDropped:stats.queueDropped,
+      lateDropped:stats.lateDropped,
+      dropped:stats.dropped,
+      ffmpegDecodeSeconds:stats.ffmpegDecodeSeconds,
+      ffmpegFramesDecoded:stats.ffmpegFramesDecoded,
+      videoQueueDelaySeconds:stats.videoQueueDelaySeconds,
+      videoQueueDelayCount:stats.videoQueueDelayCount,
+      portQueueDelayMs:stats.portQueueDelayMs,
+      portQueueDelayCount:stats.portQueueDelayCount,
+    };
+    const delta=(key)=>(Number.isFinite(sample[key])&&Number.isFinite(previous?.[key])&&sample[key]>=previous[key])?sample[key]-previous[key]:null;
     if(!previous||now-previous.now>=750){
-      this.fps=previous?['received','decoded','displayed'].map(key=>{
-        const delta=sample[key]-previous[key];
-        return Number.isFinite(delta)?`${(delta*1000/(now-previous.now)).toFixed(1)} FPS`:'采样中…';
-      }):null;
+      if(previous&&now>previous.now){
+        const dtMs=now-previous.now;
+        const fpsOf=(key)=>{const d=delta(key);return d!==null?(d*1000/dtMs):null;};
+        const dNetRx=delta('webrtcFramesReceived'), dNetDrop=delta('webrtcFramesDropped');
+        const netDropPct=(dNetRx!==null&&dNetDrop!==null)?((dNetRx+dNetDrop)>0?(dNetDrop*100/(dNetRx+dNetDrop)):0):null;
+        const dQDrop=delta('queueDropped')??0, dLDrop=delta('lateDropped')??0, dRDrop=delta('dropped')??0;
+        const dRx=delta('received');
+        const jitterDrops=dQDrop+dLDrop+dRDrop;
+        const jitterDropPct=dRx!==null?((dRx+jitterDrops)>0?(jitterDrops*100/(dRx+jitterDrops)):0):null;
+        const dDecSec=delta('ffmpegDecodeSeconds'), dDecFrames=delta('ffmpegFramesDecoded');
+        const decodeMs=(dDecSec!==null&&dDecFrames!==null&&dDecFrames>0)?(dDecSec*1000/dDecFrames):null;
+        const dVqSec=delta('videoQueueDelaySeconds'), dVqCnt=delta('videoQueueDelayCount');
+        const dPqMs=delta('portQueueDelayMs'), dPqCnt=delta('portQueueDelayCount');
+        const vqMs=(dVqSec!==null&&dVqCnt!==null&&dVqCnt>0)?(dVqSec*1000/dVqCnt):null;
+        const pqMs=(dPqMs!==null&&dPqCnt!==null&&dPqCnt>0)?(dPqMs/dPqCnt):null;
+        const queueMs=(vqMs!==null||pqMs!==null)?((vqMs??0)+(pqMs??0)):null;
+        const dBytes=delta('videoBytesReceived');
+        const bitrateKbps=dBytes!==null?Math.round(dBytes*8/dtMs):null;
+        this.metrics={
+          rxFps:fpsOf('received'),
+          decFps:fpsOf('decoded'),
+          renFps:fpsOf('displayed'),
+          bitrateKbps,
+          netDropPct,
+          jitterDropPct,
+          decodeMs,
+          queueMs,
+        };
+      }
       this.previous=sample;
     }
-    const native = this.transportStats?.transport === 'libwebrtc';
-    const bitrate = previous && Number.isFinite(sample.videoBytesReceived) && Number.isFinite(previous.videoBytesReceived) && sample.videoBytesReceived>=previous.videoBytesReceived
-      ? Math.round((sample.videoBytesReceived-previous.videoBytesReceived)*8/(now-previous.now)) + ' kbps' : '—';
-    const duration = value => Number.isFinite(value) ? `${value.toFixed(1)} ms` : '—';
-    const average = (seconds,count) => Number.isFinite(seconds) && Number.isFinite(count) && count>0
-      ? duration(seconds*1000/count) : '—';
+    const m=this.metrics;
+    const diag=this.transportStats?.senderDiag||'';
+    const fpsMatch=diag.match(/([\d.]+)fps/);
+    const streamFps=fpsMatch?String(Math.round(Number(fpsMatch[1]))):(Number.isFinite(m?.renFps)?m.renFps.toFixed(1):'—');
+    const rawCodec=stats.codec||'';
+    const codecLabel=/^avc1/i.test(rawCodec)?'H.264 8-bit SDR':/^hvc1/i.test(rawCodec)?'HEVC 8-bit SDR':/^av01/i.test(rawCodec)?'AV1 8-bit SDR':(rawCodec||'等待码流…');
+    const resText=stats.sourceWidth&&stats.sourceHeight?`${stats.sourceWidth}×${stats.sourceHeight}`:'等待画面…';
+    const procMatch=diag.match(/proc=([\d.]+)\/([\d.]+)\/([\d.]+)/);
+    const procText=procMatch?`${procMatch[1]} / ${procMatch[2]} / ${procMatch[3]} ms`:'—';
+    const rttText=Number.isFinite(stats.rttMs)?`${stats.rttMs.toFixed(1)} ms`:'—';
+    const rttVarText=Number.isFinite(stats.rttVarianceMs)?`${stats.rttVarianceMs.toFixed(1)} ms`:'—';
+    const decodeMsText=Number.isFinite(m?.decodeMs)?`${m.decodeMs.toFixed(2)} ms`:'—';
+    const queueMsText=Number.isFinite(m?.queueMs)?`${m.queueMs.toFixed(2)} ms`:'—';
+    const renderMsText=Number.isFinite(stats.decodeToPresentMs)?`${stats.decodeToPresentMs.toFixed(2)} ms`:'—';
     return [
-      ['视频接收码率',bitrate],
-      ['网络往返 RTT',duration(this.transportStats?.rttMs)],
-      ['播放路径',native ? 'libwebrtc · FFmpeg · 视频轨道' : '原生 RTP · FFmpeg · 视频轨道'],
-      ['实际解码器',stats.decoder||'等待首帧…'],
-      ['视频编码',stats.codec||'等待码流…'],
-      ['实际分辨率',stats.sourceWidth?`${stats.sourceWidth} × ${stats.sourceHeight}`:'等待画面…'],
-      ['收到完整帧',this.fps?.[0]??'采样中…'],
-      ['解码帧率',this.fps?.[1]??'采样中…'],
-      ['呈现帧率',this.fps?.[2]??'采样中…'],
-      ...(native ? [
-        ['视频接收缓冲',duration(this.transportStats.bufferMs)],
-        ['音频接收缓冲',duration(this.transportStats.audioBufferMs)],
-        ['WebRTC 组帧 / 解码均值',`${average(stats.assemblySeconds,stats.assemblyCount)} / ${average(stats.webrtcDecodeSeconds,stats.webrtcDecodeCount)}`],
-        ['解码入口到 FFmpeg 输出',duration(stats.decodeInputToFfmpegMs)],
-        ['FFmpeg 解码均值',average(this.transportStats.ffmpegDecodeSeconds,this.transportStats.ffmpegFramesDecoded)],
-        ['FFmpeg 完成到上屏',duration(stats.decodeToPresentMs)],
-        ['共享纹理池淘汰',`${stats.texturePoolDrops ?? 0} 帧`],
-      ] : []),
-      ['视频队列峰值',`${stats.queuePeak} / ${native?1:8} 帧`],
-      ['音频队列峰值',stats.audio?`${Math.round(stats.audio.maxQueuedMs)} ms`:'—'],
-      ['音画时间轴',this.transportStats?.senderClock?'RTCP 已同步':'等待发送端时钟'],
-      native ? ['WebRTC 接收端丢帧',`${stats.webrtcFramesDropped ?? '—'} 帧`] :
-        ['组帧失败 / 等待关键帧',`${this.transportStats?.videoDrops?.incomplete||0} / ${this.transportStats?.videoDrops?.waitingForKey||0} 帧`],
-      ['解码器重置',`${stats.resets} 次`],
-      ...(native ? [['RTP 丢包 / NACK',`${stats.packetsLost ?? '—'} / ${stats.nackCount ?? '—'} 包`]] : []),
-      ['播放队列淘汰 / 过期帧',`${stats.queueDropped} / ${stats.lateDropped} 帧`],
-      ['解码前输入丢弃',`${stats.inputDropped} 帧`],
-      ['renderer 未写入',`${stats.dropped} 帧`],
+      ['视频流', `${resText} ${streamFps} FPS（编码：${codecLabel}）`],
+      ['视频接收码率', Number.isFinite(m?.bitrateKbps)?`${m.bitrateKbps} kbps`:'—'],
+      ['网络接收帧率', Number.isFinite(m?.rxFps)?`${m.rxFps.toFixed(1)} FPS`:'采样中…'],
+      ['解码帧率', Number.isFinite(m?.decFps)?`${m.decFps.toFixed(1)} FPS`:'采样中…'],
+      ['渲染帧率', Number.isFinite(m?.renFps)?`${m.renFps.toFixed(1)} FPS`:'采样中…'],
+      ['发送端处理延迟（最小/最大/平均）', procText],
+      ['网络丢帧率', Number.isFinite(m?.netDropPct)?`${m.netDropPct.toFixed(2)}%`:'—'],
+      ['网络抖动丢帧率', Number.isFinite(m?.jitterDropPct)?`${m.jitterDropPct.toFixed(2)}%`:'—'],
+      ['平均网络延迟', `${rttText}（抖动：${rttVarText}）`],
+      ['平均解码耗时', decodeMsText],
+      ['平均帧队列延迟', queueMsText],
+      ['平均渲染耗时（含显示器垂直同步）', renderMsText],
     ];
   }
   pictureInPicture() {
@@ -161,6 +207,7 @@ export class NativeDirectView {
     clearInterval(this.timer);
     if(this.onPort)window.removeEventListener('message',this.onPort);
     if(this.resumeAudio)this.video.removeEventListener('click',this.resumeAudio);
+    if(this.syncNativeVolume)this.video.removeEventListener('volumechange',this.syncNativeVolume);
     this.unsubscribe?.();
     this.port?.close();
     if (!this.output) this.playout?.close();

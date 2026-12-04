@@ -70,10 +70,12 @@ function runtime(options={}) {
     electron, './main/capture-sources': {}, './main/managed-process': { ManagedProcess: FakeProcess },
     './main/screen-obs-runtime.cjs': { ScreenObsRuntime: FakeObs }, './main/peer-test': { createPeerTester: () => ({ stop: async () => {} }) },
     './main/relay-publisher.cjs': {createRelayPublisher:async()=>options.publisher},
+    './main/native-direct-publisher.cjs': {canUseNativeDirectPublisher:()=>false},
+    './main/platform-sources.cjs': {createPlatformSourceLister:()=>({warmup:async()=>{},close(){}})},
   };
   const context = vm.createContext({
     require: name => Object.hasOwn(dependencies, name) ? dependencies[name] : require('node:module').createRequire(path.join(__dirname,'../main.js'))(name),
-    __dirname: path.resolve(__dirname,'..'), process, console,
+    __dirname: path.resolve(__dirname,'..'), process, console, setTimeout,
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../main.js"), 'utf8') + `
     globalThis.mainSender=mainWindow.webContents;

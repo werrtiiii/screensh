@@ -1,8 +1,10 @@
 const { createDirectSharePublisher } = require('./direct-share-publisher.cjs');
+const { createNativeDirectPublisher, canUseNativeDirectPublisher } = require('./native-direct-publisher.cjs');
 
 function createDirectShareOutputs(engine, notify, forwarder) {
   const outputs = new Map();
   let stopping, recovery, healthTimer, stalledSince, recoveryCount=0, fallbackEncoder;
+  let nativePub, nativeDisabled = false, externalObsPrepared = false;
   const encoderFrames = new Map();
   function clearHealth() {
     clearInterval(healthTimer);
@@ -24,9 +26,9 @@ function createDirectShareOutputs(engine, notify, forwarder) {
     stalledSince ??= now;
     if (now-stalledSince<6000 || recovery || stopping) return;
     recoveryCount++;
-    const av1=active[0].encoder.endsWith('-av1');
-    if (recoveryCount===2 && !av1) fallbackEncoder='x264';
-    const needsCodecChange=recoveryCount===2 && av1;
+    const needsNegotiation=/-(av1|hevc)$/.test(active[0].encoder);
+    if (recoveryCount===2 && !needsNegotiation) fallbackEncoder='x264';
+    const needsCodecChange=recoveryCount===2 && needsNegotiation;
     const message=recoveryCount>=3 ? '共享编码器持续无输出，请停止后重新开始共享' : '共享编码器持续无输出，正在重新初始化';
     recovery=Promise.allSettled(active.map(output=>stopOutput(output.id))).then(()=>{
       if (stopping) return;
@@ -39,14 +41,19 @@ function createDirectShareOutputs(engine, notify, forwarder) {
     const output = outputs.get(id);
     if (!output) return Promise.resolve();
     return output.stopping ||= (async()=>{
-      if (output.publisher) {
+      if (output.native && nativePub) {
+        await nativePub.closePeer(id);
+      } else if (output.publisher) {
         try { await engine.stopOutput(id); }
         finally { await output.publisher.close(); }
       }
       await output.started.catch(()=>{});
     })().finally(()=>{
       outputs.delete(id);
-      if (!outputs.size) clearHealth();
+      if (!outputs.size && !externalObsPrepared) {
+        clearHealth();
+        if (nativePub) { const pub = nativePub; nativePub = null; void pub.stop().catch(()=>{}); }
+      }
     });
   }
   function fail(id,message) {
@@ -57,8 +64,14 @@ function createDirectShareOutputs(engine, notify, forwarder) {
     }
   }
   return {
-    get active() { return outputs.size>0; },
+    get active() { return outputs.size > 0 || externalObsPrepared; },
+    isExternalObsActive() { return externalObsPrepared; },
     isLocal(id) { return outputs.get(id)?.local === true; },
+    isNativeActive() { return !!nativePub?.active; },
+    updateBitrate(bitrate) {
+      if (nativePub?.active) return nativePub.updateBitrate(bitrate);
+      return engine.updateVideoBitrate(bitrate);
+    },
     async start({ peer, config, virtualIp, noTun, local = false }) {
       if (recovery) await recovery;
       // The last output resets the shared OBS encoder. Finish its teardown before reusing it.
@@ -67,14 +80,48 @@ function createDirectShareOutputs(engine, notify, forwarder) {
         await Promise.allSettled(current.map(output=>output.stopping));
       if (stopping || outputs.has(peer.id)) throw Error('直连输出正在清理');
       if (recoveryCount>=3) throw Error('共享编码器恢复次数已用尽，请重新开始共享');
-      const encoder=fallbackEncoder && !config.videoEncoder?.endsWith('-av1') ? fallbackEncoder : config.videoEncoder || 'x264';
-      const output = {id:peer.id,local,encoder};
+      const encoder=fallbackEncoder && !/-(av1|hevc)$/.test(config.videoEncoder) ? fallbackEncoder : config.videoEncoder || 'x264';
+      const output = {id:peer.id,local,encoder,native:false};
       outputs.set(peer.id,output);
-      if (!healthTimer && engine.outputFrameCount) {
-        healthTimer=setInterval(()=>{try{pollEncoder();}catch(error){console.error('[Direct encoder]',error.message);}},1000);
-        healthTimer.unref?.();
-      }
       output.started=(async()=>{
+        const isObsSource = config?.sourceType === 'obs';
+        if (isObsSource && (!externalObsPrepared || !nativePub?.active)) {
+          throw Error('外部 OBS 直连未就绪');
+        }
+        const tryNative = isObsSource || (!nativeDisabled && !engine.outputs?.size && canUseNativeDirectPublisher({...config, videoEncoder:encoder}));
+        if (tryNative) {
+          try {
+            nativePub ??= createNativeDirectPublisher({
+              forwarder,
+              previewPipe: engine.previewPipe,
+              previewToken: engine.previewToken,
+              onFallback(reason) {
+                console.warn('[Native publisher] runtime fallback to OBS:', reason);
+                nativeDisabled = true;
+                fail(undefined, reason || '原生发送端已切换回 OBS');
+              },
+            });
+            const info = await nativePub.ensureStarted({...config, videoEncoder:encoder});
+            if (output.stopping) return info;
+            output.native = true;
+            await nativePub.openPeer({
+              peer, virtualIp, noTun,
+              sendOffer: offer => notify(local ? 'local-preview-offer' : 'direct-share-local-offer', offer),
+              onEnd: msg => fail(peer.id, local ? '本机预览连接中断' : (msg || '媒体连接已中断')),
+            });
+            return info;
+          } catch (error) {
+            if (isObsSource || !error?.fallback || output.stopping) throw error;
+            console.warn('[Native publisher] falling back to OBS:', error.message);
+            nativeDisabled = true;
+            const pub = nativePub; nativePub = null;
+            await pub?.stop().catch(()=>{});
+          }
+        }
+        if (!healthTimer && engine.outputFrameCount) {
+          healthTimer=setInterval(()=>{try{pollEncoder();}catch(error){console.error('[Direct encoder]',error.message);}},1000);
+          healthTimer.unref?.();
+        }
         const publisher=await createDirectSharePublisher({
           peer,virtualIp,noTun,forwarder,
           sendOffer:offer=>notify(local?'local-preview-offer':'direct-share-local-offer',offer),
@@ -87,14 +134,50 @@ function createDirectShareOutputs(engine, notify, forwarder) {
       try { return await output.started; }
       catch(error){await stopOutput(peer.id);throw error;}
     },
-    accept(payload){outputs.get(payload.id)?.publisher?.accept(payload);},
+    async prepareExternalObs(config, startExternalObs) {
+      if (!canUseNativeDirectPublisher(config)) throw Error('当前环境不支持外部 OBS 直连');
+      externalObsPrepared = true;
+      let obsResult;
+      try {
+        nativePub ??= createNativeDirectPublisher({
+          forwarder,
+          previewPipe: engine.previewPipe,
+          previewToken: engine.previewToken,
+          onFallback(reason) {
+            console.warn('[Native publisher] external OBS direct share interrupted:', reason);
+            fail(undefined, reason || '外部 OBS 直连已中断');
+          },
+        });
+        const readyInfo = await nativePub.ensureStarted(config, {
+          onWhipReady: async whipUrl => {
+            obsResult = await startExternalObs(whipUrl);
+          },
+        });
+        return { ...readyInfo, ...(obsResult || {}) };
+      } catch (error) {
+        externalObsPrepared = false;
+        const pub = nativePub;
+        nativePub = null;
+        await pub?.stop().catch(() => {});
+        throw error;
+      }
+    },
+    accept(payload){
+      const output = outputs.get(payload.id);
+      if (output?.native && nativePub) void nativePub.acceptPeer(payload);
+      else output?.publisher?.accept(payload);
+    },
     fail,
     stopOutput,
     stop() {
       clearHealth();
       fallbackEncoder=undefined;
+      nativeDisabled=false;
+      externalObsPrepared=false;
       recoveryCount=0;
-      return stopping ||= Promise.allSettled([...outputs.keys()].map(stopOutput)).then(results=>{
+      const pub = nativePub;
+      nativePub = null;
+      return stopping ||= Promise.allSettled([...outputs.keys()].map(stopOutput).concat(pub ? [pub.stop()] : [])).then(results=>{
         const errors=results.filter(result=>result.status==='rejected').map(result=>result.reason);
         if (errors.length) throw new AggregateError(errors,errors.map(error=>error.message).join('；'));
       }).finally(()=>{stopping=null;});

@@ -3,6 +3,9 @@ const ids = {
   nvenc: ['obs_nvenc_h264_tex', 'jim_nvenc', 'ffmpeg_nvenc'],
   amf: ['h264_texture_amf', 'h264_fallback_amf'],
   qsv: ['obs_qsv11_v2', 'obs_qsv11_soft_v2', 'obs_qsv11', 'obs_qsv11_soft'],
+  'nvenc-hevc': ['obs_nvenc_hevc_tex', 'obs_nvenc_hevc_soft', 'obs_nvenc_hevc_cuda', 'ffmpeg_hevc_nvenc'],
+  'qsv-hevc': ['obs_qsv11_hevc', 'obs_qsv11_hevc_soft'],
+  'amf-hevc': ['h265_texture_amf', 'h265_fallback_amf'],
   'nvenc-av1': ['obs_nvenc_av1_tex', 'obs_nvenc_av1_soft', 'ffmpeg_nvenc_av1'],
   'qsv-av1': ['obs_qsv11_av1', 'obs_qsv11_av1_soft'],
   'amf-av1': ['av1_texture_amf', 'av1_fallback_amf'],
@@ -19,7 +22,10 @@ function createVideoEncoder(factory, encoder, settings, name) {
     throw new Error('当前电脑未提供所选编码器。' + (encoder === 'nvenc' ? 'NVENC 需要 NVIDIA 显卡；仅有 AMD 核显请选择 AMD AMF。' : '请检查对应显卡驱动。') + '已注册视频编码器：' + available.join(', '));
   }
   const errors = [];
-  const alias = av1Alias || ({ amf: 'amd', qsv: 'qsv', nvenc: 'nvenc' })[encoder];
+  const alias = av1Alias || ({
+    amf: 'amd', qsv: 'qsv', nvenc: 'nvenc',
+    'amf-hevc': 'amd_hevc', 'qsv-hevc': 'qsv_hevc', 'nvenc-hevc': 'nvenc_hevc',
+  })[encoder];
   const requests = alias ? [alias, ...candidates] : candidates;
   for (const id of requests) {
     if (encoder === 'qsv' && id !== 'qsv' && !available.includes(id) && !id.includes('_soft')) continue;

@@ -117,12 +117,10 @@ class ObsEngine {
         await new Promise(resolve => setTimeout(resolve, 100));
         if (generation !== this.generation) throw new Error('共享已取消');
       }
-      if (!(source.width > 0 && source.height > 0)) {
-        throw new Error(config.sourceType === 'window'
-          ? '无法读取窗口尺寸，请确保窗口未最小化，并重新选择共享源'
-          : '无法读取显示器尺寸，请在房间设置中将整屏采集方式切换为 WGC 或自动后重试；远程桌面断开、锁屏也可能影响采集');
+      if (!(source.width > 0 && source.height > 0) && config.sourceType !== 'window') {
+        throw new Error('无法读取显示器尺寸，请在房间设置中将整屏采集方式切换为 WGC 或自动后重试；远程桌面断开、锁屏也可能影响采集');
       }
-      if (config.resolution === 'auto') {
+      if (config.resolution === 'auto' && source.width > 0 && source.height > 0) {
         width = source.width; height = source.height;
         video.video = { ...videoSettings, baseWidth: width, baseHeight: height, outputWidth: width - width % 2, outputHeight: height - height % 2 };
       }
@@ -131,8 +129,11 @@ class ObsEngine {
     // Keep the encoded canvas stable while fitting window resizes into it.
     if (config.sourceType === 'window') {
       let lastWidth = source.width, lastHeight = source.height;
+      item.visible = source.width > 0 && source.height > 0;
       const timer = setInterval(() => {
-        if (source.width > 0 && source.height > 0 && (source.width !== lastWidth || source.height !== lastHeight)) {
+        const hasFrame = source.width > 0 && source.height > 0;
+        if (item.visible !== hasFrame) item.visible = hasFrame;
+        if (hasFrame && (source.width !== lastWidth || source.height !== lastHeight)) {
           lastWidth = source.width; lastHeight = source.height; fit();
         }
       }, 250);

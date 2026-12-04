@@ -26,17 +26,19 @@ function validateDescription(sdp, ip, { allowEmpty = false } = {}) {
 
 const ROUTE_TTL = 6500;
 const REPLAN_INTERVAL = 60000;
+const REPLAN_DEBOUNCE = 5000;
 const RELAY_RETRY_DELAY = 20000;
 
 function createDirectShareSignaling({ members, io, now=Date.now }) {
   const sessions = new Map(), viewers = new Map(), reservations = new Map();
-  const routes = new Map(), topology = new Map(), migrations = new Map();
-  const codecChanges = new Map();
-  const current = watch => members.get(watch.origin) === watch.host && members.get(watch.viewer) === watch.guest &&
+  const routes = new Map(), shareSignatures = new Map(), lastSharePlanAt = new Map(), migrations = new Map();
+  const codecChanges = new Map(), suspended = new Map();
+  const participant = id => members.get(id) ?? suspended.get(id);
+  const current = watch => participant(watch.origin) === watch.host && participant(watch.viewer) === watch.guest &&
     watch.host.isSharing && watch.host.directShare === watch.share && watch.host.channelId === watch.channel &&
     watch.guest.channelId === watch.channel && watch.guest.channelJoinedOrder === watch.viewerOrder;
   function route(from, to) {
-    const snapshot = routes.get(from), sender = members.get(from), receiver = members.get(to);
+    const snapshot = routes.get(from), sender = participant(from), receiver = participant(to);
     if (!sender || !receiver || sender.channelId !== receiver.channelId || snapshot?.member !== sender ||
       snapshot.order !== sender.channelJoinedOrder || now() - snapshot.at >= ROUTE_TTL) return;
     const peer = snapshot.peers.get(receiver.virtualIp);
@@ -58,7 +60,7 @@ function createDirectShareSignaling({ members, io, now=Date.now }) {
     if (!current(watch)) return false;
     if (entry.publisher === watch.origin) return true;
     return reservations.get(entry.publisher) === entry &&
-      members.get(entry.publisher) === entry.sender && donorFor(watch,entry.publisher)?.active.id === entry.upstream;
+      participant(entry.publisher) === entry.sender && donorFor(watch,entry.publisher)?.active.id === entry.upstream;
   }
   function closeEntry(entry) {
     if (!entry || !sessions.delete(entry.id)) return;
@@ -71,19 +73,20 @@ function createDirectShareSignaling({ members, io, now=Date.now }) {
   }
   function leave(watch) {
     viewers.delete(watch.viewer);
-    topology.delete(watch.id);
     if (watch.version) io.to(watch.viewer).emit('direct-share-relay-ended',{watchId:watch.id});
     closeEntry(watch.pending);
     closeEntry(watch.active);
   }
+  const relayCoolingDown = (watch,publisher) => (watch.failedDonors.get(publisher)??0)>now();
   function candidates(watch) {
-    return [...viewers.keys()].filter(id=>id!==watch.viewer && !reservations.has(id) && donorFor(watch,id) && (watch.failedDonors.get(id)??0)<=now())
+    return [...viewers.keys()].filter(id=>id!==watch.viewer && !reservations.has(id) && members.has(id) && donorFor(watch,id) && !relayCoolingDown(watch,id))
       .sort((a,b)=>Number(originRoute(viewers.get(b))==='p2p')-Number(originRoute(viewers.get(a))==='p2p') ||
         viewers.get(a).viewerOrder-viewers.get(b).viewerOrder);
   }
   function open(watch, publisher = watch.origin) {
     const donor = publisher === watch.origin ? null : donorFor(watch,publisher);
-    if (watch.pending || (publisher !== watch.origin && (!donor || reservations.has(publisher) || reservations.has(watch.viewer) || (watch.failedDonors.get(publisher)??0)>now()))) return;
+    if (!members.has(watch.origin) || !members.has(watch.viewer) || !members.has(publisher)) return;
+    if (watch.pending || (publisher !== watch.origin && (!donor || reservations.has(publisher) || reservations.has(watch.viewer) || relayCoolingDown(watch,publisher)))) return;
     const id = randomUUID(), sender = members.get(publisher);
     const entry = { id, watch, sender, publisher, viewer:watch.viewer, share:watch.share,
       phase:'waiting', codec:watch.host.directCodec, videoCodecs:watch.videoCodecs, upstream:donor?.active.id };
@@ -109,26 +112,23 @@ function createDirectShareSignaling({ members, io, now=Date.now }) {
     if (child && !valid(child)) lost(child);
     if (watch.active || watch.pending) return;
     const alternative = wasActive ? candidates(watch).find(id=>id!==entry.publisher) : undefined;
-    if (entry.publisher !== watch.origin || alternative) open(watch,alternative);
-    else leave(watch);
+    if (entry.publisher !== watch.origin || alternative) {
+      if (!open(watch,alternative)) watch.needsDirect = true;
+    } else leave(watch);
   }
   function prune() {
     for (const watch of viewers.values()) {
       if (!current(watch)) { leave(watch); continue; }
-      if (watch.version && !topology.has(watch.id)) {
-        const kind=originRoute(watch);
-        if (kind) topology.set(watch.id,kind);
-      }
       for (const [donor,until] of watch.failedDonors) if (until<=now()) watch.failedDonors.delete(donor);
     }
     for (const entry of reservations.values()) if (!valid(entry)) lost(entry);
-    for (const [id,snapshot] of routes) if (members.get(id)!==snapshot.member || now()-snapshot.at>=ROUTE_TTL) routes.delete(id);
+    for (const [id,snapshot] of routes) if (participant(id)!==snapshot.member || now()-snapshot.at>=ROUTE_TTL) routes.delete(id);
   }
   function planFor(group) {
     const edges = new Map();
     for (const donor of group) {
       if (!donor.allowRelay) continue;
-      edges.set(donor.viewer,group.filter(watch=>watch!==donor && mutual(donor.viewer,watch.viewer)));
+      edges.set(donor.viewer,group.filter(watch=>watch!==donor && !relayCoolingDown(watch,donor.viewer) && mutual(donor.viewer,watch.viewer)));
     }
     return planRelay(group,edges,originRoute);
   }
@@ -154,29 +154,56 @@ function createDirectShareSignaling({ members, io, now=Date.now }) {
     }
     migrations.delete(share);
   }
+  function groupSignature(group) {
+    const sorted = [...group].sort((a, b) => a.viewer.localeCompare(b.viewer));
+    const nodes = sorted.map(w => `${w.viewer}:${originRoute(w) ?? '-'}:${w.allowRelay ? 1 : 0}`);
+    const edges = [];
+    for (const donor of sorted) {
+      if (!donor.allowRelay) continue;
+      for (const child of sorted) {
+        if (child !== donor && !relayCoolingDown(child, donor.viewer) && mutual(donor.viewer, child.viewer)) {
+          edges.push(`${donor.viewer}>${child.viewer}`);
+        }
+      }
+    }
+    return `${nodes.join(',')}|${edges.join(',')}`;
+  }
   let lastPlanAt = now();
   function tick() {
     prune();
-    if (now()-lastPlanAt >= REPLAN_INTERVAL) {
-      lastPlanAt = now();
-      const groups = new Map();
-      for (const watch of viewers.values()) {
-        if (!watch.version || !watch.active?.ready) continue;
-        if (!groups.has(watch.share)) groups.set(watch.share,[]);
-        groups.get(watch.share).push(watch);
+    for (const watch of viewers.values()) {
+      if (watch.needsDirect && !watch.active && !watch.pending && open(watch)) watch.needsDirect = false;
+    }
+    const groups = new Map();
+    for (const watch of viewers.values()) {
+      if (!watch.version || !watch.active?.ready || !members.has(watch.viewer) || !members.has(watch.origin)) continue;
+      if (!groups.has(watch.share)) groups.set(watch.share, []);
+      groups.get(watch.share).push(watch);
+    }
+    for (const share of [...shareSignatures.keys()]) {
+      if (!groups.has(share)) {
+        shareSignatures.delete(share);
+        lastSharePlanAt.delete(share);
       }
-      for (const [share,group] of groups) {
-        let changed = false;
-        for (const watch of group) {
-          const kind = originRoute(watch);
-          if (!kind) continue;
-          const previous = topology.get(watch.id);
-          if (previous && previous!==kind) changed = true;
-          topology.set(watch.id,kind);
-        }
-        if (changed) migrations.set(share,planFor(group));
+    }
+    const periodicDue = now() - lastPlanAt >= REPLAN_INTERVAL;
+    if (periodicDue) lastPlanAt = now();
+    for (const [share, group] of groups) {
+      const sig = groupSignature(group);
+      const previous = shareSignatures.get(share);
+      if (previous === undefined) {
+        shareSignatures.set(share, sig);
+        lastSharePlanAt.set(share, now());
+        continue;
       }
-
+      const lastAt = lastSharePlanAt.get(share) ?? 0;
+      if (sig !== previous && (periodicDue || now() - lastAt >= REPLAN_DEBOUNCE)) {
+        shareSignatures.set(share, sig);
+        lastSharePlanAt.set(share, now());
+        const plan = planFor(group);
+        const differs = group.some(w => (plan.get(w.viewer) ?? w.origin) !== w.active?.publisher);
+        if (differs) migrations.set(share, plan);
+      }
     }
     for (const [share,plan] of migrations) advancePlan(share,plan);
   }
@@ -184,7 +211,7 @@ function createDirectShareSignaling({ members, io, now=Date.now }) {
     if (codecChanges.has(share)) return codecChanges.get(share);
     const change = (async()=>{
       const sender = io.sockets.sockets.get(publisher);
-      const result = await sender?.timeout(6500).emitWithAck('direct-share-codec-request', { from:'av1', to:'h264' });
+      const result = await sender?.timeout(6500).emitWithAck('direct-share-codec-request', { from:host.directCodec, to:'h264' });
       if (!result?.ok || members.get(publisher) !== host || !host.isSharing || host.directShare !== share)
         throw Error('发送端未能切换到兼容的 H.264 编码');
       host.directCodec = 'h264';
@@ -194,8 +221,64 @@ function createDirectShareSignaling({ members, io, now=Date.now }) {
     codecChanges.set(share,change);
     return change;
   }
+  function promote(entry) {
+    const {watch} = entry, previous = watch.active;
+    entry.ready = true;
+    watch.active = entry;
+    watch.pending = null;
+    clearTimeout(entry.timer);
+    closeEntry(previous);
+  }
+  function resume(oldId, id, user) {
+    const previous = suspended.get(oldId);
+    if (!previous || previous.key !== user.key || previous.channelId !== user.channelId || previous.virtualIp !== user.virtualIp) return;
+    suspended.delete(oldId);
+    const viewer = viewers.get(oldId);
+    if (viewer) {
+      viewers.delete(oldId);
+      viewers.set(id,viewer);
+    }
+    for (const watch of viewers.values()) {
+      if (watch.origin === oldId) { watch.origin = id; watch.host = user; }
+      if (watch.viewer === oldId) { watch.viewer = id; watch.guest = user; }
+      if (watch.failedDonors.has(oldId)) {
+        watch.failedDonors.set(id,watch.failedDonors.get(oldId));
+        watch.failedDonors.delete(oldId);
+      }
+    }
+    const reservation = reservations.get(oldId);
+    if (reservation) { reservations.delete(oldId); reservations.set(id,reservation); }
+    for (const entry of sessions.values()) {
+      if (entry.publisher === oldId) { entry.publisher = id; entry.sender = user; }
+      if (entry.viewer === oldId) entry.viewer = id;
+    }
+    const routeSnapshot = routes.get(oldId);
+    if (routeSnapshot) { routes.delete(oldId); routes.set(id,{...routeSnapshot,member:user}); }
+    for (const snapshot of routes.values()) {
+      const peer = snapshot.peers.get(user.virtualIp);
+      if (peer?.member === previous) peer.member = user;
+    }
+    migrations.clear();
+    if (viewer && !viewer.active) leave(viewer);
+    return {
+      outputs: [...sessions.values()].filter(entry=>entry.publisher===id && entry.phase==='active').map(entry=>entry.id),
+      ...(viewer?.active ? {watch:{target:viewer.origin,active:viewer.active.id,...(viewer.version ? {watchId:viewer.id} : {})}} : {}),
+    };
+  }
   return {
-    prune, tick,
+    prune, tick, resume,
+    suspend(id,user) {
+      if (!user.directResume && !viewers.get(id)?.resume) return;
+      suspended.set(id,user);
+      for (const watch of viewers.values()) {
+        if (watch.pending && [watch.viewer,watch.origin,watch.pending.publisher].includes(id)) {
+          if (!watch.active) leave(watch);
+          else closeEntry(watch.pending);
+        }
+      }
+    },
+    expire(id) { suspended.delete(id); },
+    isSuspended(id) { return suspended.has(id); },
     bind(socket, requireMember, handle) {
       handle('direct-share-fallback-encoder', async () => {
         const host=requireMember();
@@ -206,12 +289,12 @@ function createDirectShareSignaling({ members, io, now=Date.now }) {
         }
         await useH264(host,socket.id,host.directShare);
       });
-      handle('direct-share-watch', async ({ target, videoCodecs, relayVersion, allowRelay, shareId } = {}) => {
+      handle('direct-share-watch', async ({ target, videoCodecs, relayVersion, allowRelay, shareId, confirmPlayback, directResume } = {}) => {
         const guest = requireMember(), host = members.get(target);
         if (!host?.isSharing || !host.directShare || host === guest || !guest.channelId ||
           guest.channelId !== host.channelId || !privateIp(guest.virtualIp) || !privateIp(host.virtualIp)) throw Error('当前频道没有可直连的共享');
-        if (videoCodecs !== undefined && (!Array.isArray(videoCodecs) || videoCodecs.length > 2 ||
-          !videoCodecs.length || videoCodecs.some(codec => codec !== 'h264' && codec !== 'av1'))) throw Error('无效的直连解码能力');
+        if (videoCodecs !== undefined && (!Array.isArray(videoCodecs) || videoCodecs.length > 3 ||
+          !videoCodecs.length || videoCodecs.some(codec => !['h264','hevc','av1'].includes(codec)))) throw Error('无效的直连解码能力');
         if (shareId && shareId!==host.directShare) throw Error('屏幕共享已结束');
         const share = host.directShare, channel = guest.channelId, viewerOrder = guest.channelJoinedOrder;
         const checkSlot = () => {
@@ -219,8 +302,9 @@ function createDirectShareSignaling({ members, io, now=Date.now }) {
         };
         checkSlot();
         if (codecChanges.has(share)) await codecChanges.get(share);
-        if (host.directCodec && videoCodecs && !videoCodecs.includes(host.directCodec)) {
-          if (host.directCodecFallback && videoCodecs.includes('h264')) await useH264(host,target,share);
+        const codecs = videoCodecs ?? (host.directCodec === 'hevc' ? ['h264'] : undefined);
+        if (host.directCodec && codecs && !codecs.includes(host.directCodec)) {
+          if (host.directCodecFallback && codecs.includes('h264')) await useH264(host,target,share);
           else throw Error(`观看端不支持当前共享的 ${host.directCodec.toUpperCase()} 编码`);
         }
         if (requireMember() !== guest || members.get(target) !== host || guest.channelId !== channel ||
@@ -228,15 +312,20 @@ function createDirectShareSignaling({ members, io, now=Date.now }) {
           throw Error('直连会话已失效');
         checkSlot();
         const watch = { id:randomUUID(), origin:target, viewer:socket.id, host, guest, share, channel, viewerOrder,
-          version:host.directRelayVersion===1 && relayVersion===1, allowRelay:allowRelay===true, videoCodecs, failedDonors:new Map() };
+          version:host.directRelayVersion===1 && relayVersion===1, allowRelay:allowRelay===true, resume:directResume===true, confirmPlayback:confirmPlayback===true, videoCodecs:codecs, failedDonors:new Map() };
         viewers.set(socket.id,watch);
-        return open(watch,watch.version ? candidates(watch)[0] : undefined);
+        const opened = open(watch,watch.version ? candidates(watch)[0] : undefined);
+        if (!opened) {
+          viewers.delete(socket.id);
+          throw Error('直连会话已失效');
+        }
+        return opened;
       });
       handle('direct-share-relay-routes', ({rows} = {}) => {
         const member=requireMember();
         if (!Array.isArray(rows) || rows.length>2048) throw Error('无效的分流路由');
         const peers=new Map(), byIp=new Map();
-        for (const peer of members.values()) if (peer!==member && member.channelId && peer.channelId===member.channelId) byIp.set(peer.virtualIp,peer);
+        for (const peer of [...members.values(),...suspended.values()]) if (peer!==member && member.channelId && peer.channelId===member.channelId) byIp.set(peer.virtualIp,peer);
         for (const row of rows) {
           const peer=byIp.get(row?.ip);
           const kind=row?.route==='p2p' ? 'p2p' : /^relay\(\d+\)$/.test(row?.route) ? 'relay' : null;
@@ -257,13 +346,25 @@ function createDirectShareSignaling({ members, io, now=Date.now }) {
         const entry=sessions.get(id), watch=entry?.watch;
         if (!watch?.version || watch.viewer!==socket.id || watch.pending!==entry || entry.phase!=='active' || !valid(entry))
           throw Error('直连会话已失效');
-        const previous=watch.active;
-        entry.ready=true;
-        watch.active=entry;
-        watch.pending=null;
-        clearTimeout(entry.timer);
+        if (entry.provisional) return;
+        if (watch.active && watch.confirmPlayback) {
+          entry.provisional = true;
+          clearTimeout(entry.timer);
+          entry.timer = setTimeout(()=>lost(entry),1000).unref();
+          io.to(watch.viewer).emit('direct-share-relay-commit',{id,watchId:watch.id,provisional:true});
+          return;
+        }
         io.to(watch.viewer).emit('direct-share-relay-commit',{id,watchId:watch.id});
-        closeEntry(previous);
+        promote(entry);
+      });
+      handle('direct-share-relay-presented', ({id} = {}) => {
+        requireMember();
+        const entry=sessions.get(id), watch=entry?.watch;
+        if (!entry?.provisional || watch.viewer!==socket.id || !valid(entry)) throw Error('直连会话已失效');
+        if (watch.active===entry) return;
+        if (watch.pending!==entry) throw Error('直连会话已失效');
+        io.to(watch.viewer).emit('direct-share-relay-commit',{id,watchId:watch.id});
+        promote(entry);
       });
       handle('direct-share-relay-leave', ({watchId} = {}) => {
         requireMember();
@@ -280,7 +381,8 @@ function createDirectShareSignaling({ members, io, now=Date.now }) {
         const offer = validateDescription(sdp, entry.sender.virtualIp, { allowEmpty:!entry.upstream });
         if (entry.codec) {
           const section = offer.split('\r\nm=').find(part => part.startsWith('video '));
-          const codec = section?.match(/a=rtpmap:\d+ (H264|AV1)\/90000(?:\r|$)/i)?.[1].toLowerCase();
+          const rtpCodec = section?.match(/a=rtpmap:\d+ (H264|H265|HEVC|AV1)\/90000(?:\r|$)/i)?.[1].toLowerCase();
+          const codec = rtpCodec === 'h265' ? 'hevc' : rtpCodec;
           if (codec !== entry.codec || (entry.videoCodecs && !entry.videoCodecs.includes(codec)))
             throw Error('发送端实际编码与直连协商不一致');
         }

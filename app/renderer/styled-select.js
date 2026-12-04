@@ -87,6 +87,7 @@ export function initStyledSelects() {
     select.before(wrapper); wrapper.append(select, button);
     select.hidden = true; select.tabIndex = -1; select.setAttribute('aria-hidden', 'true');
     select.addEventListener('change', () => { refresh(); if (opened?.select === select) close(); });
+    select.addEventListener('styled-select-sync', refresh);
     for (const label of select.labels || []) label.addEventListener('click', event => {
       if (event.target.closest('.help-tip')) return;
       event.preventDefault(); button.focus();

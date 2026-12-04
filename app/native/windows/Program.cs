@@ -54,6 +54,27 @@ namespace ScreenSh.Windows
                     return 0;
                 }
             if (args.Length == 2 && args[0] == "verify-signature") { Console.WriteLine(Common.Json.Serialize(Signature.Verify(args[1]))); return 0; }
+            if (args.Length == 1 && args[0] == "list-sources") { Console.WriteLine(Common.Json.Serialize(Platform.ListSources())); return 0; }
+            if (args.Length == 1 && args[0] == "list-sources-daemon")
+            {
+                string cmd;
+                while ((cmd = Console.ReadLine()) != null)
+                {
+                    if (cmd == "warmup")
+                    {
+                        Platform.WarmupSources();
+                        Console.WriteLine("[]");
+                    }
+                    else if (cmd == "previews:window")
+                        Console.WriteLine(Common.Json.Serialize(Platform.CapturePreviews("window")));
+                    else if (cmd == "previews:screen")
+                        Console.WriteLine(Common.Json.Serialize(Platform.CapturePreviews("screen")));
+                    else
+                        Console.WriteLine(Common.Json.Serialize(Platform.ListSources()));
+                    Console.Out.Flush();
+                }
+                return 0;
+            }
                 if (args.Length == 1 && args[0] == "self-test")
                 {
                     Console.WriteLine("{\"runtime\":\"windows\",\"version\":1}");

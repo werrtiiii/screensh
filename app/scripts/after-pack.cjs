@@ -38,8 +38,6 @@ function pruneObs(root) {
 exports.default = async context => {
   if (context.electronPlatformName==='win32') {
     const resources=path.join(context.appOutDir,'resources');
-    const nativeRtc=path.join(resources,'app.asar.unpacked','node_modules','@node-datachannel','win32-x64-msvc','node_datachannel.node');
-    if (!fs.existsSync(nativeRtc)) throw Error('Windows 低延迟接收模块未打包');
     for (const file of ['screensh-direct-decoder.exe','screensh-shared-texture.node',
       ...require('./package-resources.cjs').directWebrtcResources])
       if (!fs.existsSync(path.join(resources,file))) throw Error('直连解码组件未打包：'+file);

@@ -90,14 +90,103 @@ export function attachVideoStats(container, pc, getNativeRows) {
   panel.setAttribute('role', 'region'); panel.setAttribute('aria-label', '观看诊断信息');
   container.append(button, panel);
   let timer, previous, disposed = false, generation = 0, pending = false;
-  function render(rows) {
-    panel.replaceChildren();
-    for (const [label, value, abnormal] of rows) {
-      const row = document.createElement('div'); row.className = 'video-debug-row';
-      row.classList.toggle('is-abnormal', !!abnormal);
-      const name = document.createElement('span'), data = document.createElement('strong');
-      name.textContent = label; data.textContent = abnormal ? `⚠ ${value}` : value; row.append(name, data); panel.append(row);
+  let summaryEl = null, summaryTextEl = null;
+  const rowNodes = [];
+  function syncMarquee(box, textEl) {
+    if (!box || !textEl) return;
+    const hovered = box.matches(':hover') || !!box.parentElement?.matches(':hover');
+    const contentWidth = hovered ? textEl.scrollWidth : box.scrollWidth;
+    const overflow = Math.ceil(contentWidth - box.clientWidth);
+    if (overflow > 1) {
+      box.classList.add('is-overflow');
+      box.style.setProperty('--marquee-distance', `-${overflow}px`);
+      box.style.setProperty('--marquee-duration', `${Math.max(2.6, Math.min(12, overflow / 35 + 1.6)).toFixed(2)}s`);
+    } else {
+      box.classList.remove('is-overflow');
+      box.style.removeProperty('--marquee-distance');
+      box.style.removeProperty('--marquee-duration');
     }
+  }
+  function buildSummary(rows) {
+    const map = new Map(rows.map(([k, v]) => [k, String(v ?? '')]));
+    const rttRaw = map.get('平均网络延迟') || map.get('网络往返 RTT') || '';
+    const rtt = rttRaw ? rttRaw.split('（')[0].trim() : '';
+    const buf = map.get('视频接收缓冲') || map.get('接收缓冲与解码');
+    const fps = map.get('渲染帧率') || map.get('呈现帧率') || map.get('解码帧率');
+    const rawCodec = map.get('视频流') || map.get('视频编码') || '';
+    const codec = /av0?1/i.test(rawCodec) ? 'AV1'
+      : /h\.?264|avc/i.test(rawCodec) ? 'H.264'
+      : /hevc|h\.?265|hvc/i.test(rawCodec) ? 'HEVC'
+      : rawCodec.replace(/^video\//i, '');
+    const lossRaw = map.get('网络丢帧率') || map.get('RTP 丢包 / NACK') || map.get('区间丢包率') || '';
+    let lossText = '';
+    if (lossRaw.includes('/')) {
+      const lost = parseInt(lossRaw.split('/')[0], 10);
+      if (Number.isFinite(lost)) lossText = `${lost}丢包`;
+    } else if (lossRaw && lossRaw !== '—') {
+      lossText = map.has('网络丢帧率') ? `丢帧 ${lossRaw}` : `丢包 ${lossRaw}`;
+    }
+    const latency = rtt && rtt !== '—' && rtt !== '0.0 ms' ? rtt : (buf && buf !== '—' ? buf : rtt);
+    const parts = [
+      latency && latency !== '—' ? latency.replace(/\s+ms$/i, 'ms') : '',
+      fps && /\d/.test(fps) ? fps.replace(/\s+FPS$/i, 'fps') : '',
+      codec && codec !== '—' && !codec.includes('等待') ? codec : '',
+      lossText,
+    ].filter(Boolean);
+    return parts.join(' · ');
+  }
+  function render(rows) {
+    const summaryText = buildSummary(rows);
+    if (summaryText) {
+      if (!summaryEl) {
+        summaryEl = document.createElement('div');
+        summaryEl.className = 'video-debug-summary';
+        summaryTextEl = document.createElement('span');
+        summaryTextEl.className = 'video-debug-val-text';
+        summaryEl.append(summaryTextEl);
+        summaryEl.addEventListener('mouseenter', () => syncMarquee(summaryEl, summaryTextEl));
+        panel.prepend(summaryEl);
+      }
+      if (summaryTextEl.textContent !== summaryText) summaryTextEl.textContent = summaryText;
+      syncMarquee(summaryEl, summaryTextEl);
+    } else if (summaryEl) {
+      summaryEl.remove();
+      summaryEl = null;
+      summaryTextEl = null;
+    }
+
+    while (rowNodes.length > rows.length) {
+      rowNodes.pop().row.remove();
+    }
+    for (let i = 0; i < rows.length; i++) {
+      const [label, value, abnormal] = rows[i];
+      let entry = rowNodes[i];
+      if (!entry) {
+        const row = document.createElement('div');
+        row.className = 'video-debug-row';
+        const name = document.createElement('span');
+        const data = document.createElement('strong');
+        data.className = 'video-debug-val';
+        const text = document.createElement('span');
+        text.className = 'video-debug-val-text';
+        data.append(text);
+        row.append(name, data);
+        row.addEventListener('mouseenter', () => syncMarquee(data, text));
+        panel.append(row);
+        entry = { row, name, data, text };
+        rowNodes.push(entry);
+      }
+      entry.row.classList.toggle('is-abnormal', !!abnormal);
+      if (entry.name.textContent !== label) entry.name.textContent = label;
+      const valText = abnormal ? `⚠ ${value}` : String(value ?? '');
+      if (entry.text.textContent !== valText) entry.text.textContent = valText;
+      syncMarquee(entry.data, entry.text);
+    }
+    requestAnimationFrame(() => {
+      if (disposed || panel.classList.contains('hidden')) return;
+      if (summaryEl && summaryTextEl) syncMarquee(summaryEl, summaryTextEl);
+      for (const entry of rowNodes) syncMarquee(entry.data, entry.text);
+    });
   }
   async function refresh(token) {
     if (pending || disposed) return;

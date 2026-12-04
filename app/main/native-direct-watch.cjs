@@ -1,4 +1,23 @@
 const path = require('node:path');
+const { hasDirectWebrtc } = require('./direct-decoder.cjs');
+
+function canUseNativeDirectRelay() {
+  return hasDirectWebrtc();
+}
+
+function validateDirectOffer(offer) {
+  let hasVideo = false;
+  for (const section of String(offer || '').split('\r\nm=').slice(1)) {
+    const kind = section.split(' ')[0];
+    if (kind === 'video') {
+      if (!/a=rtpmap:\d+ (H264|H265|HEVC|AV1)\/90000(?:\r|$)/i.test(section)) throw Error('低延迟播放不支持此直连编码');
+      hasVideo = true;
+    } else if (kind === 'audio' && !/a=rtpmap:\d+ opus\/48000\/\d+/i.test(section)) {
+      throw Error('低延迟播放不支持此直连编码');
+    }
+  }
+  if (!hasVideo) throw Error('直连缺少受支持的视频轨');
+}
 
 function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder, readRoutes }) {
   const watches=new Map(), relays=new Map();
@@ -38,9 +57,16 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
     forwardTunnelPort:(...args)=>forwarder.forward(...args,false),
     closeTunnelScope:id=>forwarder.close(id),
   });
-  async function requireP2P(ip) {
+  async function checkRelayP2P(entry) {
     const result=await readRoutes();
-    if (!result?.available || !result.rows.some(row=>row.ip===ip && row.route==='p2p')) throw Error('分流成员之间已没有 P2P 直连');
+    if (!result?.available) {
+      if (++entry.p2pMisses>=3) throw Error('分流成员之间已没有 P2P 直连');
+      return;
+    }
+    const row=result.rows.find(r=>r.ip===entry.host);
+    if (row?.route==='p2p') { entry.p2pMisses=0; return; }
+    if (row && row.route!=='p2p') throw Error('分流成员之间已没有 P2P 直连');
+    if (++entry.p2pMisses>=3) throw Error('分流成员之间已没有 P2P 直连');
   }
   function closeRelay(id, message) {
     const entry=relays.get(id);
@@ -72,11 +98,9 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
     async open({id,sdp,host,virtualIp,noTun,sender,relayTransport,fromRelay}) {
       if (watches.has(id) || watches.size>=2) throw Error('直连会话正在使用');
       // Reject unsupported SDP before opening a native transport.
-      require('./direct-rtp-playout.cjs').createDirectRtp(sdp,{emit(){}});
-      try {
-        if (relayTransport || !require('./direct-decoder.cjs').hasDirectWebrtc()) require.resolve('node-datachannel');
-      }
-      catch { throw Error('缺少原生直连接收组件，请重新安装 Windows 客户端'); }
+      validateDirectOffer(sdp);
+      if (!hasDirectWebrtc())
+        throw Error('缺少原生直连接收组件，请重新安装 Windows 客户端');
       const session={id,abort:new AbortController(),relayTransport,fromRelay};
       watches.set(id,session);
       const signal=session.abort.signal;
@@ -86,7 +110,10 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
         const tunnel=session.tunnel=makeTunnel(createMediaTunnel,host,noTun);
         const offer=await tunnel.remoteDescription({type:'offer',sdp});
         signal.throwIfAborted();
-        const bridge=require('./direct-texture-bridge.cjs').createDirectTextureBridge(sender);
+        const textureMod=require('./direct-texture-bridge.cjs');
+        const bridge=textureMod.createDirectTextureBridge(sender);
+        const gpuId=bridge ? await textureMod.getActiveGpuAdapterId() : '';
+        signal.throwIfAborted();
         const child=session.child=takeReceiver(relayTransport);
         const {port1,port2}=new MessageChannelMain();
         const answer=await new Promise((resolve,reject)=>{
@@ -134,7 +161,7 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
             else fail(data.message);
           });
           child.once('exit',()=>fail('原生接收进程已退出'));
-          try{child.postMessage({offer:offer.sdp,loopback:host==='127.0.0.1',gpu:!!bridge,relayTransport,fromRelay},[port1]);}
+          try{child.postMessage({offer:offer.sdp,loopback:host==='127.0.0.1',gpu:!!bridge,gpuId,relayTransport,fromRelay},[port1]);}
           catch(error){finish(error);}
         }).catch(error=>{port2.close();throw error;});
         try{
@@ -152,11 +179,12 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
     async openRelay({id,upstream,host,virtualIp,noTun,sender}) {
       const session=watches.get(upstream);
       if (!session?.ready || !session.relayTransport || session.fromRelay || relays.size) throw Error('当前观看无法分流');
-      const entry={session,sender,host};
+      const entry={session,sender,host,p2pMisses:0};
       relays.set(id,entry);
       const check=()=>{ if (relays.get(id)!==entry) throw Error('分流已结束'); };
       try {
-        await requireP2P(host);
+        const initRoutes=await readRoutes();
+        if (!initRoutes?.available || !initRoutes.rows.some(row=>row.ip===host && row.route==='p2p')) throw Error('分流成员之间已没有 P2P 直连');
         const [{createMediaTunnel},{advertiseDirectShare}]=await imports();
         check();
         const tunnel=entry.tunnel=makeTunnel(createMediaTunnel,host,noTun);
@@ -178,18 +206,20 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
     },
     async answerRelay(id,sdp) {
       const entry=relays.get(id);
-      if (!entry || entry.timer) throw Error('分流会话已失效');
+      if (!entry || entry.answered || entry.timer) throw Error('分流会话已失效');
+      entry.answered=true;
       try {
-        await requireP2P(entry.host);
+        const ansRoutes=await readRoutes();
+        if (!ansRoutes?.available || !ansRoutes.rows.some(row=>row.ip===entry.host && row.route==='p2p')) throw Error('分流成员之间已没有 P2P 直连');
         const answer=await entry.tunnel.remoteDescription({type:'answer',sdp});
         if (relays.get(id)!==entry) throw Error('分流会话已失效');
         entry.session.child.postMessage({relayAnswer:id,sdp:answer.sdp});
         entry.timer=setInterval(()=>{
-          void requireP2P(entry.host).catch(error=>closeRelay(id,error.message));
-        },1500);
+          void checkRelayP2P(entry).catch(error=>closeRelay(id,error.message));
+        },3000);
       } catch (error) { closeRelay(id); throw error; }
     },
     closeRelay,
   };
 }
-module.exports={createNativeDirectWatch};
+module.exports={createNativeDirectWatch,canUseNativeDirectRelay};

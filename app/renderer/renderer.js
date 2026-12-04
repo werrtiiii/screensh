@@ -6,7 +6,7 @@ import { MAX_IMAGE_BYTES, isImageData } from './image-data.mjs';
 import { state, $, $$ } from './shared.js';
 import { toast } from './toast.js';
 import { socket, connectServer, requestServer, applyServerState, rememberJoinCredentials } from './signaling.js';
-import { openScreenPicker, closeScreenPicker, selectScreenSourceTab, confirmSharePicker, backToShareSource, stopSharing, stopWatch, externalObsEnded,
+import { openScreenPicker, closeScreenPicker, selectScreenSourceTab, confirmSharePicker, backToShareSource, toggleShareSettings, stopSharing, stopWatch, externalObsEnded,
   sendDirectShareOffer, directShareFailed, recoverDirectShareEncoder, initPeerRelaySetting } from './media.js';
 import { leaveRoom, enterRoom } from './room.js';
 import { normalizePeers } from './easytier-peers.mjs';
@@ -20,7 +20,7 @@ import { initSoundVolume } from './sound-volume.mjs';
 import { initStartupSettings, lastConnectedServer } from './startup-settings.mjs';
 import { joinPreferredChannel } from './server-channel-preferences.mjs';
 import { avatarThumbnail } from './avatar-thumbnail.mjs';
-import { initGlassTransparency, initSettingsNavigation, initMemberSidebar } from './ui.js';
+import { initGlassTransparency, initSettingsNavigation, initMemberSidebar, initVideoFloatingChrome } from './ui.js';
 import { initHelpTips } from './help-tips.js';
 import { initStyledSelects } from './styled-select.js';
 import { initDialogKeyboard } from './dialog-keyboard.js';
@@ -225,6 +225,9 @@ $('#btnLeave').addEventListener('click', leaveRoom);
 $('#btnRetryCleanup').addEventListener('click', leaveRoom);
 
 // --- 共享屏幕：展开屏幕源选择面板 ---
+$('#btnShare').addEventListener('pointerenter', () => {
+  if (state.channelId && !state.isSharing && !state.startingShare) window.electronAPI.prewarmScreens?.();
+});
 $('#btnShare').addEventListener('click', openScreenPicker);
 document.querySelectorAll('[data-source-tab]').forEach(button=>{
   button.addEventListener('click',()=>selectScreenSourceTab(button.dataset.sourceTab));
@@ -279,13 +282,50 @@ function initSettings() {
     state.autoPreview = e.target.checked;
     localStorage.setItem('autoPreview', state.autoPreview);
   });
+  const presets = {
+    smooth: { resolution: '1280x720', frameRate: 30 },
+    balanced: { resolution: '1920x1080', frameRate: 60 },
+    ultra: { resolution: 'auto', frameRate: 120 },
+  };
+  function updatePickerParamsPill() {
+    for (const btn of $$('[data-quick-resolution]')) btn.setAttribute('aria-pressed', String(btn.dataset.quickResolution === state.resolution));
+    for (const btn of $$('[data-quick-fps]')) btn.setAttribute('aria-pressed', String(Number(btn.dataset.quickFps) === state.frameRate));
+    const pickerAudio = $('#pickerShareAudio');
+    if (pickerAudio) pickerAudio.checked = state.shareAudio;
+    for (const btn of $$('.share-preset-btn')) {
+      const p = presets[btn.dataset.preset];
+      btn.classList.toggle('active', !!p && state.resolution === p.resolution && state.frameRate === p.frameRate);
+    }
+  }
+
   const savedEncoder = localStorage.getItem('videoEncoder');
-  state.videoEncoder = ['x264', 'nvenc', 'amf', 'qsv', 'nvenc-av1', 'qsv-av1', 'amf-av1'].includes(savedEncoder) ? savedEncoder : 'x264';
-  $('#videoEncoderSelect').value = state.videoEncoder;
-  $('#videoEncoderSelect').addEventListener('change', e => {
+  state.videoEncoder = ['x264', 'nvenc', 'amf', 'qsv', 'nvenc-hevc', 'amf-hevc', 'qsv-hevc', 'nvenc-av1', 'qsv-av1', 'amf-av1'].includes(savedEncoder) ? savedEncoder : 'x264';
+  const encoderSelect = $('#videoEncoderSelect');
+  encoderSelect.value = state.videoEncoder;
+  encoderSelect.addEventListener('change', e => {
     state.videoEncoder = e.target.value;
     localStorage.setItem('videoEncoder', state.videoEncoder);
+    updatePickerParamsPill();
   });
+  // Auto-detect GPUs: order primary GPU first, mark recommended, hide GPUs not present on this machine.
+  void window.electronAPI?.getEncoderRecommendations?.().then(rec => {
+    if (!rec?.available?.length) return;
+    const availSet = new Set(rec.available);
+    const allOpts = [...encoderSelect.options];
+    const byVal = new Map(allOpts.map(o => [o.value, o]));
+    for (const opt of allOpts) {
+      opt.textContent = opt.textContent.replace(/（推荐）$/, '');
+      if (opt.value === rec.recommended) opt.textContent += '（推荐）';
+    }
+    encoderSelect.replaceChildren(...rec.available.map(v => byVal.get(v)).filter(Boolean));
+    if (!savedEncoder || !availSet.has(state.videoEncoder)) {
+      state.videoEncoder = rec.recommended;
+      localStorage.setItem('videoEncoder', state.videoEncoder);
+    }
+    encoderSelect.value = state.videoEncoder;
+    encoderSelect.dispatchEvent(new Event('styled-select-sync'));
+    updatePickerParamsPill();
+  }).catch(() => {});
   state.resolution = localStorage.getItem('resolution') || state.resolution;
   const savedCaptureMethod = localStorage.getItem('captureMethod');
   state.captureMethod = ['auto', 'wgc', 'dxgi'].includes(savedCaptureMethod) ? savedCaptureMethod : 'auto';
@@ -298,47 +338,54 @@ function initSettings() {
   state.maxBitrate = localStorage.getItem('maxBitrate') !== null
                      ? parseInt(localStorage.getItem('maxBitrate'))
                      : state.maxBitrate;
+  state.dynamicBitrate = localStorage.getItem('dynamicBitrate') !== 'false';
   state.shareAudio = localStorage.getItem('shareAudio') !== 'false';
   localStorage.removeItem('lowBandwidth');
-  state.adaptiveResolution = localStorage.getItem('adaptiveResolution') === 'true';
-  $('#adaptiveResolutionCheckbox').checked = state.adaptiveResolution;
-  $('#adaptiveResolutionCheckbox').addEventListener('change', event => {
-    state.adaptiveResolution = event.target.checked;
-    localStorage.setItem('adaptiveResolution', String(state.adaptiveResolution));
-  });
+  localStorage.removeItem('adaptiveResolution');
   state.audioBitrate = parseInt(localStorage.getItem('audioBitrate')) || state.audioBitrate;
   if (!['auto', '1920x1080', '1280x720', '854x480'].includes(state.resolution)) state.resolution = '1280x720';
   if (![15, 30, 60, 90, 120].includes(state.frameRate)) state.frameRate = 60;
-  if (!Number.isInteger(state.maxBitrate) || (state.maxBitrate !== 0 && (state.maxBitrate < 100 || state.maxBitrate > 10000))) state.maxBitrate = 0;
   if (![32, 64, 128, 256].includes(state.audioBitrate)) state.audioBitrate = 128;
 
   // 将状态映射到 UI
   $('#resolutionSelect').value = state.resolution;
   $('#frameRateSelect').value = state.frameRate;
   const bitrateInput = $('#bitrateInput');
-  const autoBitrateCheckbox = $('#autoBitrateCheckbox');
+  const dynamicBitrateCheckbox = $('#dynamicBitrateCheckbox');
 
   const currentRecommendation = () => {
-    const [width, height] = (state.resolution === 'auto' ? '1920x1080' : state.resolution).split('x').map(Number);
+    let width, height;
+    if (state.resolution === 'auto') {
+      const dpr = window.devicePixelRatio || 1;
+      width = Math.round((window.screen?.width || 1920) * dpr);
+      height = Math.round((window.screen?.height || 1080) * dpr);
+      if (!Number.isFinite(width) || width < 320 || !Number.isFinite(height) || height < 240) {
+        width = 1920;
+        height = 1080;
+      }
+    } else {
+      [width, height] = state.resolution.split('x').map(Number);
+    }
     return recommendedVideoBitrate(width, height, state.frameRate);
   };
+  if (!Number.isInteger(state.maxBitrate) || state.maxBitrate < 100 || state.maxBitrate > 10000) {
+    state.maxBitrate = currentRecommendation();
+    localStorage.setItem('maxBitrate', state.maxBitrate);
+  }
   function renderVideoBitrate() {
-    const automatic = state.maxBitrate === 0;
-    autoBitrateCheckbox.checked = automatic;
-    bitrateInput.disabled = automatic;
-    bitrateInput.placeholder = automatic && state.resolution === 'auto' ? '共享时按实际尺寸计算' : '';
-    bitrateInput.value = automatic ? (state.resolution === 'auto' ? '' : currentRecommendation()) : state.maxBitrate;
+    dynamicBitrateCheckbox.checked = state.dynamicBitrate;
+    bitrateInput.disabled = false;
+    bitrateInput.placeholder = '';
+    bitrateInput.value = state.maxBitrate;
   }
   renderVideoBitrate();
 
-  autoBitrateCheckbox.addEventListener('change', (e) => {
-    state.maxBitrate = e.target.checked ? 0 : currentRecommendation();
-    localStorage.setItem('maxBitrate', state.maxBitrate);
-    renderVideoBitrate();
+  dynamicBitrateCheckbox.addEventListener('change', (e) => {
+    state.dynamicBitrate = e.target.checked;
+    localStorage.setItem('dynamicBitrate', state.dynamicBitrate);
   });
 
   const saveVideoBitrate = e => {
-    if (autoBitrateCheckbox.checked) return;
     let val = parseInt(e.target.value);
     if(e.type==='input'&&(!Number.isFinite(val)||val<100||val>10000))return;
     if (!Number.isFinite(val)) val = currentRecommendation();
@@ -351,16 +398,24 @@ function initSettings() {
   $('#bitrateInput').addEventListener('input', saveVideoBitrate);
   $('#bitrateInput').addEventListener('change', saveVideoBitrate);
 
+  const applyRecommendedBitrate = () => {
+    state.maxBitrate = currentRecommendation();
+    localStorage.setItem('maxBitrate', state.maxBitrate);
+    renderVideoBitrate();
+  };
+
   $('#resolutionSelect').addEventListener('change', (e) => {
     state.resolution = e.target.value;
     localStorage.setItem('resolution', state.resolution);
-    if (state.maxBitrate === 0) renderVideoBitrate();
+    applyRecommendedBitrate();
+    updatePickerParamsPill();
   });
 
   $('#frameRateSelect').addEventListener('change', (e) => {
     state.frameRate = parseInt(e.target.value);
     localStorage.setItem('frameRate', state.frameRate);
-    if (state.maxBitrate === 0) renderVideoBitrate();
+    applyRecommendedBitrate();
+    updatePickerParamsPill();
   });
 
   $('#audioBitrateSelect').value = state.audioBitrate;
@@ -369,16 +424,51 @@ function initSettings() {
   $('#shareAudioCheckbox').addEventListener('change', (e) => {
     state.shareAudio = e.target.checked;
     localStorage.setItem('shareAudio', state.shareAudio);
+    updatePickerParamsPill();
   });
+
+  $('#pickerShareAudio')?.addEventListener('change', (e) => {
+    state.shareAudio = e.target.checked;
+    $('#shareAudioCheckbox').checked = state.shareAudio;
+    localStorage.setItem('shareAudio', state.shareAudio);
+  });
+
+  $('#btnPickerAdvanced').addEventListener('click', () => toggleShareSettings());
+  const chooseQuick = (id, value) => {
+    const select = $(id);
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  for (const btn of $$('[data-quick-resolution]')) btn.addEventListener('click', () => chooseQuick('#resolutionSelect', btn.dataset.quickResolution));
+  for (const btn of $$('[data-quick-fps]')) btn.addEventListener('click', () => chooseQuick('#frameRateSelect', btn.dataset.quickFps));
+
+  for (const btn of $$('.share-preset-btn')) {
+    btn.addEventListener('click', () => {
+      const p = presets[btn.dataset.preset];
+      if (!p) return;
+      state.resolution = p.resolution;
+      state.frameRate = p.frameRate;
+      localStorage.setItem('resolution', state.resolution);
+      localStorage.setItem('frameRate', state.frameRate);
+      $('#resolutionSelect').value = state.resolution;
+      $('#frameRateSelect').value = String(state.frameRate);
+      $('#resolutionSelect').dispatchEvent(new Event('change'));
+      $('#frameRateSelect').dispatchEvent(new Event('change'));
+      applyRecommendedBitrate();
+      updatePickerParamsPill();
+    });
+  }
 
   $('#audioBitrateSelect').addEventListener('change', (e) => {
     state.audioBitrate = parseInt(e.target.value);
     localStorage.setItem('audioBitrate', state.audioBitrate);
   });
 
+  updatePickerParamsPill();
 }
 
 initSettings();
+initVideoFloatingChrome();
 void initUpdateAcceleration({notify:toast});
 initAccompaniment();
 initVoice({ openVoiceSettings: () => showSettings('system', 'voice') });

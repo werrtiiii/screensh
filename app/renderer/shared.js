@@ -40,10 +40,10 @@ export const state = {
   pendingShareRelay: false,
   frameRate: 60,
   maxBitrate: 0,
+  dynamicBitrate: true,
   audioBitrate: 128,
   shareAudio: true,
   adjustingShare: false,
-  adaptiveResolution: false,
   // EasyTier or the explicitly selected LAN address supplies the reachable route.
   stunServer: '',
   turnServer: ''

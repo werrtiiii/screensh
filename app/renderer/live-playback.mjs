@@ -31,7 +31,7 @@ export function attachWatchPresentation(video, status) {
 }
 
 // Live viewing always follows the current stream; only leaving stops playback.
-export function attachLivePlayback(video, { onPlaybackBlocked = () => {}, onFullscreenError = () => {}, getNativeTime, audioEnabled = true } = {}) {
+export function attachLivePlayback(video, { onPlaybackBlocked = () => {}, onFullscreenError = () => {}, getNativeTime, audioEnabled = true, actions = [] } = {}) {
   let disposed = false, pending = false, blocked = false;
   video.setAttribute('aria-label', '直播画面');
   video.controls = false;
@@ -55,6 +55,8 @@ export function attachLivePlayback(video, { onPlaybackBlocked = () => {}, onFull
   mute.classList.toggle('hidden', !audioEnabled);
   volume.classList.toggle('hidden', !audioEnabled);
   const fullscreen = controls.querySelector('[data-live-fullscreen]');
+  const mountedActions = actions.filter(Boolean).map(node => ({ node, home: node.parentElement }));
+  for (const { node } of mountedActions) controls.insertBefore(node, fullscreen);
   stage.append(controls);
 
   function syncVolume() {
@@ -129,6 +131,7 @@ export function attachLivePlayback(video, { onPlaybackBlocked = () => {}, onFull
     video.removeEventListener('timeupdate', syncTime);
     document.removeEventListener('fullscreenchange', syncFullscreen);
     if (document.fullscreenElement === stage) document.exitFullscreen().catch(() => {});
+    for (const { node, home } of mountedActions) { if (home) home.append(node); }
     controls.remove();
   };
 }

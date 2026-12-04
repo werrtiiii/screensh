@@ -115,7 +115,9 @@ let easytierRpc=null;
 const {allocateRpcPortal,createMemberRoutes}=require('./main/member-routes.cjs');
 const memberRoutes=createMemberRoutes({exe:resource('easytier-cli.exe'),getContext:()=>easytier.child?.exitCode===null&&virtualIp?easytierRpc:null});
 const tunnelForwarder=require('./main/tunnel-forwarder.cjs').createTunnelForwarder({exe:resource('easytier-cli.exe'),getContext:()=>easytier.child?.exitCode===null&&virtualIp?easytierRpc:null});
-const nativeDirectWatch=require('./main/native-direct-watch.cjs').createNativeDirectWatch({utilityProcess,MessageChannelMain,forwarder:tunnelForwarder,readRoutes:()=>memberRoutes.read()});
+const {createNativeDirectWatch,canUseNativeDirectRelay}=require('./main/native-direct-watch.cjs');
+const nativeDirectWatch=createNativeDirectWatch({utilityProcess,MessageChannelMain,forwarder:tunnelForwarder,readRoutes:()=>memberRoutes.read()});
+ipcMain.handle('can-use-native-direct-relay',()=>canUseNativeDirectRelay());
 ipcMain.handle('open-native-direct-watch',(event,{id,sdp,host,relayTransport,fromRelay}={})=>{
   requireMainWindow(event);
   const {isPrivateVirtualIp}=require('./main/virtual-address.cjs');
@@ -345,22 +347,96 @@ ipcMain.handle('start-easytier', async (_event, roomId, configuredPeers, network
   return ip;
 });
 
-const capturePreviews=types=>desktopCapturer.getSources({types,thumbnailSize:{width:256,height:144},fetchWindowIcons:false});
+const capturePreviews=types=>desktopCapturer.getSources({types,thumbnailSize:{width:320,height:180},fetchWindowIcons:false});
+const platformSourceLister=require('./main/platform-sources.cjs').createPlatformSourceLister();
+let cachedSources = null, cachedSourcesAt = 0, pendingSources = null;
+const cachedPreviews = new Map(), pendingPreviews = new Map();
+async function listFastSources(maxAgeMs = 1200) {
+  const now = Date.now();
+  if (cachedSources && now - cachedSourcesAt < maxAgeMs) return cachedSources;
+  if (pendingSources) return pendingSources;
+  const displays = screen.getAllDisplays();
+  pendingSources = (async () => {
+    try {
+      const platformList = await platformSourceLister.list(displays);
+      if (platformList.length) { cachedSources = platformList; cachedSourcesAt = Date.now(); return platformList; }
+    } catch {}
+    try {
+      const { listNativeCaptureSources } = require('./main/native-direct-publisher.cjs');
+      const nativeList = await listNativeCaptureSources(displays);
+      if (nativeList.length) { cachedSources = nativeList; cachedSourcesAt = Date.now(); return nativeList; }
+    } catch {}
+    const obsList = await obs.sources(displays);
+    cachedSources = obsList;
+    cachedSourcesAt = Date.now();
+    return obsList;
+  })().finally(() => { pendingSources = null; });
+  return pendingSources;
+}
+async function getFastScreenPreviews(previewType, maxAgeMs = 2000) {
+  const hit = cachedPreviews.get(previewType);
+  if (hit && Date.now() - hit.at < maxAgeMs) return hit.items;
+  if (pendingPreviews.has(previewType)) return pendingPreviews.get(previewType);
+  const task = (async () => {
+    const displays = screen.getAllDisplays();
+    try {
+      const fast = await platformSourceLister.previews(previewType, displays);
+      const complete = previewType === 'screen'
+        ? fast.length > 0 && fast.every(item => item.thumbnail)
+        : fast.length === 0 || fast.some(item => item.thumbnail);
+      if (complete) {
+        cachedPreviews.set(previewType, { at: Date.now(), items: fast });
+        return fast;
+      }
+    } catch {}
+    const previews = capturePreviews([previewType]).catch(error => {
+      console.warn('[Capture previews]', error.message);
+      return [];
+    });
+    const sources = await listFastSources(3000);
+    const attached = attachCapturePreviews(sources.filter(source => source.type === previewType), await previews);
+    cachedPreviews.set(previewType, { at: Date.now(), items: attached });
+    return attached;
+  })().finally(() => { pendingPreviews.delete(previewType); });
+  pendingPreviews.set(previewType, task);
+  return task;
+}
+ipcMain.on('prewarm-screens', event => {
+  if (event.sender !== mainWindow?.webContents) return;
+  void listFastSources(2000).catch(() => {});
+  void getFastScreenPreviews('window', 2500).catch(() => {});
+});
 ipcMain.handle('get-screens', async (event, previewType) => {
   requireMainWindow(event);
-  if (previewType === undefined) return obs.sources(screen.getAllDisplays());
+  if (previewType === undefined) return listFastSources(1200);
   if (previewType !== 'window' && previewType !== 'screen') throw Error('无效的共享预览类型');
-  const previews = capturePreviews([previewType]).catch(error => {
-    console.warn('[Capture previews]', error.message);
-    return [];
-  });
-  const sources = await obs.sources(screen.getAllDisplays());
-  return attachCapturePreviews(sources.filter(source => source.type === previewType), await previews);
+  return getFastScreenPreviews(previewType, 1200);
 });
 ipcMain.handle('check-video-encoder', (event,encoder) => {
   requireMainWindow(event);
   if (!require('./main/video-encoder').isVideoEncoder(encoder)) throw Error('视频编码器选项无效');
   return obs.checkVideoEncoder(encoder);
+});
+ipcMain.handle('get-encoder-recommendations', async event => {
+  requireMainWindow(event);
+  const all = ['nvenc', 'nvenc-av1', 'nvenc-hevc', 'amf', 'amf-av1', 'amf-hevc', 'qsv', 'qsv-av1', 'qsv-hevc', 'x264'];
+  if (process.platform !== 'win32') return { available: ['x264'], recommended: 'x264', primaryVendor: '' };
+  try {
+    const info = await app.getGPUInfo('basic');
+    const devices = Array.isArray(info?.gpuDevice) ? info.gpuDevice : [];
+    const vendorName = id => id === 0x10DE ? 'nvidia' : id === 0x1002 ? 'amd' : id === 0x8086 ? 'intel' : '';
+    const vendors = [...new Set(devices.map(d => vendorName(Number(d?.vendorId))).filter(Boolean))];
+    if (!vendors.length) return { available: all, recommended: 'x264', primaryVendor: '' };
+    const activeDev = devices.find(d => d?.active && vendorName(Number(d.vendorId)));
+    const primaryVendor = vendorName(Number(activeDev?.vendorId)) || vendors[0];
+    const orderedVendors = [primaryVendor, ...vendors.filter(v => v !== primaryVendor)];
+    const byVendor = { nvidia: ['nvenc', 'nvenc-av1', 'nvenc-hevc'], amd: ['amf', 'amf-av1', 'amf-hevc'], intel: ['qsv', 'qsv-av1', 'qsv-hevc'] };
+    const available = [...orderedVendors.flatMap(v => byVendor[v] || []), 'x264'];
+    const recommended = byVendor[primaryVendor]?.[0] || 'x264';
+    return { available, recommended, primaryVendor };
+  } catch {
+    return { available: all, recommended: 'x264', primaryVendor: '' };
+  }
 });
 
 function validateConfig(config) {
@@ -373,6 +449,7 @@ function validateConfig(config) {
     || !['auto', '1920x1080', '1280x720', '854x480'].includes(config.resolution)
     || ![15, 30, 60, 90, 120].includes(config.frameRate)
     || !Number.isInteger(config.maxBitrate) || (config.maxBitrate !== 0 && (config.maxBitrate < 100 || config.maxBitrate > 10000))
+    || (config.dynamicBitrate !== undefined && typeof config.dynamicBitrate !== 'boolean')
     || ![32, 64, 128, 256].includes(config.audioBitrate) || typeof config.shareAudio !== 'boolean') throw new Error('共享设置无效');
 }
 function checkCleanup(results, labels) {
@@ -383,16 +460,33 @@ function checkCleanup(results, labels) {
 function stopShareResources() {
   if (shareCleanup) return shareCleanup;
   const direct=directOutputs?.active;
+  const externalDirect=!!(direct && (externalObs.active || directOutputs?.isExternalObsActive?.()));
   // Keep WHIP/UDP endpoints alive until publishers finish their DELETE/stop.
   // Every resource is still released even if one of the publishers fails.
-  shareCleanup=Promise.allSettled([
-    Promise.resolve().then(async()=>{
-      const results = await Promise.allSettled([localScenePreview?.close(), directOutputs?.stop()]);
-      if (!direct) await (obs?.stopAndWait ? obs.stopAndWait() : obs?.stop());
-      checkCleanup(results, ['本机预览','直连输出']);
-    }),
-    Promise.resolve().then(()=>externalObs.stop()),
-  ]).then(async publishers=>{
+  const publishersPromise = externalDirect
+    ? Promise.resolve().then(async () => {
+        const extResult = await Promise.allSettled([externalObs.stop()]);
+        const directResults = await Promise.allSettled([localScenePreview?.close(), directOutputs?.stop()]);
+        return [
+          {
+            status: 'fulfilled',
+            value: checkCleanup(directResults, ['本机预览', '直连输出']),
+          },
+          extResult[0],
+        ];
+      }).catch(error => [
+        { status: 'rejected', reason: error },
+        { status: 'fulfilled', value: undefined },
+      ])
+    : Promise.allSettled([
+        Promise.resolve().then(async()=>{
+          const results = await Promise.allSettled([localScenePreview?.close(), directOutputs?.stop()]);
+          if (!direct) await (obs?.stopAndWait ? obs.stopAndWait() : obs?.stop());
+          checkCleanup(results, ['本机预览','直连输出']);
+        }),
+        Promise.resolve().then(()=>externalObs.stop()),
+      ]);
+  shareCleanup=publishersPromise.then(async publishers=>{
     const publisher=relayPublisher;relayPublisher=null;
     const resources=await Promise.allSettled([
       Promise.resolve().then(()=>{ if (!direct || mediamtx.child) return mediamtx.stop(); }),
@@ -425,11 +519,32 @@ ipcMain.handle('start-sharing', async (event, config) => {
   if (shareStop) await shareStop;
   if (runtimeLeave || quitting) throw new Error('正在退出，请稍候');
   if (!virtualIp) throw new Error('请先加入房间');
-  if (shareStart || obs.outputs.has('main') || externalObs.active) throw new Error('共享正在启动或已启动');
+  if (shareStart || obs.outputs.has('main') || (!config.directPeer && externalObs.active)) throw new Error('共享正在启动或已启动');
+  if (config.directPrepare && config.sourceType === 'obs') {
+    if (directOutputs?.active) throw Error('请先停止直连共享');
+    const current = ++generation;
+    shareStart = (async () => {
+      try {
+        const result = await getDirectOutputs().prepareExternalObs(config, url => {
+          if (current !== generation) throw Error('共享启动已取消');
+          return externalObs.start(url);
+        });
+        if (current !== generation) throw Error('共享启动已取消');
+        return result;
+      } catch (error) {
+        if (current === generation) {
+          try { await stopShareResources(); }
+          catch (cleanupError) { throw new Error(`${error.message}；${cleanupError.message}`); }
+        }
+        throw error;
+      }
+    })().finally(() => { shareStart = null; });
+    return shareStart;
+  }
   if (config.directPeer) {
     const peer = config.directPeer;
     const { isPrivateVirtualIp } = require('./main/virtual-address.cjs');
-    if (config.videoRelay || config.sourceType === 'obs' || !isPrivateVirtualIp(peer.virtualIp) ||
+    if (config.videoRelay || !isPrivateVirtualIp(peer.virtualIp) ||
       peer.virtualIp === virtualIp || typeof peer.id !== 'string' || !/^[a-f0-9-]{36}$/.test(peer.id)) throw Error('无效的直连会话');
     return getDirectOutputs().start({ peer, config, virtualIp, noTun:!!easytierRpc?.noTun });
   }
@@ -483,7 +598,7 @@ ipcMain.handle('update-direct-share-bitrate', (event, bitrate) => {
   requireMainWindow(event);
   if (!directOutputs?.active || shareStop || !Number.isInteger(bitrate) || bitrate < 100 || bitrate > 10000)
     throw Error('无法调整直连共享码率');
-  return obs.updateVideoBitrate(bitrate);
+  return directOutputs.updateBitrate(bitrate);
 });
 let localScenePreview;
 ipcMain.handle('open-local-scene-preview', (event, id, config) => {
@@ -491,7 +606,7 @@ ipcMain.handle('open-local-scene-preview', (event, id, config) => {
   if (runtimeLeave || quitting || shareStop || !virtualIp || shareStart || externalObs.active ||
     config.sourceType === 'obs' || typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw Error('无法订阅本机共享画面');
   localScenePreview ??= require('./main/local-scene-preview.cjs').createLocalScenePreview(obs);
-  return localScenePreview.open({id,config,sender:event.sender});
+  return localScenePreview.open({id,config,sender:event.sender,externalSource:!!directOutputs?.isNativeActive()});
 });
 ipcMain.handle('close-local-scene-preview', (event,id) => {
   requireMainWindow(event);
@@ -499,7 +614,8 @@ ipcMain.handle('close-local-scene-preview', (event,id) => {
 });
 ipcMain.handle('start-local-share-preview', (event, id, config) => {
   requireMainWindow(event); validateConfig(config);
-  if (runtimeLeave || quitting || shareStop || !virtualIp || shareStart || obs.outputs.has('main') || externalObs.active || config.sourceType === 'obs' ||
+  if (runtimeLeave || quitting || shareStop || !virtualIp || shareStart || obs.outputs.has('main') ||
+    (config.sourceType === 'obs' ? !directOutputs?.isNativeActive() : externalObs.active) ||
     typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw Error('无法启动本机预览');
   const loopback = '127.0.0.1';
   return getDirectOutputs().start({ peer:{id,virtualIp:loopback},config,virtualIp:loopback,local:true });
@@ -563,6 +679,7 @@ function enterMain(){
     const { createTrayController } = require('./main/tray-controller.cjs');
     trayController = createTrayController({ Tray, Menu, nativeImage }, { getWindow: () => mainWindow, canClose: () => quitReady, quit: () => app.quit() });
     createWindow();
+    setTimeout(() => void platformSourceLister.warmup().catch(() => {}), 300).unref?.();
     // Keep startup responsive and retry deferred/locked old hosts each launch.
     try{
       const bin=path.dirname(require.resolve('obs-studio-node/package.json')).replace(/([\\/])app\.asar(?=[\\/])/, '$1app.asar.unpacked');
@@ -576,6 +693,7 @@ function prepareQuit(exit) {
   if (quitPromise) return quitPromise;
   quitting = true;
   quitPromise = Promise.allSettled([leaveRuntime(), peerTester.stop()]).then(async () => {
+    platformSourceLister.close();
     try { await obs?.shutdown(); } finally { trayController?.destroy(); quitReady = true; return await exit(); }
   });
   return quitPromise;

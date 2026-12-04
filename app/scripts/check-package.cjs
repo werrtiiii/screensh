@@ -48,9 +48,6 @@ const probe = `
     load('socket.io-client');
     if (typeof require(${JSON.stringify(path.join(resources,'screensh-shared-texture.node'))}).duplicate !== 'function')
       throw new Error('Native shared texture module failed to load');
-    const { PeerConnection, cleanup } = load('node-datachannel');
-    new PeerConnection('package-check', {iceServers:[]}).close();
-    cleanup();
     engine.init();
     if (!engine.osn.ServiceFactory.types().includes('whip_custom')) throw new Error('Missing WHIP plugin');
     const source = engine.osn.InputFactory.create('color_source_v3', 'package-check', {width: 640, height: 360});
