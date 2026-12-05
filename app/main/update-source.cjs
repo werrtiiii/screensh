@@ -29,6 +29,10 @@ function createUpdateSource({repository}={},fetchFile=globalThis.fetch,{getAccel
             info=parseUpdateInfo(raw,'latest.yml',manifestUrl);
             const expected=`ScreenSh-${String(tag).replace(/^v/,'')}-Setup.exe`;
             if(info.version!==String(tag).replace(/^v/,'')||info.build!==undefined||info.packages||!Array.isArray(info.files)||!info.files.length||info.files.some(file=>file.url!==expected||!Number.isSafeInteger(file.size)||file.size<=0||!/^[A-Za-z0-9+/]{86}==$/.test(file.sha512||'')))throw Error('加速源更新清单与正式版本不匹配');
+            if(info.screenshBuild!==undefined){
+              if(!Number.isInteger(info.screenshBuild)||info.screenshBuild<1||info.screenshBuild>65535)throw Error('加速源更新清单构建号无效');
+              if(info.screenshBuild>1)info.build=info.screenshBuild;
+            }
             if(info.portable)require('./portable-updater.cjs').portableArtifact(info);
             if(info.incremental)require('./portable-updater.cjs').incrementalArtifact(info);
             info={...info,tag,releaseName:release.name||tag,releaseNotes:release.body||''};
@@ -40,7 +44,11 @@ function createUpdateSource({repository}={},fetchFile=globalThis.fetch,{getAccel
           try {
             if(!info)info=await super.getLatestVersion();
             // The base manifest remains compatible with legacy clients.
-            if(info.build!==undefined||parseUpdateKey(info.version)?.build!==1)throw Error('正式版更新身份无效');
+            if(info.build!==undefined&&info.build!==info.screenshBuild||parseUpdateKey(info.version)?.build!==1)throw Error('正式版更新身份无效');
+            if(info.screenshBuild!==undefined){
+              if(!Number.isInteger(info.screenshBuild)||info.screenshBuild<1||info.screenshBuild>65535)throw Error('正式版更新构建号无效');
+              if(info.screenshBuild>1)info.build=info.screenshBuild;
+            }
             if(info.portable)require('./portable-updater.cjs').portableArtifact(info);
             if(info.incremental)require('./portable-updater.cjs').incrementalArtifact(info);
           } catch(error) {
@@ -49,7 +57,7 @@ function createUpdateSource({repository}={},fetchFile=globalThis.fetch,{getAccel
           }
           const currentVersion=this.updater.currentVersion.version;
           const currentBuild=this.updater.currentBuild;
-          if(currentBuild!==undefined && parseUpdateKey(currentVersion) && (!info || compareUpdateKeys(info.version,currentVersion)<=0)) {
+          if(currentBuild!==undefined && parseUpdateKey(currentVersion) && (!info || compareUpdateKeys(updateKey({version:info.version,build:info.build??1}),updateKey({version:currentVersion,build:currentBuild}))<=0)) {
             const token=this.updater.updateCancellationToken;
             try {
               const tag=info?.version===currentVersion&&info.tag===`v${currentVersion}` ? info.tag : currentVersion;

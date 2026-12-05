@@ -5,28 +5,34 @@ const {keepLocaleFile}=require('./package-locales.cjs');
 
 const {version,screenshBuild:build=1}=require('../package.json');
 const hotfix=build>1;
-const updateManifest=hotfix
-  ? JSON.parse(fs.readFileSync(path.resolve(__dirname,`../dist/ScreenSh-${version}-hotfix.json`),'utf8'))
-  : require('js-yaml').load(fs.readFileSync(path.resolve(__dirname,'../dist/latest.yml'),'utf8'));
-if(hotfix){
-  if(updateManifest.schemaVersion!==1||updateManifest.version!==version||updateManifest.build!==build||!updateManifest.portable||!updateManifest.incremental)throw Error('Invalid hotfix index');
-}else require('node:child_process').execFileSync(process.execPath,[path.join(__dirname,'check-legacy-release.cjs')],{stdio:'inherit',windowsHide:true});
-const target=require('../main/update-identity.cjs').updateKey(updateManifest);
-if(updateManifest.portable){
-  const {portableArtifact}=require('../main/portable-updater.cjs'),file=portableArtifact(updateManifest);
-  const archive=path.resolve(__dirname,'../dist',file.url);
-  if(fs.statSync(archive).size!==file.size)throw Error('Portable update archive size mismatch');
-  const checksum=require('node:crypto').createHash('sha512').update(fs.readFileSync(archive)).digest('base64');
-  if(checksum!==file.sha512)throw Error('Portable update archive checksum mismatch');
+const updateManifest=require('js-yaml').load(fs.readFileSync(path.resolve(__dirname,'../dist/latest.yml'),'utf8'));
+require('node:child_process').execFileSync(process.execPath,[path.join(__dirname,'check-legacy-release.cjs')],{stdio:'inherit',windowsHide:true});
+if(hotfix&&(updateManifest.screenshBuild!==build||updateManifest.build!==undefined))throw Error('Invalid screenshBuild in latest.yml');
+const target=version;
+function verifyManifestAssets(manifest,manifestTarget){
+  if(manifest.portable){
+    const {portableArtifact}=require('../main/portable-updater.cjs'),file=portableArtifact(manifest);
+    const archive=path.resolve(__dirname,'../dist',file.url);
+    if(fs.statSync(archive).size!==file.size)throw Error('Portable update archive size mismatch');
+    const checksum=require('node:crypto').createHash('sha512').update(fs.readFileSync(archive)).digest('base64');
+    if(checksum!==file.sha512)throw Error('Portable update archive checksum mismatch');
+  }
+  if(manifest.incremental){
+    const {incrementalArtifact}=require('../main/portable-updater.cjs');
+    const {parseManifest,digest}=require('../main/update-blocks.cjs');
+    const descriptor=incrementalArtifact(manifest),directory=path.resolve(__dirname,'../dist');
+    const raw=fs.readFileSync(path.join(directory,descriptor.url));
+    if(raw.length!==descriptor.size||digest(raw,'sha512','base64')!==descriptor.sha512)throw Error('Incremental manifest checksum mismatch');
+    const parsed=parseManifest(raw,manifestTarget),packed=fs.readFileSync(path.join(directory,parsed.pack.url));
+    if(packed.length!==parsed.pack.size||digest(packed,'sha512','base64')!==parsed.pack.sha512)throw Error('Incremental block pack checksum mismatch');
+  }
 }
-if(updateManifest.incremental){
-  const {incrementalArtifact}=require('../main/portable-updater.cjs');
-  const {parseManifest,digest}=require('../main/update-blocks.cjs');
-  const descriptor=incrementalArtifact(updateManifest),directory=path.resolve(__dirname,'../dist');
-  const raw=fs.readFileSync(path.join(directory,descriptor.url));
-  if(raw.length!==descriptor.size||digest(raw,'sha512','base64')!==descriptor.sha512)throw Error('Incremental manifest checksum mismatch');
-  const manifest=parseManifest(raw,target),packed=fs.readFileSync(path.join(directory,manifest.pack.url));
-  if(packed.length!==manifest.pack.size||digest(packed,'sha512','base64')!==manifest.pack.sha512)throw Error('Incremental block pack checksum mismatch');
+verifyManifestAssets(updateManifest,target);
+const hotfixIndexPath=path.resolve(__dirname,`../dist/ScreenSh-${version}-hotfix.json`);
+if(fs.existsSync(hotfixIndexPath)){
+  const legacyHotfix=JSON.parse(fs.readFileSync(hotfixIndexPath,'utf8'));
+  if(legacyHotfix.schemaVersion!==1||legacyHotfix.version!==version||legacyHotfix.build!==build||!legacyHotfix.portable||!legacyHotfix.incremental)throw Error('Invalid hotfix index');
+  verifyManifestAssets(legacyHotfix,require('../main/update-identity.cjs').updateKey(legacyHotfix));
 }
 for (const name of ['latest.yml', `ScreenSh-${version}-Setup.exe`, `ScreenSh-${version}-Setup.exe.blockmap`]) {
   if (!fs.statSync(path.resolve(__dirname, '../dist', name), { throwIfNoEntry: false })?.isFile()) throw new Error(`Missing release file: ${name}`);
@@ -152,7 +158,6 @@ if(hotfix){
   require('node:child_process').execFileSync(process.execPath,[path.resolve(__dirname,'../tests/integration/check-incremental-update.cjs'),'--hotfix'],{stdio:'inherit',windowsHide:true,timeout:120000});
   const powershell=path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe');
   require('node:child_process').execFileSync(powershell,['-NoProfile','-File',path.resolve(__dirname,'../tests/integration/check-portable-update.ps1'),'-Hotfix'],{stdio:'inherit',windowsHide:true,timeout:120000});
-  process.exit(0);
 }
 const bootstrapCheck=spawnSync(process.execPath,[path.resolve(__dirname,'../tests/integration/check-installer-bootstrap.cjs')],{env:process.env,windowsHide:true,encoding:'utf8',timeout:60000});
 if(bootstrapCheck.error||bootstrapCheck.status!==0)throw bootstrapCheck.error||new Error('Installer shell-context bootstrap check failed: '+bootstrapCheck.stderr+bootstrapCheck.stdout);

@@ -19,10 +19,11 @@ function assertTree(directory){
   }
 }
 async function removeTree(directory){assertTree(directory);await fs.promises.rm(directory,{recursive:true,force:true});}
-async function cleanupIncrementalCache(cache,currentVersion){
+async function cleanupIncrementalCache(cache,currentVersion,keepStages=new Set()){
   const directory=path.join(cache,'incremental');noLinks(directory);
   if(!fs.existsSync(directory))return;
   for(const entry of fs.readdirSync(directory,{withFileTypes:true})){
+    if(keepStages.has(entry.name))continue;
     const match=entry.name.match(/^([\d.]+(?:-b\d+)?)-([a-f0-9]{64})$/);
     if(!entry.isDirectory()||entry.isSymbolicLink()||!parseUpdateKey(match?.[1])||compareUpdateKeys(match[1],currentVersion)>0)continue;
     const stage=path.join(directory,entry.name),manifest=path.join(stage,'manifest.json');noLinks(manifest);

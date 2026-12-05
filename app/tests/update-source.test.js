@@ -96,3 +96,24 @@ test('same-version updates resolve all artifacts on the existing formal release'
   index={...index,build:3};assert.deepEqual(await f.provider.getLatestVersion(),info,'reject mismatching asset names');
   stable={...info,version:'1.5.5'};urls.length=0;assert.deepEqual(await f.provider.getLatestVersion(),stable);assert.equal(urls.length,0);
 });
+
+test('latest.yml screenshBuild promotes same-version update without fetching hotfix.json', async t => {
+  const sameBuildInfo = {
+    ...info,
+    screenshBuild: 2,
+    portable: { ...info.files[0], url: 'ScreenSh-1.5.4-Update.zip' },
+    incremental: { ...info.files[0], url: 'ScreenSh-1.5.4-Update.json' },
+  };
+  const { GitHubProvider } = require('electron-updater/out/providers/GitHubProvider');
+  t.mock.method(GitHubProvider.prototype, 'getLatestVersion', async () => ({ ...sameBuildInfo }));
+  const urls = [];
+  const f = fixture({ enabled: false }, async url => { urls.push(String(url)); return new Response('', { status: 404 }); });
+  f.client.currentVersion = { version: '1.5.4' };
+  f.client.currentBuild = 1;
+  const found = await f.provider.getLatestVersion();
+  assert.equal(found.version, '1.5.4');
+  assert.equal(found.build, 2);
+  assert.equal(urls.length, 0);
+  assert.equal(f.provider.resolveFiles({ ...found, files: [found.portable] })[0].url.href, 'https://github.com/werrtiiii/screensh/releases/download/1.5.4/ScreenSh-1.5.4-Update.zip');
+  assert.equal(f.provider.resolveFiles({ ...found, files: [found.incremental] })[0].url.href, 'https://github.com/werrtiiii/screensh/releases/download/1.5.4/ScreenSh-1.5.4-Update.json');
+});

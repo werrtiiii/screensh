@@ -13,7 +13,7 @@ function createPendingUpdate({file}) {
   function valid(record) {
     const identity = parseUpdateKey(record?.version);
     return identity
-      && typeof record.fileName==='string' && (identity.build===1&&/^[^\\/:]+\.exe$/i.test(record.fileName)||record.fileName===`ScreenSh-${record.version}-Update.zip`||record.fileName===`ScreenSh-${record.version}-Update.json`)
+      && typeof record.fileName==='string' && (/^[^\\/:]+\.exe$/i.test(record.fileName)||record.fileName===`ScreenSh-${record.version}-Update.zip`||record.fileName===`ScreenSh-${record.version}-Update.json`||record.fileName===`ScreenSh-${identity.version}-Update.zip`||record.fileName===`ScreenSh-${identity.version}-Update.json`)
       && /^[A-Za-z0-9+/]{86}==$/.test(record.sha512);
   }
   return {
@@ -47,7 +47,9 @@ function createPendingUpdate({file}) {
       const installer=await helper.getValidCachedUpdateFile(fileInfo,updater.logger || console);
       if (!installer) { clear(); throw Error('本地更新包缺失或校验失败，请重新下载更新'); }
       if (path.resolve(installer)!==path.resolve(helper.cacheDirForPendingUpdate,record.fileName)) throw Error('本地更新包路径无效');
-      if(record.fileName.endsWith('-Update.json')&&!await require('./update-blocks.cjs').verifyInWorker({root:path.resolve(helper.cacheDir,'../..'),pending:helper.cacheDirForPendingUpdate,raw:fs.readFileSync(installer),version:record.version})){clear();await helper.clear();return null;}
+      const identity=parseUpdateKey(record.version);
+      const manifestVersion=record.fileName===`ScreenSh-${identity.version}-Update.json`?identity.version:record.version;
+      if(record.fileName.endsWith('-Update.json')&&!await require('./update-blocks.cjs').verifyInWorker({root:path.resolve(helper.cacheDir,'../..'),pending:helper.cacheDirForPendingUpdate,raw:fs.readFileSync(installer),version:manifestVersion})){clear();await helper.clear();return null;}
       if (/\.exe$/i.test(record.fileName)&&typeof updater.verifySignature!=='function') throw Error('当前平台不支持本地更新包安装');
       const signatureError=/\.exe$/i.test(record.fileName)?await updater.verifySignature(installer):null;
       if (signatureError) { clear(); throw Error('本地更新包签名校验失败，请重新下载更新'); }
@@ -78,12 +80,21 @@ function createPendingUpdate({file}) {
         }
       }
       let changed=false;
+      const keepStages=new Set();
+      if(future&&candidate?.fileName?.endsWith('-Update.json')){
+        const candidatePath=path.join(pending,candidate.fileName);noLinks(candidatePath);
+        if(fs.existsSync(candidatePath))try{
+          const raw=fs.readFileSync(candidatePath),manifestVersion=JSON.parse(raw.toString('utf8')).version;
+          if(manifestVersion)keepStages.add(manifestVersion+'-'+digest(raw));
+        }catch{}
+      }
       // Stages survive failed downloads and are retired only after a healthy
       // startup of that version or a newer version. Future downloads stay intact.
-      await cleanupIncrementalCache(cache,currentVersion);
+      await cleanupIncrementalCache(cache,currentVersion,keepStages);
       const remove=[];
       if(fs.existsSync(pending))for(const entry of await fs.promises.readdir(pending,{withFileTypes:true})){
         if(!entry.isFile()||entry.isSymbolicLink())continue;
+        if(future&&candidate?.fileName===entry.name)continue;
         const version=packageVersion(entry.name);
         if(!version||compareUpdateKeys(version,currentVersion)>0)continue;
         // Migrate cleanup of checkpoints created by the earlier pending layout.
@@ -97,7 +108,7 @@ function createPendingUpdate({file}) {
       for(const name of ['installer.exe','portable.zip','current.blockmap','installed-update.json'])changed=await unlinkOwned(path.join(cache,name))||changed;
       // The metadata and receipts are removed last. Every step is idempotent,
       // including a retry after the archive was deleted but metadata was locked.
-      if(metadataVersion&&compareUpdateKeys(metadataVersion,currentVersion)<=0){changed=await unlinkOwned(path.join(pending,'current.blockmap'))||changed;changed=await unlinkOwned(metadataPath)||changed;}
+      if(!future&&metadataVersion&&compareUpdateKeys(metadataVersion,currentVersion)<=0){changed=await unlinkOwned(path.join(pending,'current.blockmap'))||changed;changed=await unlinkOwned(metadataPath)||changed;}
       if(record&&compareUpdateKeys(record.version,currentVersion)<=0){clear();changed=true;}
       const attempt=readAttempt(),attemptVersion=packageVersion(attempt?.fileName);
       if(attemptVersion&&compareUpdateKeys(attemptVersion,currentVersion)<=0)await unlinkOwned(attemptFile);

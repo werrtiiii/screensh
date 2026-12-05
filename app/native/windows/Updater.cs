@@ -182,7 +182,10 @@ namespace ScreenSh.Windows
         {
             string archive = Path.GetFullPath(job.Installer), pending = Common.Full(Path.Combine(job.Root, "data/updates/pending"));
             bool incremental = archive.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
-            if (!Common.CI.Equals(Path.GetDirectoryName(archive), pending) || Path.GetFileName(archive) != "ScreenSh-" + job.Version + (incremental ? "-Update.json" : "-Update.zip"))
+            string baseVersion = Regex.Replace(job.Version, @"-b\d+$", "");
+            string ext = incremental ? "-Update.json" : "-Update.zip";
+            string fileName = Path.GetFileName(archive);
+            if (!Common.CI.Equals(Path.GetDirectoryName(archive), pending) || (fileName != "ScreenSh-" + job.Version + ext && fileName != "ScreenSh-" + baseVersion + ext))
                 throw new IOException("Invalid update package");
             foreach (string part in new[] { "data", "data/updates", "data/updates/pending", "data/updates/incremental", "data/updates/transactions" })
                 Common.NoLinks(Path.Combine(job.Root, part));
@@ -233,7 +236,10 @@ namespace ScreenSh.Windows
                         input.Position = 0;
                         using (var reader = new StreamReader(input, System.Text.Encoding.UTF8, true, 4096, true))
                             manifest = Common.Json.Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
-                        stage = Path.Combine(job.Root, "data/updates/incremental", job.Version + "-" + hash);
+                        string manifestVersion = Common.S(manifest, "version");
+                        if (manifestVersion != job.Version && manifestVersion != baseVersion)
+                            throw new IOException("Invalid update manifest");
+                        stage = Path.Combine(job.Root, "data/updates/incremental", manifestVersion + "-" + hash);
                         Common.Tree(stage);
                     }
                     else
@@ -247,7 +253,8 @@ namespace ScreenSh.Windows
                         using (var reader = new StreamReader(entry.Open()))
                             manifest = Common.Json.Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
                     }
-                    if (Common.N(manifest, "schemaVersion") != (incremental ? 2 : 1) || Common.S(manifest, "version") != job.Version)
+                    string targetVersion = Common.S(manifest, "version");
+                    if (Common.N(manifest, "schemaVersion") != (incremental ? 2 : 1) || (targetVersion != job.Version && targetVersion != baseVersion))
                         throw new IOException("Invalid update manifest");
                     var rows = Rows(manifest["files"]);
                     if (rows.Count == 0 || rows.Count > 30000)
@@ -381,7 +388,9 @@ namespace ScreenSh.Windows
         internal static void Setup(UpdateJob job)
         {
             string pending = Common.Full(Path.Combine(job.Root, "data/updates/pending")), archive = Path.GetFullPath(job.Installer);
-            if (!Common.CI.Equals(Path.GetDirectoryName(archive), pending) || Path.GetFileName(archive) != "ScreenSh-" + job.Version + "-Setup.exe")
+            string baseVersion = Regex.Replace(job.Version, @"-b\d+$", "");
+            string fileName = Path.GetFileName(archive);
+            if (!Common.CI.Equals(Path.GetDirectoryName(archive), pending) || (fileName != "ScreenSh-" + job.Version + "-Setup.exe" && fileName != "ScreenSh-" + baseVersion + "-Setup.exe"))
                 throw new IOException("Invalid installer path");
             Common.NoLinks(archive);
             if (Common.Hash(archive, "SHA512", false) != job.Checksum)
@@ -407,7 +416,8 @@ namespace ScreenSh.Windows
                         throw new IOException("Installer returned " + process.ExitCode);
                 }
                 var version = FileVersionInfo.GetVersionInfo(job.Exe);
-                if (String.Format("{0}.{1}.{2}", version.ProductMajorPart, version.ProductMinorPart, version.ProductBuildPart) != job.Version)
+                string exeVersion = String.Format("{0}.{1}.{2}", version.ProductMajorPart, version.ProductMinorPart, version.ProductBuildPart);
+                if (exeVersion != job.Version && exeVersion != baseVersion)
                     throw new IOException("Installed version does not match");
                 job.Log("installed", 0);
                 Common.Start(job.Exe, "--update-recovery", job.Root, false);

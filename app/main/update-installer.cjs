@@ -4,7 +4,9 @@ return async function launchInstaller({installer,sha512,version,exe,theme='light
   const root=path.dirname(exe),pending=path.join(root,'data/updates/pending');
   const identity=require('./update-identity.cjs').parseUpdateKey(version);
   const names=[`ScreenSh-${version}-Update.zip`,`ScreenSh-${version}-Update.json`];
-  if(identity?.build===1)names.push(`ScreenSh-${version}-Setup.exe`);
+  if(identity){
+    names.push(`ScreenSh-${identity.version}-Update.zip`,`ScreenSh-${identity.version}-Update.json`,`ScreenSh-${identity.version}-Setup.exe`);
+  }
   if(!identity||path.dirname(path.resolve(installer))!==path.resolve(pending)||!names.includes(path.basename(installer))||!/^[A-Za-z0-9+/]{86}==$/.test(sha512))throw Error('更新安装信息无效');
   let child,exited=false,spawnFailed=false,ready;
   try{

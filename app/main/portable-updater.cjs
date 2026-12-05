@@ -7,7 +7,8 @@ const {updateKey,compareUpdateKeys}=require('./update-identity.cjs');
 function portableArtifact(info) {
   const file = info?.portable;
   if (!file) return null; // Transitional releases may still contain only setup.exe.
-  if (file.url !== `ScreenSh-${updateKey(info)}-Update.zip` ||
+  const validUrls = new Set([`ScreenSh-${updateKey(info)}-Update.zip`, `ScreenSh-${info.version}-Update.zip`]);
+  if (!validUrls.has(file.url) ||
       !Number.isSafeInteger(file.size) || file.size <= 0 || !/^[A-Za-z0-9+/]{86}==$/.test(file.sha512 || '')) {
     throw Error('免安装更新包清单无效');
   }
@@ -16,7 +17,8 @@ function portableArtifact(info) {
 
 function incrementalArtifact(info){
   const file=info?.incremental;if(!file)return null;
-  if(file.url!==`ScreenSh-${updateKey(info)}-Update.json`||!Number.isSafeInteger(file.size)||file.size<=0||file.size>MAX_MANIFEST||!/^[A-Za-z0-9+/]{86}==$/.test(file.sha512||''))throw Error('差分更新清单无效');
+  const validUrls=new Set([`ScreenSh-${updateKey(info)}-Update.json`,`ScreenSh-${info.version}-Update.json`]);
+  if(!validUrls.has(file.url)||!Number.isSafeInteger(file.size)||file.size<=0||file.size>MAX_MANIFEST||!/^[A-Za-z0-9+/]{86}==$/.test(file.sha512||''))throw Error('差分更新清单无效');
   return file;
 }
 async function fetchUpdateRange(url,offset,length,packSize,token,fetchFile){
@@ -44,26 +46,30 @@ class PortableUpdater extends NsisUpdater {
     const { info, provider } = options.updateInfoAndProvider;
     const target = updateKey(info);
     if(this.forceFullInstaller){
-      if(info.build>1)throw Error('此热修仅提供免安装更新，请重试');
       const setup=info.files?.find(file=>file.url===`ScreenSh-${info.version}-Setup.exe`);
-      if(!setup||!Number.isSafeInteger(setup.size)||setup.size<=0||!/^[A-Za-z0-9+/]{86}==$/.test(setup.sha512||''))throw Error('完整安装包清单无效');
+      if(!setup){
+        if(info.build>1)throw Error('此热修仅提供免安装更新，请重试');
+        throw Error('完整安装包清单无效');
+      }
+      if(!Number.isSafeInteger(setup.size)||setup.size<=0||!/^[A-Za-z0-9+/]{86}==$/.test(setup.sha512||''))throw Error('完整安装包清单无效');
       return super.doDownloadUpdate({...options,disableDifferentialDownload:true,disableWebInstaller:true,updateInfoAndProvider:{...options.updateInfoAndProvider,info:{...info,files:[setup],packages:undefined}}});
     }
     const artifact = portableArtifact(info);
     if (!artifact) return super.doDownloadUpdate(options);
     const incremental=incrementalArtifact(info);
     if(incremental){
+      const manifestVersion = incremental.url === `ScreenSh-${info.version}-Update.json` ? info.version : target;
       const helper=await this.getOrCreateDownloadHelper(),pending=helper.cacheDirForPendingUpdate,root=path.dirname(process.execPath);
       const cached=path.join(pending,incremental.url);noLinks(pending);
       noLinks(cached);
-      if(fs.existsSync(cached)&&!await verifyInWorker({root,pending,raw:fs.readFileSync(cached),version:target}))await helper.clear();
+      if(fs.existsSync(cached)&&!await verifyInWorker({root,pending,raw:fs.readFileSync(cached),version:manifestVersion}))await helper.clear();
       try{
         const fileInfo=provider.resolveFiles({...info,files:[incremental],packages:undefined})[0];
         return await this.executeDownload({fileExtension:'json',downloadUpdateOptions:options,fileInfo,task:async(destination,downloadOptions)=>{
           await this.httpExecutor.download(fileInfo.url,destination,{...downloadOptions,onProgress:undefined});
           if(fs.statSync(destination).size!==incremental.size)throw Error('Incremental manifest size mismatch');
           const raw=fs.readFileSync(destination),checkCancelled=()=>{if(options.cancellationToken?.cancelled)throw new CancellationError();};
-          await prepareInWorker({root,pending,raw,version:target,checkCancelled,
+          await prepareInWorker({root,pending,raw,version:manifestVersion,checkCancelled,
             onProgress:progress=>this.emit('download-progress',progress),
             fetchRange:(pack,offset,length)=>{
               const packFile=provider.resolveFiles({...info,files:[pack],packages:undefined})[0];

@@ -40,3 +40,9 @@ test('only a higher build is offered within the same version and old builds cann
  confirmPortableStartup(root,'9.0.0-b2');assert.equal(fs.existsSync(path.join(dir,'confirmed')),false);
  confirmPortableStartup(root,'9.0.0-b3');assert.equal(fs.readFileSync(path.join(dir,'confirmed'),'utf8'),'9.0.0-b3');
 });
+
+test('same-version build update accepts base-version portable and incremental artifact names',()=>{
+ assert.equal(portableArtifact({version:'9.0.0',build:2,portable:artifact}),artifact);
+ const inc={url:'ScreenSh-9.0.0-Update.json',size:1234,sha512:artifact.sha512};
+ assert.equal(require('../main/portable-updater.cjs').incrementalArtifact({version:'9.0.0',build:2,incremental:inc}),inc);
+});
