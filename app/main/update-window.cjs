@@ -32,7 +32,7 @@ function createUpdateWindow({BrowserWindow,ipcMain,updates,enter,install,quit,ca
   function enterMain(context){context.closed=true;if(current===context)current=null;enter();context.window.destroy();}
   ipcMain.handle('updater-state',event=>{authorized(event);return updates.get();});
   ipcMain.handle('updater-retry',event=>run(authorized(event),true));
-  ipcMain.handle('updater-enter',event=>{const context=authorized(event);if(context.busy)throw Error('更新尚未完成');enterMain(context);});
+  ipcMain.handle('updater-enter',event=>{const context=authorized(event);if(context.installing)throw Error('正在安装更新');if(context.busy)stop(context);enterMain(context);});
   ipcMain.handle('updater-close',event=>{
     const context=authorized(event);if(context.installing)return false;
     stop(context);if(context.manual)context.window.destroy();else quit();return true;

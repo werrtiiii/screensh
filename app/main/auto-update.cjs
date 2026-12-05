@@ -9,6 +9,7 @@ function createAutoUpdate({file, packaged, currentVersion, currentBuild, getUpda
   let enabled = true;
   try { enabled = JSON.parse(fs.readFileSync(file, 'utf8')).enabled !== false; } catch {}
   let client, checking, downloading, cleaning, preparing, preparationToken, downloadToken, ready = false;
+  let speedState = null;
   let state = {status:'idle', currentVersion,...(currentBuild!==undefined?{currentBuild}:{})};
   let target;
   function showTarget(key) {
@@ -32,7 +33,21 @@ function createAutoUpdate({file, packaged, currentVersion, currentBuild, getUpda
       if(client.updateCancellationToken?.cancelled)return;
       const total=Number.isFinite(progress.total)&&progress.total>0?progress.total:0;
       const transferred=Number.isFinite(progress.transferred)&&progress.transferred>=0?progress.transferred:0;
-      publish({status:'downloading',percent:progress.percent,total,transferred,
+      const now=Date.now();
+      let bytesPerSecond=0;
+      if(Number.isFinite(progress.bytesPerSecond)&&progress.bytesPerSecond>0){
+        bytesPerSecond=Math.round(progress.bytesPerSecond);
+        speedState={at:now,transferred,bytesPerSecond};
+      }else if(!speedState||transferred<speedState.transferred){
+        speedState={at:now,transferred,bytesPerSecond:0};
+      }else if(now-speedState.at>=250&&transferred>speedState.transferred){
+        const instant=(transferred-speedState.transferred)*1000/(now-speedState.at);
+        bytesPerSecond=speedState.bytesPerSecond>0?Math.round(speedState.bytesPerSecond*0.4+instant*0.6):Math.round(instant);
+        speedState={at:now,transferred,bytesPerSecond};
+      }else{
+        bytesPerSecond=speedState.bytesPerSecond||0;
+      }
+      publish({status:'downloading',percent:progress.percent,total,transferred,bytesPerSecond,
         downloadMode:progress.downloadMode || (total&&state.packageBytes?(total<state.packageBytes?'differential':'full'):null)});
     });
     client.on('update-downloaded', info => { if(client.updateCancellationToken?.cancelled)return; pendingUpdates.remember(client,info); target=updateKey(info); ready = true; publish({status:'ready', ...showTarget(target)}); });
@@ -70,7 +85,7 @@ function createAutoUpdate({file, packaged, currentVersion, currentBuild, getUpda
     if (ready) return Promise.resolve(true);
     if (downloading) return downloading;
     downloading = (async () => {
-      try { publish({status:'downloading', percent:0,total:0,transferred:0,downloadMode:null}); const client=updater();client.updateCancellationToken=downloadToken=token;cancelled(token);await (downloadSource?downloadSource.download(client,token):client.downloadUpdate(token));cancelled(token); return true; }
+      try { speedState = {at:Date.now(),transferred:0,bytesPerSecond:0}; publish({status:'downloading', percent:0,total:0,transferred:0,bytesPerSecond:0,downloadMode:null}); const client=updater();client.updateCancellationToken=downloadToken=token;cancelled(token);await (downloadSource?downloadSource.download(client,token):client.downloadUpdate(token));cancelled(token); return true; }
       catch(error) { if(token.cancelled||error instanceof CancellationError)throw new CancellationError();const message = '下载失败，请检查网络'; publish({status:'error', message}); throw Error(message); }
     })().finally(() => { downloading = null;downloadToken=null; });
     return downloading;

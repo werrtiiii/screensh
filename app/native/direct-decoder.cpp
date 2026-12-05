@@ -5,6 +5,8 @@
 #include <io.h>
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d11_1.h>
+#include <d3dcompiler.h>
 #include <dxgi1_2.h>
 #include <algorithm>
 #include <chrono>
@@ -191,10 +193,35 @@ private:
 #ifdef SCREENSH_WEBRTC_RECEIVER
     RawFrame rawFrameCallback;
 #endif
-    struct TextureSlot { HANDLE handle{}; ID3D11Texture2D* texture{}; bool inFlight{}; };
+    struct TextureSlot {
+        HANDLE handle{};
+        ID3D11Texture2D* texture{};
+        ID3D11VideoProcessorOutputView* outView{};
+        ID3D11RenderTargetView* rtvY{};
+        ID3D11RenderTargetView* rtvUV{};
+        bool inFlight{};
+    };
     std::vector<TextureSlot> textures;
     size_t nextTexture = 0;
     UINT textureWidth = 0, textureHeight = 0;
+    bool texturePoolNeedsRt = false;
+    ID3D11VideoDevice* videoDevice = nullptr;
+    ID3D11VideoContext* videoContext = nullptr;
+    ID3D11VideoContext1* videoContext1 = nullptr;
+    ID3D11VideoProcessorEnumerator* videoProcEnum = nullptr;
+    ID3D11VideoProcessor* videoProcessor = nullptr;
+    UINT vpWidth = 0, vpHeight = 0;
+    ID3D11Texture2D* hdrStageTex = nullptr;
+    ID3D11ShaderResourceView* hdrSrvY = nullptr;
+    ID3D11ShaderResourceView* hdrSrvUV = nullptr;
+    ID3D11VertexShader* hdrVs = nullptr;
+    ID3D11PixelShader* hdrPsY = nullptr;
+    ID3D11PixelShader* hdrPsUV = nullptr;
+    ID3D11SamplerState* hdrSampler = nullptr;
+    ID3D11Buffer* hdrCb = nullptr;
+    UINT hdrWidth = 0, hdrHeight = 0;
+    bool hdrShaderFailed = false;
+    bool hdrLumaVerified = false;
     uint64_t texturePoolDrops = 0;
     uint64_t decodedFramesCount = 0;
     uint64_t totalDecodeTimeUs = 0;
@@ -224,19 +251,323 @@ private:
         texturePoolDrops++;
     }
 
+    void clearHdrToneMapper() {
+        if (hdrCb) { hdrCb->Release(); hdrCb = nullptr; }
+        if (hdrSampler) { hdrSampler->Release(); hdrSampler = nullptr; }
+        if (hdrPsUV) { hdrPsUV->Release(); hdrPsUV = nullptr; }
+        if (hdrPsY) { hdrPsY->Release(); hdrPsY = nullptr; }
+        if (hdrVs) { hdrVs->Release(); hdrVs = nullptr; }
+        if (hdrSrvUV) { hdrSrvUV->Release(); hdrSrvUV = nullptr; }
+        if (hdrSrvY) { hdrSrvY->Release(); hdrSrvY = nullptr; }
+        if (hdrStageTex) { hdrStageTex->Release(); hdrStageTex = nullptr; }
+        hdrWidth = 0;
+        hdrHeight = 0;
+        hdrShaderFailed = false;
+    }
+
+    static bool compileHlsl(const char* source, const char* entry, const char* target, ID3DBlob** outBlob) {
+        static HMODULE compilerDll = LoadLibraryA("d3dcompiler_47.dll");
+        static auto compileFn = compilerDll
+            ? reinterpret_cast<::pD3DCompile>(GetProcAddress(compilerDll, "D3DCompile"))
+            : nullptr;
+        if (!compileFn) return false;
+        ID3DBlob* err = nullptr;
+        const HRESULT hr = compileFn(source, std::strlen(source), nullptr, nullptr, nullptr,
+            entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, outBlob, &err);
+        if (err) err->Release();
+        return SUCCEEDED(hr) && *outBlob != nullptr;
+    }
+
+    bool ensureHdrToneMapper(ID3D11Device* device, UINT width, UINT height) {
+        if (hdrShaderFailed) return false;
+        if (hdrStageTex && hdrWidth == width && hdrHeight == height && hdrVs && hdrPsY && hdrPsUV) return true;
+        clearHdrToneMapper();
+
+        D3D11_TEXTURE2D_DESC sdesc{};
+        sdesc.Width = width;
+        sdesc.Height = height;
+        sdesc.MipLevels = 1;
+        sdesc.ArraySize = 1;
+        sdesc.Format = DXGI_FORMAT_P010;
+        sdesc.SampleDesc.Count = 1;
+        sdesc.Usage = D3D11_USAGE_DEFAULT;
+        sdesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(device->CreateTexture2D(&sdesc, nullptr, &hdrStageTex)) || !hdrStageTex) {
+            clearHdrToneMapper();
+            hdrShaderFailed = true;
+            return false;
+        }
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvYDesc{};
+        srvYDesc.Format = DXGI_FORMAT_R16_UNORM;
+        srvYDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        srvYDesc.Texture2D.MipLevels = 1;
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvUVDesc{};
+        srvUVDesc.Format = DXGI_FORMAT_R16G16_UNORM;
+        srvUVDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        srvUVDesc.Texture2D.MipLevels = 1;
+        if (FAILED(device->CreateShaderResourceView(hdrStageTex, &srvYDesc, &hdrSrvY)) ||
+            FAILED(device->CreateShaderResourceView(hdrStageTex, &srvUVDesc, &hdrSrvUV))) {
+            clearHdrToneMapper();
+            hdrShaderFailed = true;
+            return false;
+        }
+
+        static const char* kHdrHlsl = R"(
+Texture2D<float> texY : register(t0);
+Texture2D<float2> texUV : register(t1);
+SamplerState sampLinear : register(s0);
+cbuffer Params : register(b0) {
+  uint mode;      // 0 = PQ (ST 2084), 1 = HLG
+  uint fullRange; // 0 = Studio (16-235), 1 = Full
+  uint pad0;
+  uint pad1;
+};
+
+struct VSOut {
+  float4 pos : SV_Position;
+  float2 uv : TEXCOORD0;
+};
+
+VSOut VSMain(uint vid : SV_VertexID) {
+  VSOut o;
+  float2 p = float2((vid << 1) & 2, vid & 2);
+  o.pos = float4(p * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+  o.uv = p;
+  return o;
+}
+
+float3 pqToLinear(float3 N) {
+  static const float m1 = 0.1593017578125;
+  static const float m2 = 78.84375;
+  static const float c1 = 0.8359375;
+  static const float c2 = 18.8515625;
+  static const float c3 = 18.6875;
+  float3 np = pow(saturate(N), 1.0 / m2);
+  float3 num = max(np - c1, 0.0);
+  float3 den = max(c2 - c3 * np, 1e-6);
+  return pow(num / den, 1.0 / m1) * (10000.0 / 203.0);
+}
+
+float hlgInvOetf(float v) {
+  static const float a = 0.17883277;
+  static const float b = 0.28466892;
+  static const float c = 0.55991073;
+  return (v <= 0.5) ? (v * v / 3.0) : ((exp((v - c) / a) + b) / 12.0);
+}
+
+float3 hdrToSdr709(float2 uvCoord) {
+  float yRaw = texY.SampleLevel(sampLinear, uvCoord, 0);
+  float2 uvRaw = texUV.SampleLevel(sampLinear, uvCoord, 0);
+  float y = fullRange ? yRaw : saturate((yRaw - (16.0 / 255.0)) / (219.0 / 255.0));
+  float2 cbcr = fullRange ? (uvRaw - 0.5) : ((uvRaw - (128.0 / 255.0)) / (224.0 / 255.0));
+  // BT.2020 NCL YCbCr -> R'G'B'
+  float rPrime = y + 1.4746 * cbcr.y;
+  float bPrime = y + 1.8814 * cbcr.x;
+  float gPrime = y - 0.1645531268 * cbcr.x - 0.5713531268 * cbcr.y;
+  float3 rgb2020;
+  if (mode == 1) {
+    float3 lin = float3(hlgInvOetf(saturate(rPrime)), hlgInvOetf(saturate(gPrime)), hlgInvOetf(saturate(bPrime)));
+    float Ys = dot(lin, float3(0.2627, 0.6780, 0.0593));
+    rgb2020 = lin * pow(max(Ys, 1e-6), 0.2) * (1000.0 / 203.0);
+  } else {
+    rgb2020 = pqToLinear(float3(rPrime, gPrime, bPrime));
+  }
+  // BT.2020 linear -> BT.709 linear
+  float3 rgb709;
+  rgb709.r =  1.6604910 * rgb2020.r - 0.5876411 * rgb2020.g - 0.0728499 * rgb2020.b;
+  rgb709.g = -0.1245505 * rgb2020.r + 1.1328999 * rgb2020.g - 0.0083494 * rgb2020.b;
+  rgb709.b = -0.0181508 * rgb2020.r - 0.1005789 * rgb2020.g + 1.1187297 * rgb2020.b;
+  rgb709 = max(rgb709, 0.0);
+  // Soft-shoulder tone map preserving <=0.75 SDR luminance 1:1
+  float L = dot(rgb709, float3(0.2126, 0.7152, 0.0722));
+  float Lout = (L <= 0.75) ? L : (0.75 + 0.25 * (L - 0.75) / ((L - 0.75) + 0.25));
+  float3 mapped = saturate(rgb709 * (Lout / max(L, 1e-6)));
+  return pow(mapped, 1.0 / 2.2);
+}
+
+float PSY(VSOut i) : SV_Target0 {
+  float3 sdr = hdrToSdr709(i.uv);
+  float y = dot(sdr, float3(0.2126, 0.7152, 0.0722));
+  return saturate(16.0 / 255.0 + (219.0 / 255.0) * y);
+}
+
+float2 PSUV(VSOut i) : SV_Target0 {
+  float3 sdr = hdrToSdr709(i.uv);
+  float u = -0.114572 * sdr.r - 0.385428 * sdr.g + 0.5 * sdr.b;
+  float v =  0.5 * sdr.r - 0.454153 * sdr.g - 0.045847 * sdr.b;
+  return saturate(float2(128.0 / 255.0 + (224.0 / 255.0) * u,
+                         128.0 / 255.0 + (224.0 / 255.0) * v));
+}
+)";
+
+        ID3DBlob *vsBlob = nullptr, *psYBlob = nullptr, *psUVBlob = nullptr;
+        const bool compiled = compileHlsl(kHdrHlsl, "VSMain", "vs_5_0", &vsBlob) &&
+            compileHlsl(kHdrHlsl, "PSY", "ps_5_0", &psYBlob) &&
+            compileHlsl(kHdrHlsl, "PSUV", "ps_5_0", &psUVBlob);
+        const bool created = compiled &&
+            SUCCEEDED(device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &hdrVs)) &&
+            SUCCEEDED(device->CreatePixelShader(psYBlob->GetBufferPointer(), psYBlob->GetBufferSize(), nullptr, &hdrPsY)) &&
+            SUCCEEDED(device->CreatePixelShader(psUVBlob->GetBufferPointer(), psUVBlob->GetBufferSize(), nullptr, &hdrPsUV));
+        if (vsBlob) vsBlob->Release();
+        if (psYBlob) psYBlob->Release();
+        if (psUVBlob) psUVBlob->Release();
+
+        D3D11_SAMPLER_DESC sampDesc{};
+        sampDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sampDesc.AddressU = sampDesc.AddressV = sampDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        D3D11_BUFFER_DESC cbDesc{};
+        cbDesc.ByteWidth = 16;
+        cbDesc.Usage = D3D11_USAGE_DEFAULT;
+        cbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+
+        if (!created ||
+            FAILED(device->CreateSamplerState(&sampDesc, &hdrSampler)) ||
+            FAILED(device->CreateBuffer(&cbDesc, nullptr, &hdrCb))) {
+            clearHdrToneMapper();
+            hdrShaderFailed = true;
+            return false;
+        }
+        hdrWidth = width;
+        hdrHeight = height;
+        return true;
+    }
+
+    bool runHdrToneMap(ID3D11Device* device, ID3D11DeviceContext* devCtx,
+                       ID3D11Texture2D* source, UINT subresource, TextureSlot* slot,
+                       UINT width, UINT height, bool isHlg, bool fullRange) {
+        if (!ensureHdrToneMapper(device, width, height)) return false;
+        if (!slot->rtvY) {
+            D3D11_RENDER_TARGET_VIEW_DESC ry{};
+            ry.Format = DXGI_FORMAT_R8_UNORM;
+            ry.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+            if (FAILED(device->CreateRenderTargetView(slot->texture, &ry, &slot->rtvY))) return false;
+        }
+        if (!slot->rtvUV) {
+            D3D11_RENDER_TARGET_VIEW_DESC ruv{};
+            ruv.Format = DXGI_FORMAT_R8G8_UNORM;
+            ruv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+            if (FAILED(device->CreateRenderTargetView(slot->texture, &ruv, &slot->rtvUV))) return false;
+        }
+        devCtx->CopySubresourceRegion(hdrStageTex, 0, 0, 0, 0, source, subresource, nullptr);
+        const UINT cbData[4]{isHlg ? 1u : 0u, fullRange ? 1u : 0u, 0u, 0u};
+        devCtx->UpdateSubresource(hdrCb, 0, nullptr, cbData, 0, 0);
+
+        ID3D11ShaderResourceView* srvs[2]{hdrSrvY, hdrSrvUV};
+        ID3D11ShaderResourceView* nullSrvs[2]{nullptr, nullptr};
+        ID3D11RenderTargetView* nullRtv = nullptr;
+        devCtx->IASetInputLayout(nullptr);
+        devCtx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        devCtx->VSSetShader(hdrVs, nullptr, 0);
+        devCtx->PSSetShaderResources(0, 2, srvs);
+        devCtx->PSSetSamplers(0, 1, &hdrSampler);
+        devCtx->PSSetConstantBuffers(0, 1, &hdrCb);
+        devCtx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+        devCtx->OMSetDepthStencilState(nullptr, 0);
+
+        D3D11_VIEWPORT vpY{0.f, 0.f, static_cast<float>(width), static_cast<float>(height), 0.f, 1.f};
+        devCtx->RSSetViewports(1, &vpY);
+        devCtx->OMSetRenderTargets(1, &slot->rtvY, nullptr);
+        devCtx->PSSetShader(hdrPsY, nullptr, 0);
+        devCtx->Draw(3, 0);
+
+        D3D11_VIEWPORT vpUV{0.f, 0.f, static_cast<float>((width + 1) / 2), static_cast<float>((height + 1) / 2), 0.f, 1.f};
+        devCtx->RSSetViewports(1, &vpUV);
+        devCtx->OMSetRenderTargets(1, &slot->rtvUV, nullptr);
+        devCtx->PSSetShader(hdrPsUV, nullptr, 0);
+        devCtx->Draw(3, 0);
+
+        devCtx->OMSetRenderTargets(1, &nullRtv, nullptr);
+        devCtx->PSSetShaderResources(0, 2, nullSrvs);
+
+        if (!hdrLumaVerified && std::getenv("SCREENSH_VERIFY_HDR_LUMA")) {
+            hdrLumaVerified = true;
+            D3D11_TEXTURE2D_DESC stDesc{};
+            stDesc.Width = width; stDesc.Height = height; stDesc.MipLevels = 1; stDesc.ArraySize = 1;
+            stDesc.Format = DXGI_FORMAT_NV12; stDesc.SampleDesc.Count = 1;
+            stDesc.Usage = D3D11_USAGE_STAGING; stDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ID3D11Texture2D* stTex = nullptr;
+            if (SUCCEEDED(device->CreateTexture2D(&stDesc, nullptr, &stTex)) && stTex) {
+                devCtx->CopyResource(stTex, slot->texture);
+                D3D11_MAPPED_SUBRESOURCE mapped{};
+                if (SUCCEEDED(devCtx->Map(stTex, 0, D3D11_MAP_READ, 0, &mapped))) {
+                    const uint8_t* ptr = static_cast<const uint8_t*>(mapped.pData);
+                    double sum = 0; uint64_t cnt = 0; uint8_t mn = 255, mx = 0;
+                    uint64_t hist[256]{};
+                    for (UINT y = 0; y < height; y += 4) {
+                        const uint8_t* row = ptr + y * mapped.RowPitch;
+                        for (UINT x = 0; x < width; x += 4) {
+                            const uint8_t v = row[x];
+                            sum += v; cnt++; if (v < mn) mn = v; if (v > mx) mx = v; hist[v]++;
+                        }
+                    }
+                    uint64_t acc = 0; uint8_t p95 = 0;
+                    for (int k = 0; k < 256; ++k) { acc += hist[k]; if (acc >= cnt * 95 / 100) { p95 = static_cast<uint8_t>(k); break; } }
+                    std::fprintf(stderr, "[HDR ToneMap Verify] out_NV12 avgY=%.1f min=%u max=%u p95=%u\n",
+                        cnt ? (sum / cnt) : 0.0, mn, mx, p95);
+                    devCtx->Unmap(stTex, 0);
+                }
+                stTex->Release();
+            }
+        }
+        return true;
+    }
+
+    void clearVideoProcessor() {
+        if (videoProcessor) { videoProcessor->Release(); videoProcessor = nullptr; }
+        if (videoProcEnum) { videoProcEnum->Release(); videoProcEnum = nullptr; }
+        if (videoContext1) { videoContext1->Release(); videoContext1 = nullptr; }
+        if (videoContext) { videoContext->Release(); videoContext = nullptr; }
+        if (videoDevice) { videoDevice->Release(); videoDevice = nullptr; }
+        vpWidth = 0;
+        vpHeight = 0;
+        clearHdrToneMapper();
+    }
+
+    bool ensureVideoProcessor(ID3D11Device* device, ID3D11DeviceContext* devCtx, UINT width, UINT height) {
+        if (videoProcessor && vpWidth == width && vpHeight == height) return true;
+        clearVideoProcessor();
+        if (FAILED(device->QueryInterface(__uuidof(ID3D11VideoDevice), reinterpret_cast<void**>(&videoDevice))) ||
+            FAILED(devCtx->QueryInterface(__uuidof(ID3D11VideoContext), reinterpret_cast<void**>(&videoContext)))) {
+            clearVideoProcessor();
+            return false;
+        }
+        (void)videoContext->QueryInterface(__uuidof(ID3D11VideoContext1), reinterpret_cast<void**>(&videoContext1));
+        D3D11_VIDEO_PROCESSOR_CONTENT_DESC cdesc{};
+        cdesc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+        cdesc.InputWidth = width;
+        cdesc.InputHeight = height;
+        cdesc.OutputWidth = width;
+        cdesc.OutputHeight = height;
+        cdesc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+        if (FAILED(videoDevice->CreateVideoProcessorEnumerator(&cdesc, &videoProcEnum)) ||
+            FAILED(videoDevice->CreateVideoProcessor(videoProcEnum, 0, &videoProcessor))) {
+            clearVideoProcessor();
+            return false;
+        }
+        vpWidth = width;
+        vpHeight = height;
+        return true;
+    }
+
     void clearTextures() {
         for (auto& slot : textures) {
+            if (slot.rtvUV) slot.rtvUV->Release();
+            if (slot.rtvY) slot.rtvY->Release();
+            if (slot.outView) slot.outView->Release();
             CloseHandle(slot.handle);
             slot.texture->Release();
         }
         textures.clear();
         nextTexture = 0;
+        texturePoolNeedsRt = false;
+        clearVideoProcessor();
     }
 
-    bool createTexturePool(const D3D11_TEXTURE2D_DESC& sourceDesc, ID3D11Device* device) {
+    bool createTexturePool(const D3D11_TEXTURE2D_DESC& sourceDesc, ID3D11Device* device, bool forP010) {
         auto desc = sourceDesc;
         desc.ArraySize = desc.MipLevels = 1;
-        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        desc.Format = DXGI_FORMAT_NV12;
+        desc.BindFlags = forP010 ? (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET) : D3D11_BIND_SHADER_RESOURCE;
         desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
         for (int i = 0; i < 8; ++i) {
             TextureSlot slot;
@@ -256,6 +587,7 @@ private:
         }
         textureWidth = desc.Width;
         textureHeight = desc.Height;
+        texturePoolNeedsRt = forP010;
         return true;
     }
 
@@ -265,15 +597,16 @@ private:
         auto* source=reinterpret_cast<ID3D11Texture2D*>(decodedFrame->data[0]);
         D3D11_TEXTURE2D_DESC desc{};
         source->GetDesc(&desc);
-        if (desc.Format!=DXGI_FORMAT_NV12) return TextureExport::fallback;
+        const bool isP010 = (desc.Format == DXGI_FORMAT_P010);
+        if (desc.Format != DXGI_FORMAT_NV12 && !isP010) return TextureExport::fallback;
         auto* hwFrames=reinterpret_cast<AVHWFramesContext*>(decodedFrame->hw_frames_ctx->data);
         auto* hw=reinterpret_cast<AVD3D11VADeviceContext*>(hwFrames->device_ctx->hwctx);
-        if (!textures.empty() && (textureWidth != desc.Width || textureHeight != desc.Height)) {
+        if (!textures.empty() && (textureWidth != desc.Width || textureHeight != desc.Height || texturePoolNeedsRt != isP010)) {
             if (std::any_of(textures.begin(), textures.end(), [](const auto& slot) { return slot.inFlight; }))
                 return TextureExport::busy;
             clearTextures();
         }
-        if (textures.empty() && !createTexturePool(desc, hw->device)) return TextureExport::fallback;
+        if (textures.empty() && !createTexturePool(desc, hw->device, isP010)) return TextureExport::fallback;
         TextureSlot* slot = nullptr;
         for (size_t i = 0; i < textures.size(); ++i) {
             auto& candidate = textures[nextTexture];
@@ -289,11 +622,66 @@ private:
         if (mutex->AcquireSync(0,0)!=S_OK) { mutex->Release(); return TextureExport::busy; }
         hw->lock(hw->lock_ctx);
         const auto subresource=static_cast<UINT>(reinterpret_cast<uintptr_t>(decodedFrame->data[1]));
-        hw->device_context->CopySubresourceRegion(slot->texture,0,0,0,0,source,subresource,nullptr);
-        hw->device_context->Flush();
+        bool converted = true;
+        if (isP010) {
+            converted = false;
+            const bool isPq = (decodedFrame->color_trc == AVCOL_TRC_SMPTE2084);
+            const bool isHlg = (decodedFrame->color_trc == AVCOL_TRC_ARIB_STD_B67);
+            const bool fullRange = (decodedFrame->color_range == AVCOL_RANGE_JPEG);
+            if ((isPq || isHlg) &&
+                runHdrToneMap(hw->device, hw->device_context, source, subresource, slot,
+                              desc.Width, desc.Height, isHlg, fullRange)) {
+                converted = true;
+                header.flags = (header.flags & ~2u) | 4u;
+            }
+            if (!converted && ensureVideoProcessor(hw->device, hw->device_context, desc.Width, desc.Height)) {
+                if (!slot->outView) {
+                    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ovd{};
+                    ovd.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+                    ovd.Texture2D.MipSlice = 0;
+                    videoDevice->CreateVideoProcessorOutputView(slot->texture, videoProcEnum, &ovd, &slot->outView);
+                }
+                ID3D11VideoProcessorInputView* inView = nullptr;
+                D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC ivd{};
+                ivd.FourCC = 0;
+                ivd.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+                ivd.Texture2D.MipSlice = 0;
+                ivd.Texture2D.ArraySlice = subresource;
+                if (slot->outView &&
+                    SUCCEEDED(videoDevice->CreateVideoProcessorInputView(source, videoProcEnum, &ivd, &inView)) &&
+                    inView) {
+                    if (videoContext1) {
+                        const bool isBt2020 = (decodedFrame->color_primaries == AVCOL_PRI_BT2020 ||
+                            decodedFrame->colorspace == AVCOL_SPC_BT2020_NCL ||
+                            decodedFrame->colorspace == AVCOL_SPC_BT2020_CL);
+                        const DXGI_COLOR_SPACE_TYPE inCs = isPq
+                            ? DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020
+                            : isHlg
+                            ? (fullRange ? DXGI_COLOR_SPACE_YCBCR_FULL_GHLG_TOPLEFT_P2020 : DXGI_COLOR_SPACE_YCBCR_STUDIO_GHLG_TOPLEFT_P2020)
+                            : isBt2020
+                            ? (fullRange ? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P2020 : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P2020)
+                            : (fullRange ? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709 : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
+                        videoContext1->VideoProcessorSetStreamColorSpace1(videoProcessor, 0, inCs);
+                        videoContext1->VideoProcessorSetOutputColorSpace1(videoProcessor, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
+                    }
+                    D3D11_VIDEO_PROCESSOR_STREAM stream{};
+                    stream.Enable = TRUE;
+                    stream.pInputSurface = inView;
+                    converted = SUCCEEDED(videoContext->VideoProcessorBlt(videoProcessor, slot->outView, 0, 1, &stream));
+                    inView->Release();
+                    if (converted && videoContext1) {
+                        header.flags = (header.flags & ~2u) | 4u;
+                    }
+                }
+            }
+        } else {
+            hw->device_context->CopySubresourceRegion(slot->texture,0,0,0,0,source,subresource,nullptr);
+        }
+        if (converted) hw->device_context->Flush();
         hw->unlock(hw->lock_ctx);
         const bool ready=SUCCEEDED(mutex->ReleaseSync(0));
         if (mutex) mutex->Release();
+        if (!converted) return TextureExport::fallback;
         if (!ready) {
             shareGpu=false;
             return TextureExport::fallback;

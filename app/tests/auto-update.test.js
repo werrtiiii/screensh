@@ -132,3 +132,13 @@ test('a synchronous installer launch failure keeps normal startup available',asy
   client.quitAndInstall=()=>{client.quitAndInstallCalled=false;};
   assert.equal(await updates.restoreAtStartup(),true);assert.equal(updates.install(true,true),false);assert.equal(updates.get().installFailed,true);
 });
+
+test('download progress passes through or derives bytesPerSecond download speed',async t=>{
+  const {updates,client,events}=fixture(t);
+  await updates.check();
+  client.emit('download-progress',{percent:20,total:10000000,transferred:2000000,bytesPerSecond:1500000});
+  assert.equal(events.at(-1).bytesPerSecond,1500000);
+  await new Promise(resolve=>setTimeout(resolve,270));
+  client.emit('download-progress',{percent:40,total:10000000,transferred:4000000});
+  assert.ok(events.at(-1).bytesPerSecond>0);
+});

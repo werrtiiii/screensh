@@ -2348,7 +2348,7 @@ int runUdpFecReceiver(const screensh_udpfec::SdpUdpFecInfo& info,
                         bool queuedFrame = false;
                         {
                             std::lock_guard qlock(videoQueueMu);
-                            if (videoQueue.size() >= 16) {
+                            if (videoQueue.size() >= 32) {
                                 // Drop oldest non-keyframe only if decoder is severely backed up
                                 if (!frame.isKey) {
                                     videoWaitingForKey.store(true, std::memory_order_release);

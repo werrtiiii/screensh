@@ -2495,7 +2495,7 @@ public:
                 std::lock_guard lock(txMu_);
                 if (running_ && !obsGopCache_.empty()) {
                     videoQueue_.clear();
-                    if (obsGopCache_.size() <= 150 && obsGopBytes_ <= 8 * 1024 * 1024) {
+                    if (obsGopCache_.size() <= 24 && obsGopBytes_ <= 4 * 1024 * 1024) {
                         for (const auto& job : obsGopCache_) {
                             videoQueue_.push_back(job);
                         }
