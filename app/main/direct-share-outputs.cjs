@@ -4,7 +4,7 @@ const { createNativeDirectPublisher, canUseNativeDirectPublisher } = require('./
 function createDirectShareOutputs(engine, notify, forwarder) {
   const outputs = new Map();
   let stopping, recovery, healthTimer, stalledSince, recoveryCount=0, fallbackEncoder;
-  let nativePub, nativeDisabled = false, externalObsPrepared = false;
+  let nativePub, nativeDisabled = false, externalObsPrepared = false, webShareActive = false;
   const encoderFrames = new Map();
   function clearHealth() {
     clearInterval(healthTimer);
@@ -50,7 +50,7 @@ function createDirectShareOutputs(engine, notify, forwarder) {
       await output.started.catch(()=>{});
     })().finally(()=>{
       outputs.delete(id);
-      if (!outputs.size && !externalObsPrepared) {
+      if (!outputs.size && !externalObsPrepared && !webShareActive) {
         clearHealth();
         if (nativePub) { const pub = nativePub; nativePub = null; void pub.stop().catch(()=>{}); }
       }
@@ -64,7 +64,7 @@ function createDirectShareOutputs(engine, notify, forwarder) {
     }
   }
   return {
-    get active() { return outputs.size > 0 || externalObsPrepared; },
+    get active() { return outputs.size > 0 || externalObsPrepared || webShareActive; },
     isExternalObsActive() { return externalObsPrepared; },
     isLocal(id) { return outputs.get(id)?.local === true; },
     isNativeActive() { return !!nativePub?.active; },
@@ -167,6 +167,66 @@ function createDirectShareOutputs(engine, notify, forwarder) {
       if (output?.native && nativePub) void nativePub.acceptPeer(payload);
       else output?.publisher?.accept(payload);
     },
+    async startWebShareWhip({ whipUrl, token, config }) {
+      if (stopping) throw Error('直连输出正在清理');
+      if (!nativePub?.active) {
+        if (!config || !canUseNativeDirectPublisher(config)) {
+          throw Error('当前编码或采集源不支持直连网页分享补推');
+        }
+        nativePub ??= createNativeDirectPublisher({
+          forwarder,
+          previewPipe: engine.previewPipe,
+          previewToken: engine.previewToken,
+          onFallback(reason) {
+            console.warn('[Native publisher] web share fallback:', reason);
+            webShareActive = false;
+            notify('web-share-whip-ended', { message: reason || '原生发送端已退出' });
+          },
+        });
+        try {
+          await nativePub.ensureStarted(config);
+        } catch (err) {
+          const pub = nativePub;
+          nativePub = null;
+          await pub?.stop().catch(() => {});
+          throw err;
+        }
+      }
+      webShareActive = true;
+      try {
+        return await nativePub.openWhipRelay({
+          id: '__web_share__',
+          whipUrl,
+          token,
+          onEnd(message) {
+            webShareActive = false;
+            notify('web-share-whip-ended', { message });
+          },
+        });
+      } catch (err) {
+        webShareActive = false;
+        if (!outputs.size && !externalObsPrepared && nativePub) {
+          const pub = nativePub;
+          nativePub = null;
+          void pub.stop().catch(() => {});
+        }
+        throw err;
+      }
+    },
+    async stopWebShareWhip() {
+      webShareActive = false;
+      if (!nativePub) return;
+      await nativePub.closePeer('__web_share__').catch(() => {});
+      if (!outputs.size && !externalObsPrepared && nativePub) {
+        const pub = nativePub;
+        nativePub = null;
+        await pub.stop().catch(() => {});
+      }
+    },
+    requestWebShareKeyframe() {
+      if (!webShareActive || !nativePub?.active) return false;
+      return nativePub.requestKeyframe();
+    },
     fail,
     stopOutput,
     stop() {
@@ -174,10 +234,11 @@ function createDirectShareOutputs(engine, notify, forwarder) {
       fallbackEncoder=undefined;
       nativeDisabled=false;
       externalObsPrepared=false;
+      webShareActive=false;
       recoveryCount=0;
       const pub = nativePub;
       nativePub = null;
-      return stopping ||= Promise.allSettled([...outputs.keys()].map(stopOutput).concat(pub ? [pub.stop()] : [])).then(results=>{
+      return stopping ||= Promise.allSettled([...outputs.keys()].map(stopOutput).concat(pub ? [pub.closePeer('__web_share__').catch(() => {}).then(() => pub.stop())] : [])).then(results=>{
         const errors=results.filter(result=>result.status==='rejected').map(result=>result.reason);
         if (errors.length) throw new AggregateError(errors,errors.map(error=>error.message).join('；'));
       }).finally(()=>{stopping=null;});

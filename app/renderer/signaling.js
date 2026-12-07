@@ -144,6 +144,9 @@ export function connectServer(url = (state.roomId && connectedServerEndpoint) ||
   socket.on('voice-signal', data => window.channelVoice?.receive(data));
   socket.on('voice-activity', data => window.channelVoice?.activity(data));
   socket.on('interaction', receiveInteraction);
+  socket.on('web-share-viewers', detail => document.dispatchEvent(new CustomEvent('screensh-web-share-viewers', { detail })));
+  socket.on('web-share-updated', detail => document.dispatchEvent(new CustomEvent('screensh-web-share-updated', { detail })));
+  socket.on('web-share-keyframe-requested', detail => document.dispatchEvent(new CustomEvent('screensh-web-share-keyframe', { detail })));
   socket.on('channel-deleted', () => {
     stopWatch(); void stopSharing();
     $('#screenPicker').classList.add('hidden');
@@ -244,6 +247,9 @@ function startReconnect() {
     toast(lastError && !/超时|连接失败|已取消/.test(lastError.message) ? lastError.message : '与服务器断开连接，自动重连失败', 'error');
     await leaveRoom();
   })();
+}
+export function getConnectedServerUrl() {
+  return connectedServerEndpoint || connectedServerUrl || '';
 }
 export function disconnectSignaling() {
   stopLolPing();

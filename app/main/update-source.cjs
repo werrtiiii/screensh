@@ -59,18 +59,22 @@ function createUpdateSource({repository}={},fetchFile=globalThis.fetch,{getAccel
           const currentBuild=this.updater.currentBuild;
           if(currentBuild!==undefined && parseUpdateKey(currentVersion) && (!info || compareUpdateKeys(updateKey({version:info.version,build:info.build??1}),updateKey({version:currentVersion,build:currentBuild}))<=0)) {
             const token=this.updater.updateCancellationToken;
-            try {
-              const tag=info?.version===currentVersion&&info.tag===`v${currentVersion}` ? info.tag : currentVersion;
-              const url=new URL(`https://github.com/${repo}/releases/download/${tag}/ScreenSh-${currentVersion}-hotfix.json`);
-              const hotfix=JSON.parse(await fetchMetadataText(url,fetchFile,{Accept:'application/json','Cache-Control':'no-cache'},token));
-              const target=updateKey(hotfix);
-              if(hotfix.schemaVersion!==1||hotfix.version!==currentVersion||hotfix.build<=1||compareUpdateKeys(target,updateKey({version:currentVersion,build:currentBuild}))<=0)throw Error('热修索引与当前版本不匹配');
-              const {portableArtifact,incrementalArtifact}=require('./portable-updater.cjs');
-              const portable=portableArtifact(hotfix),incremental=incrementalArtifact(hotfix);
-              if(!portable||!incremental)throw Error('热修索引缺少更新包');
-              info={version:currentVersion,build:hotfix.build,tag,portable,incremental,files:[portable],releaseNotes:typeof hotfix.releaseNotes==='string'?hotfix.releaseNotes:undefined};
-            }catch(error){
-              if(token?.cancelled||error instanceof CancellationError)throw error;
+            const tag=info?.version===currentVersion&&info.tag===`v${currentVersion}` ? info.tag : currentVersion;
+            const url=new URL(`https://github.com/${repo}/releases/download/${tag}/ScreenSh-${currentVersion}-hotfix.json`);
+            const candidates=proxy?[accelerateMetadataUrl(proxy,url,repo),url]:[url];
+            for(const candidate of candidates){
+              try {
+                const hotfix=JSON.parse(await fetchMetadataText(candidate,fetchFile,{Accept:'application/json','Cache-Control':'no-cache'},token));
+                const target=updateKey(hotfix);
+                if(hotfix.schemaVersion!==1||hotfix.version!==currentVersion||hotfix.build<=1||compareUpdateKeys(target,updateKey({version:currentVersion,build:currentBuild}))<=0)throw Error('热修索引与当前版本不匹配');
+                const {portableArtifact,incrementalArtifact}=require('./portable-updater.cjs');
+                const portable=portableArtifact(hotfix),incremental=incrementalArtifact(hotfix);
+                if(!portable||!incremental)throw Error('热修索引缺少更新包');
+                info={version:currentVersion,build:hotfix.build,tag,portable,incremental,files:[portable],releaseNotes:typeof hotfix.releaseNotes==='string'?hotfix.releaseNotes:undefined};
+                break;
+              }catch(error){
+                if(token?.cancelled||error instanceof CancellationError||error?.name==='CancellationError'||error?.code==='ERR_UPDATER_DOWNLOAD_CANCELLED')throw error;
+              }
             }
           }
           if(!info)throw stableError;

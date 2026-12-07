@@ -460,6 +460,9 @@ export async function directShareFailed(id, message = '媒体连接已中断') {
   await window.electronAPI.stopDirectShareOutput(id).catch(console.error);
   if (directShareCurrent(share)) toast(`一位观众的直连已结束：${message}`, 'error');
 }
+export function getActiveShareConfig() {
+  return directShare?.config || activeScreenConfig;
+}
 export function receiveShareFeedback() {}
 export function stopSharing({ reportErrors = true } = {}) {
   if (stoppingPromise) return stoppingPromise;
@@ -470,6 +473,7 @@ export function stopSharing({ reportErrors = true } = {}) {
   sharingGeneration++; state.isSharing = false;state.pendingShareRelay=false;state.activeShareRelay=null;externalObsSessionId=null;
   state.activeShareAudio = null;
   state.stoppingShare = true;
+  document.dispatchEvent(new CustomEvent('screensh-share-stopped'));
   updateSharingUI(false); stopWatch();
   setShareSource();
   stoppingPromise = Promise.resolve().then(() => window.electronAPI.stopSharing()).then(() => {
@@ -502,6 +506,7 @@ export function updateSharingUI(sharing) {
   $('#btnBackShareSource').disabled = busy;
   $('#btnStopShare').classList.toggle('hidden', !showStop);
   $('#btnStopShare').disabled = state.stoppingShare || state.leaving;
+  $('#btnWebShare')?.classList.toggle('hidden', !(sharing && !state.stoppingShare && !state.shareCleanupFailed));
   updateTransportBadge();
   $('#btnStopShare').textContent = state.stoppingShare ? '正在停止…' : state.shareCleanupFailed ? '重试停止' : '停止共享 ';
 }

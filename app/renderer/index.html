@@ -94,6 +94,7 @@
             <div class="room-info"><span id="currentChannelIcon" aria-hidden="true"></span><span id="channelNameDisplay"></span><span id="shareTransportBadge" class="transport-badge hidden" role="status" aria-live="polite"><span class="transport-dot" aria-hidden="true"></span><span id="shareTransportLabel"></span></span></div>
             <div class="room-actions">
               <button id="btnShare" class="btn btn-primary btn-sm">屏幕共享</button>
+              <button id="btnWebShare" class="btn btn-outline btn-sm hidden" type="button">分享链接</button>
               <button id="btnStopShare" class="btn btn-danger btn-sm hidden">停止共享</button>
               <button id="btnRoomMore" type="button" class="icon-btn room-more-button" aria-label="更多" title="更多" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h7"/></svg></button>
               <button id="btnToggleMembers" type="button" class="icon-btn room-more-button" aria-label="收起成员列表" title="收起成员列表" aria-controls="serverMembersSidebar" aria-expanded="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h14M3 16h14M10 10h7m-13-3 4 3-4 3"/></svg></button>
@@ -261,6 +262,33 @@
         </div>
       </div>
     </div>
+    <div id="webShareDialog" class="modal hidden">
+      <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="webShareTitle">
+        <div class="modal-header"><h2 id="webShareTitle">分享观看链接</h2><button id="btnCloseWebShare" type="button" class="btn-close" aria-label="关闭">×</button></div>
+        <div class="modal-body server-settings-body">
+          <div id="webShareEmptyState">
+            <p class="setting-hint" style="margin:0 0 12px;">浏览器打开链接即可观看。</p>
+            <div class="form-group"><label for="webShareCreatePassword">访问密码</label><input id="webShareCreatePassword" class="form-control" type="password" maxlength="128" placeholder="选填，留空不设密码" autocomplete="new-password" /></div>
+            <div class="dialog-actions"><button id="btnCreateWebShare" type="button" class="btn btn-primary btn-sm">生成链接</button></div>
+          </div>
+          <div id="webShareActiveState" class="hidden">
+            <p id="webShareStatus" class="setting-hint" style="margin:0 0 12px;font-weight:600;"></p>
+            <div class="form-group">
+              <label for="webShareUrl">链接</label>
+              <div class="server-name-controls"><input id="webShareUrl" class="form-control" type="text" readonly /><button id="btnCopyWebShare" type="button" class="btn btn-primary btn-sm">复制</button></div>
+            </div>
+            <div class="form-group">
+              <label for="webSharePassword">访问密码</label>
+              <div class="server-name-controls"><input id="webSharePassword" class="form-control" type="password" maxlength="128" placeholder="输入新密码" autocomplete="new-password" /><button id="btnSaveWebSharePassword" type="button" class="btn btn-outline btn-sm">保存</button><button id="btnClearWebSharePassword" type="button" class="btn btn-outline btn-sm">清除</button></div>
+            </div>
+            <div class="dialog-actions">
+              <button id="btnRevokeWebShare" type="button" class="btn btn-danger btn-sm">停止分享</button>
+            </div>
+          </div>
+          <p id="webShareError" class="dialog-error" role="alert"></p>
+        </div>
+      </div>
+    </div>
     <div id="serverSettingsDialog" class="modal hidden">
       <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="serverSettingsTitle">
         <div class="modal-header"><h2 id="serverSettingsTitle">服务器设置</h2><button id="btnCloseServerSettings" class="btn-close" aria-label="关闭">×</button></div>
@@ -279,6 +307,7 @@
           <div id="serverRelayNetworkFields"><div class="form-group"><label for="serverRelayHost">MediaMTX 节点虚拟 IP</label><input id="serverRelayHost" class="form-control" placeholder="例如 10.126.126.1" autocomplete="off" /></div>
           <div class="form-group"><label for="serverRelayPort">MediaMTX HTTP 端口</label><input id="serverRelayPort" class="form-control" type="number" min="1024" max="65535" value="8889" required /></div></div>
           <div id="serverRelayDirectFields" class="form-group hidden"><label for="serverRelayUrl">MediaMTX 直连地址</label><input id="serverRelayUrl" class="form-control" type="url" placeholder="例如 http://服务器IP:18889" autocomplete="off" /></div>
+          <div class="form-group"><label for="serverPublicUrl">对外访问地址</label><input id="serverPublicUrl" class="form-control" type="url" placeholder="https://example.com" autocomplete="off" /></div>
           <p id="serverNetworkError" class="dialog-error" role="alert"></p>
           <div class="dialog-actions"><button id="btnSaveServerNetwork" type="submit" class="btn btn-primary btn-sm">保存组网配置</button></div>
         </form>

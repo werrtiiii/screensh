@@ -24,7 +24,8 @@ function accelerateUrl(proxy,original) {
 }
 function accelerateMetadataUrl(proxy,original,repository) {
   const repo=normalizeRepository(repository),url=new URL(original);
-  const allowed=repo&&((url.origin==='https://api.github.com'&&url.pathname===`/repos/${repo}/releases/latest`)||(url.origin==='https://github.com'&&url.pathname.startsWith(`/${repo}/releases/download/`)&&url.pathname.endsWith('/latest.yml')));
+  const isHotfixIndex=/\/ScreenSh-(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-hotfix\.json$/.test(url.pathname);
+  const allowed=repo&&((url.origin==='https://api.github.com'&&url.pathname===`/repos/${repo}/releases/latest`)||(url.origin==='https://github.com'&&url.pathname.startsWith(`/${repo}/releases/download/`)&&(url.pathname.endsWith('/latest.yml')||isHotfixIndex)));
   if(!allowed||url.username||url.password||url.search||url.hash)throw Error('更新信息地址不属于指定 GitHub 仓库');
   return new URL(normalizeProxy(proxy)+'/'+url.href);
 }

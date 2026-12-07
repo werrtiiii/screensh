@@ -33,8 +33,8 @@ function renderer(ipc = {},request=async()=>({})) {
   $('#btnRetryCleanup').classList.add('hidden');
   const api = { startSharing: async () => ({}), checkVideoEncoder: async () => {}, stopSharing: async () => {}, leaveRuntime: async () => {}, ...ipc };
   const context = vm.createContext({
-    initServerPeerTests:()=>({reset(){}}),initRelaySettings(){},requestServer:request,
-    Event, console, setTimeout, clearTimeout, clearInterval() {}, closeContextMenu() {}, syncLolPing() {}, closeLolPingConfig:async()=>{},
+    initServerPeerTests:()=>({reset(){}}),initRelaySettings(){},initWebShareUI(){},requestServer:request,
+    Event, CustomEvent, console, setTimeout, clearTimeout, clearInterval() {}, closeContextMenu() {}, syncLolPing() {}, closeLolPingConfig:async()=>{},
     document: { dispatchEvent(){},querySelector: $, querySelectorAll: () => [], pictureInPictureElement: null },
     window: { electronAPI: api },
     socket: { connected: true, id: 'self', emit(...args) {emitted.push(args);} }, roomUsers: new Map(), disconnectSignaling() {},

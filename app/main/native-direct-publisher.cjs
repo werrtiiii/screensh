@@ -20,6 +20,18 @@ function canUseNativeDirectPublisher(config) {
   return ['nvenc', 'nvenc-av1', 'nvenc-hevc', 'amf', 'amf-av1', 'amf-hevc', 'qsv', 'qsv-hevc', 'x264'].includes(config?.videoEncoder);
 }
 
+function stripWhipSdp(sdp) {
+  if (typeof sdp !== 'string') return sdp;
+  return sdp
+    .split('\r\n')
+    .filter(line =>
+      !line.startsWith('a=x-screensh-udpfec:') &&
+      !line.startsWith('a=candidate:udpfec ') &&
+      !/^a=rtcp-fb:\S+\s+(?:nack\s+pli|ccm\s+fir)\s*$/i.test(line)
+    )
+    .join('\r\n');
+}
+
 function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onFallback }) {
   let child, closed = false, starting, readyInfo, tunnelModules;
   let encodedFrames = 0, statsTimer;
@@ -43,6 +55,12 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
     if (!entry) return Promise.resolve();
     peers.delete(id);
     sendJson({ type: 'closePeer', peerId: id });
+    if (entry.whipResource) {
+      const resource = entry.whipResource;
+      const token = entry.token;
+      entry.whipResource = null;
+      void fetch(resource, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+    }
     return entry.tunnel ? entry.tunnel.close().catch(() => {}) : Promise.resolve();
   }
 
@@ -133,10 +151,27 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
             if (!entry) continue;
             void (async () => {
               try {
+                if (entry.whip) {
+                  const cleanSdp = stripWhipSdp(msg.sdp);
+                  const resp = await fetch(entry.whipUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/sdp', Authorization: `Bearer ${entry.token}` },
+                    body: cleanSdp,
+                  });
+                  if (!resp.ok) throw Error(`WHIP 推流协商失败 (${resp.status})`);
+                  const loc = resp.headers.get('location');
+                  if (loc) entry.whipResource = new URL(loc, entry.whipUrl).href;
+                  const answerSdp = stripWhipSdp(await resp.text());
+                  if (peers.get(msg.peerId) !== entry) return;
+                  sendJson({ type: 'answerPeer', peerId: msg.peerId, sdp: answerSdp });
+                  entry.resolve?.();
+                  return;
+                }
                 const sdp = entry.loopback ? msg.sdp : await entry.advertise(msg.sdp);
                 if (peers.get(msg.peerId) !== entry) return;
                 entry.sendOffer({ id: msg.peerId, sdp });
               } catch (error) {
+                entry.reject?.(error);
                 entry.onEnd(error.message);
                 void closePeer(msg.peerId);
               }
@@ -234,13 +269,46 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
     }
   }
 
+  async function openWhipRelay({ id, whipUrl, token, onEnd }) {
+    if (!child || closed) throw Error('原生直连共享未启动');
+    await closePeer(id);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const current = peers.get(id);
+        if (current) {
+          void closePeer(id);
+          reject(Error('网页分享推流协商超时'));
+        }
+      }, 10000);
+      timer.unref?.();
+      const entry = {
+        whip: true,
+        loopback: false,
+        whipUrl,
+        token,
+        whipResource: null,
+        onEnd: onEnd || (() => {}),
+        resolve: () => { clearTimeout(timer); resolve(true); },
+        reject: err => { clearTimeout(timer); reject(err); },
+      };
+      peers.set(id, entry);
+      sendJson({ type: 'openPeer', peerId: id, loopback: false, ignorePli: true });
+    });
+  }
+
   return {
     get active() { return !!child && !closed; },
     get encodedFrames() { return encodedFrames; },
     ensureStarted,
     openPeer,
+    openWhipRelay,
     acceptPeer,
     closePeer,
+    requestKeyframe() {
+      if (!child || closed) return false;
+      sendJson({ type: 'requestKeyframe' });
+      return true;
+    },
     updateBitrate(kbps) {
       if (!child || closed) return false;
       sendJson({ type: 'updateBitrate', bitrate: kbps });
@@ -279,4 +347,4 @@ function listNativeCaptureSources(displays = []) {
   });
 }
 
-module.exports = { createNativeDirectPublisher, hasNativeDirectPublisher, canUseNativeDirectPublisher, listNativeCaptureSources };
+module.exports = { createNativeDirectPublisher, hasNativeDirectPublisher, canUseNativeDirectPublisher, listNativeCaptureSources, stripWhipSdp };

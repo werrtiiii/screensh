@@ -7,7 +7,7 @@ export function initRelaySettings(request){
   const direct = document.querySelector('#preferDirectShare');
   const serverHelp=document.querySelector('#serverVideoRelayHelp');
   const form=document.querySelector('#serverNetworkForm'),name=document.querySelector('#serverNetworkName'),secret=document.querySelector('#serverNetworkSecret'),host=document.querySelector('#serverRelayHost'),port=document.querySelector('#serverRelayPort'),error=document.querySelector('#serverNetworkError'),save=document.querySelector('#btnSaveServerNetwork');
-  const transport=document.querySelector('#serverRelayTransport'),url=document.querySelector('#serverRelayUrl');
+  const transport=document.querySelector('#serverRelayTransport'),url=document.querySelector('#serverRelayUrl'),publicUrl=document.querySelector('#serverPublicUrl');
   function paintMode(){const direct=transport.value==='direct';document.querySelector('#serverRelayNetworkFields').classList.toggle('hidden',direct);document.querySelector('#serverRelayDirectFields').classList.toggle('hidden',!direct);host.disabled=port.disabled=direct;port.required=!direct;url.disabled=!direct;url.required=direct;}
   transport.onchange=paintMode;
   let busy=false,loadedRoom=null,operation=0,lastRoom=null,lastSocket=null,lastSocketId=null;
@@ -48,14 +48,14 @@ export function initRelaySettings(request){
   document.querySelector('#btnServerSettings').addEventListener('click',async()=>{
     if(busy||state.serverUsers.find(user=>user.socketId===socket?.id)?.role!=='host')return;
     const current=beginOperation();busy=true;loadedRoom=null;secret.value='';error.textContent='';paint();
-    try{const result=await request('get-network-settings');if(!current())return;name.value=result.network.name;secret.value=result.network.secret;host.value=result.network.relayHost;port.value=result.network.relayPort;transport.value=result.network.relayTransport||'easytier';url.value=result.network.relayUrl||'';loadedRoom=state.roomId;}
+    try{const result=await request('get-network-settings');if(!current())return;name.value=result.network.name;secret.value=result.network.secret;host.value=result.network.relayHost;port.value=result.network.relayPort;transport.value=result.network.relayTransport||'easytier';url.value=result.network.relayUrl||'';if(publicUrl)publicUrl.value=result.network.publicUrl||'';loadedRoom=state.roomId;}
     catch(failure){if(current())error.textContent=failure.message;}
     finally{if(current()){busy=false;paint();}}
   });
   form.onsubmit=async event=>{
     event.preventDefault();if(busy||loadedRoom!==state.roomId)return;
     const current=beginOperation();busy=true;error.textContent='';paint();
-    try{const result=await request('set-network-settings',{name:name.value,secret:secret.value,relayHost:host.value,relayPort:Number(port.value),relayTransport:transport.value||'easytier',relayUrl:url.value});if(!current())return;state.videoRelay=result.videoRelay;toast('已保存。组网名称和密码在下次进入服务器时生效。');}
+    try{const result=await request('set-network-settings',{name:name.value,secret:secret.value,relayHost:host.value,relayPort:Number(port.value),relayTransport:transport.value||'easytier',relayUrl:url.value,publicUrl:publicUrl?.value||''});if(!current())return;state.videoRelay=result.videoRelay;toast('已保存。组网名称和密码在下次进入服务器时生效。');}
     catch(failure){if(current())error.textContent=failure.message;}
     finally{if(current()){busy=false;paint();}}
   };

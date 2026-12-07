@@ -34,3 +34,12 @@ test('a foreign release asset cannot be used as a probe target',async t=>{
   let requests=0;const {settings}=fixture(t,async()=>{requests++;return Response.json({assets:[{name:'ScreenSh-1.5.4-Setup.exe',browser_download_url:'https://github.com/other/repo/releases/download/1.5.4/ScreenSh-1.5.4-Setup.exe'}]});});
   await assert.rejects(settings.test(),/测试安装包/);assert.equal(requests,1);
 });
+test('accelerateMetadataUrl permits hotfix.json for the configured repo and rejects foreign or arbitrary json',()=>{
+  const {accelerateMetadataUrl}=require('../main/update-acceleration.cjs');
+  assert.equal(
+    accelerateMetadataUrl('https://gh-proxy.com','https://github.com/werrtiiii/screensh/releases/download/1.5.11/ScreenSh-1.5.11-hotfix.json','werrtiiii/screensh').href,
+    'https://gh-proxy.com/https://github.com/werrtiiii/screensh/releases/download/1.5.11/ScreenSh-1.5.11-hotfix.json'
+  );
+  assert.throws(()=>accelerateMetadataUrl('https://gh-proxy.com','https://github.com/werrtiiii/screensh/releases/download/1.5.11/other.json','werrtiiii/screensh'),/不属于指定 GitHub 仓库/);
+  assert.throws(()=>accelerateMetadataUrl('https://gh-proxy.com','https://github.com/other/repo/releases/download/1.5.11/ScreenSh-1.5.11-hotfix.json','werrtiiii/screensh'),/不属于指定 GitHub 仓库/);
+});

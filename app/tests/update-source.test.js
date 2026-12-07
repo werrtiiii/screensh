@@ -117,3 +117,64 @@ test('latest.yml screenshBuild promotes same-version update without fetching hot
   assert.equal(f.provider.resolveFiles({ ...found, files: [found.portable] })[0].url.href, 'https://github.com/werrtiiii/screensh/releases/download/1.5.4/ScreenSh-1.5.4-Update.zip');
   assert.equal(f.provider.resolveFiles({ ...found, files: [found.incremental] })[0].url.href, 'https://github.com/werrtiiii/screensh/releases/download/1.5.4/ScreenSh-1.5.4-Update.json');
 });
+
+test('hotfix.json uses selected acceleration proxy first, falls back to direct GitHub on invalid/failed proxy, and stops on cancellation', async t => {
+  const { GitHubProvider } = require('electron-updater/out/providers/GitHubProvider');
+  t.mock.method(GitHubProvider.prototype, 'getLatestVersion', async () => info);
+  const hotfixIndex = {
+    schemaVersion: 1,
+    version: '1.5.4',
+    build: 2,
+    portable: { ...info.files[0], url: 'ScreenSh-1.5.4-b2-Update.zip' },
+    incremental: { ...info.files[0], url: 'ScreenSh-1.5.4-b2-Update.json' },
+  };
+
+  // 1. Proxy succeeds for hotfix.json without hitting direct GitHub
+  const proxyUrls = [];
+  const f1 = fixture(undefined, async url => {
+    const href = String(url);
+    proxyUrls.push(href);
+    if (href.includes('api.github.com/')) return new Response(JSON.stringify({ tag_name: '1.5.4' }));
+    if (href.endsWith('/latest.yml')) return new Response(require('js-yaml').dump(info));
+    return new Response(JSON.stringify(hotfixIndex));
+  });
+  f1.client.currentVersion = { version: '1.5.4' };
+  f1.client.currentBuild = 1;
+  const found1 = await f1.provider.getLatestVersion();
+  assert.equal(found1.build, 2);
+  assert.equal(proxyUrls.at(-1), 'https://gh-proxy.com/https://github.com/werrtiiii/screensh/releases/download/1.5.4/ScreenSh-1.5.4-hotfix.json');
+  assert.equal(proxyUrls.some(u => u.startsWith('https://github.com/')), false);
+
+  // 2. Proxy hotfix.json fails/invalid -> falls back to direct GitHub hotfix.json
+  const fallbackUrls = [];
+  const f2 = fixture(undefined, async url => {
+    const href = String(url);
+    fallbackUrls.push(href);
+    if (href.includes('api.github.com/')) return new Response(JSON.stringify({ tag_name: '1.5.4' }));
+    if (href.endsWith('/latest.yml')) return new Response(require('js-yaml').dump(info));
+    if (href.startsWith('https://gh-proxy.com/')) return new Response(JSON.stringify({ ...hotfixIndex, version: '9.9.9' }));
+    return new Response(JSON.stringify(hotfixIndex));
+  });
+  f2.client.currentVersion = { version: '1.5.4' };
+  f2.client.currentBuild = 1;
+  const found2 = await f2.provider.getLatestVersion();
+  assert.equal(found2.build, 2);
+  assert.deepEqual(fallbackUrls.slice(-2), [
+    'https://gh-proxy.com/https://github.com/werrtiiii/screensh/releases/download/1.5.4/ScreenSh-1.5.4-hotfix.json',
+    'https://github.com/werrtiiii/screensh/releases/download/1.5.4/ScreenSh-1.5.4-hotfix.json',
+  ]);
+
+  // 3. Cancellation on proxy hotfix.json never falls back to direct GitHub
+  const cancelUrls = [];
+  const f3 = fixture(undefined, async url => {
+    const href = String(url);
+    cancelUrls.push(href);
+    if (href.includes('api.github.com/')) return new Response(JSON.stringify({ tag_name: '1.5.4' }));
+    if (href.endsWith('/latest.yml')) return new Response(require('js-yaml').dump(info));
+    throw new CancellationError();
+  });
+  f3.client.currentVersion = { version: '1.5.4' };
+  f3.client.currentBuild = 1;
+  await assert.rejects(f3.provider.getLatestVersion(), CancellationError);
+  assert.equal(cancelUrls.length, 3);
+});

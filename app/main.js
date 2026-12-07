@@ -95,9 +95,13 @@ async function stopEasyTier() {
 }
 const mediamtx = new ManagedProcess('MediaMTX', failure);
 const externalObsSettings=require('./main/external-obs-settings.cjs').createExternalObsSettings({file:path.join(app.getPath('userData'),'external-obs.json'),safeStorage});
-const externalObs=new (require('./main/external-obs.cjs').ExternalObs)({getCredentials:()=>externalObsSettings.credentials(),onEnded:notice=>{
-  mainWindow?.webContents.send('share-ended',notice);void stopShare().catch(error=>mainWindow?.webContents.send('share-ended',{...notice,message:error.message}));
-}});
+const externalObs=new (require('./main/external-obs.cjs').ExternalObs)({
+  getCredentials:()=>externalObsSettings.credentials(),
+  recoveryFile:path.join(app.getPath('userData'),'external-obs-recovery.json'),
+  onEnded:notice=>{
+    mainWindow?.webContents.send('share-ended',notice);void stopShare().catch(error=>mainWindow?.webContents.send('share-ended',{...notice,message:error.message}));
+  },
+});
 let externalObsSettingsRevision=0;
 ipcMain.handle('get-external-obs-settings',event=>{requireMainWindow(event);return externalObsSettings.get();});
 ipcMain.handle('connect-external-obs',async(event,value)=>{
@@ -594,6 +598,21 @@ ipcMain.handle('direct-share-local-answer', (event, payload) => {
 ipcMain.handle('stop-direct-share-output', (event,id) => {
   requireMainWindow(event); return directOutputs?.stopOutput(id);
 });
+ipcMain.handle('start-web-share-whip', (event, payload) => {
+  requireMainWindow(event);
+  if (shareStop || !payload?.whipUrl || !payload?.token) {
+    throw Error('当前无法启动网页分享推流');
+  }
+  return getDirectOutputs().startWebShareWhip(payload);
+});
+ipcMain.handle('stop-web-share-whip', event => {
+  requireMainWindow(event);
+  return directOutputs?.stopWebShareWhip?.();
+});
+ipcMain.handle('request-web-share-keyframe', event => {
+  requireMainWindow(event);
+  return directOutputs?.requestWebShareKeyframe?.() ?? false;
+});
 ipcMain.handle('update-direct-share-bitrate', (event, bitrate) => {
   requireMainWindow(event);
   if (!directOutputs?.active || shareStop || !Number.isInteger(bitrate) || bitrate < 100 || bitrate > 10000)
@@ -659,6 +678,7 @@ if (!(localStoragePaths?.hasLock??app.requestSingleInstanceLock())) app.quit();
 else {
   app.on('second-instance', () => {updateWindow?.show();trayController?.show();});
   app.whenReady().then(async () => {
+    void externalObs.recoverPending().catch(() => {});
     updateWindow=require('./main/update-window.cjs').createUpdateWindow({BrowserWindow,ipcMain,updates,enter:enterMain,quit:()=>app.quit(),canQuit:()=>quitReady,install:async window=>{
       const theme=await window.webContents.executeJavaScript('document.documentElement.dataset.theme');const job=updates.beginInstall();
       const {launchInstaller}=require('./main/update-installer.cjs');

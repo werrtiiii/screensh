@@ -430,8 +430,11 @@ private:
 
 class PublisherVideoEncoder : public VideoEncoder {
 public:
-    PublisherVideoEncoder(KeyframeHub& hub, BweBitrateHub& bwe, VideoCodecType codec)
-        : hub_(hub), bwe_(bwe), codec_(codec), peerId_(bwe.registerPeer()) {}
+    PublisherVideoEncoder(KeyframeHub& hub, BweBitrateHub& bwe, VideoCodecType codec,
+                          const std::atomic<int>& ignorePliPeers,
+                          std::atomic<uint64_t>* initEpoch = nullptr)
+        : hub_(hub), bwe_(bwe), codec_(codec), ignorePliPeers_(ignorePliPeers),
+          initEpoch_(initEpoch), peerId_(bwe.registerPeer()) {}
     ~PublisherVideoEncoder() override { bwe_.unregisterPeer(peerId_); }
 
     int InitEncode(const VideoCodec* codec_settings, const VideoEncoder::Settings&) override {
@@ -439,6 +442,7 @@ public:
         waitingForKey_ = true;
         initMs_ = TimeMillis();
         hub_.requestImmediate();
+        if (initEpoch_) initEpoch_->fetch_add(1, std::memory_order_release);
         return WEBRTC_VIDEO_CODEC_OK;
     }
 
@@ -462,11 +466,15 @@ public:
         const bool requestedKey = frame_types && !frame_types->empty() &&
             (*frame_types)[0] == VideoFrameType::kVideoFrameKey;
         const bool isKey = buffer->frameType() == VideoFrameType::kVideoFrameKey;
-        if ((waitingForKey_ || requestedKey) && !isKey) {
+        if (waitingForKey_) {
+            if (!isKey) {
+                hub_.request();
+                return WEBRTC_VIDEO_CODEC_OK;
+            }
+            waitingForKey_ = false;
+        } else if (requestedKey && !isKey && ignorePliPeers_.load(std::memory_order_relaxed) == 0) {
             hub_.request();
-            if (waitingForKey_) return WEBRTC_VIDEO_CODEC_OK;
         }
-        if (isKey) waitingForKey_ = false;
 
         EncodedImage encoded;
         encoded.SetEncodedData(buffer->payload());
@@ -508,6 +516,8 @@ private:
     KeyframeHub& hub_;
     BweBitrateHub& bwe_;
     VideoCodecType codec_;
+    const std::atomic<int>& ignorePliPeers_;
+    std::atomic<uint64_t>* initEpoch_ = nullptr;
     uint32_t peerId_;
     int64_t initMs_{0};
     EncodedImageCallback* callback_ = nullptr;
@@ -516,14 +526,19 @@ private:
 
 class PublisherVideoEncoderFactory : public VideoEncoderFactory {
 public:
-    PublisherVideoEncoderFactory(KeyframeHub& hub, BweBitrateHub& bwe, VideoCodecType codec)
-        : hub_(hub), bwe_(bwe), codec_(codec) {}
+    PublisherVideoEncoderFactory(KeyframeHub& hub, BweBitrateHub& bwe,
+                                 std::function<VideoCodecType()> codecFn,
+                                 const std::atomic<int>& ignorePliPeers,
+                                 std::atomic<uint64_t>* initEpoch = nullptr)
+        : hub_(hub), bwe_(bwe), codecFn_(std::move(codecFn)),
+          ignorePliPeers_(ignorePliPeers), initEpoch_(initEpoch) {}
 
     std::vector<SdpVideoFormat> GetSupportedFormats() const override {
-        if (codec_ == kVideoCodecAV1) {
+        const VideoCodecType codec = codecFn_ ? codecFn_() : kVideoCodecH264;
+        if (codec == kVideoCodecAV1) {
             return {SdpVideoFormat("AV1", {{"profile", "0"}})};
         }
-        if (codec_ == kVideoCodecH265) {
+        if (codec == kVideoCodecH265) {
             return {SdpVideoFormat("H265", {{"profile-id", "1"}})};
         }
         std::vector<SdpVideoFormat> result;
@@ -539,14 +554,17 @@ public:
 
     std::unique_ptr<VideoEncoder> Create(const Environment&, const SdpVideoFormat& format) override {
         const auto codec = PayloadStringToCodecType(format.name);
-        if (codec != codec_) return nullptr;
-        return std::make_unique<PublisherVideoEncoder>(hub_, bwe_, codec);
+        const VideoCodecType activeCodec = codecFn_ ? codecFn_() : kVideoCodecH264;
+        if (codec != activeCodec) return nullptr;
+        return std::make_unique<PublisherVideoEncoder>(hub_, bwe_, codec, ignorePliPeers_, initEpoch_);
     }
 
 private:
     KeyframeHub& hub_;
     BweBitrateHub& bwe_;
-    VideoCodecType codec_;
+    std::function<VideoCodecType()> codecFn_;
+    const std::atomic<int>& ignorePliPeers_;
+    std::atomic<uint64_t>* initEpoch_ = nullptr;
 };
 
 // --- Stereo PCM Ring Buffer + Independent WASAPI Loopback Thread ---
@@ -601,6 +619,13 @@ public:
         underrunStreak_ = 0;
         std::copy(buf_.begin(), buf_.begin() + count, out);
         buf_.erase(buf_.begin(), buf_.begin() + count);
+    }
+
+    void clear() {
+        std::lock_guard lock(mutex_);
+        buf_.clear();
+        primed_ = false;
+        underrunStreak_ = 0;
     }
 
 private:
@@ -1186,6 +1211,74 @@ private:
     ComPtr<ID3D11Texture2D> staging_;
 };
 
+// --- HDR Detection & Windows SDR White Level ---
+struct MonitorHdrInfo {
+    bool isHdr = false;
+    float sdrWhiteScale = 1.0f;
+};
+
+MonitorHdrInfo queryMonitorHdrInfo(HMONITOR monitor) {
+    MonitorHdrInfo result;
+    if (!monitor) return result;
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(monitor, &mi)) return result;
+
+    ComPtr<IDXGIFactory1> factory;
+    if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) && factory) {
+        for (UINT ai = 0; ; ++ai) {
+            ComPtr<IDXGIAdapter1> adapter;
+            if (factory->EnumAdapters1(ai, &adapter) == DXGI_ERROR_NOT_FOUND) break;
+            for (UINT oi = 0; ; ++oi) {
+                ComPtr<IDXGIOutput> out;
+                if (adapter->EnumOutputs(oi, &out) == DXGI_ERROR_NOT_FOUND) break;
+                ComPtr<IDXGIOutput6> out6;
+                if (SUCCEEDED(out.As(&out6))) {
+                    DXGI_OUTPUT_DESC1 desc1{};
+                    if (SUCCEEDED(out6->GetDesc1(&desc1)) &&
+                        (desc1.Monitor == monitor || wcscmp(desc1.DeviceName, mi.szDevice) == 0)) {
+                        result.isHdr = (desc1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+                        break;
+                    }
+                }
+            }
+            if (result.isHdr) break;
+        }
+    }
+    if (!result.isHdr) return result;
+
+    result.sdrWhiteScale = 3.0f; // Fallback 240 nits (240 / 80) if DisplayConfig query fails
+    UINT32 numPaths = 0, numModes = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &numPaths, &numModes) != ERROR_SUCCESS || !numPaths) {
+        return result;
+    }
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(numPaths);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(numModes);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &numPaths, paths.data(), &numModes, modes.data(), nullptr) != ERROR_SUCCESS) {
+        return result;
+    }
+    for (UINT32 i = 0; i < numPaths; ++i) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME srcName{};
+        srcName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        srcName.header.size = sizeof(srcName);
+        srcName.header.adapterId = paths[i].sourceInfo.adapterId;
+        srcName.header.id = paths[i].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&srcName.header) != ERROR_SUCCESS) continue;
+        if (wcscmp(srcName.viewGdiDeviceName, mi.szDevice) != 0) continue;
+
+        DISPLAYCONFIG_SDR_WHITE_LEVEL whiteLevel{};
+        whiteLevel.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+        whiteLevel.header.size = sizeof(whiteLevel);
+        whiteLevel.header.adapterId = paths[i].targetInfo.adapterId;
+        whiteLevel.header.id = paths[i].targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&whiteLevel.header) == ERROR_SUCCESS && whiteLevel.SDRWhiteLevel > 0) {
+            result.sdrWhiteScale = std::clamp(static_cast<float>(whiteLevel.SDRWhiteLevel) / 1000.0f, 1.0f, 10.0f);
+        }
+        break;
+    }
+    return result;
+}
+
 // --- Capture interface ---
 enum class CaptureStatus { ok, timeout, hdrFallback, error };
 
@@ -1194,6 +1287,7 @@ public:
     virtual ~CaptureSource() = default;
     virtual CaptureStatus acquire(ComPtr<ID3D11Texture2D>& outTex, uint32_t& outW, uint32_t& outH, int timeoutMs) = 0;
     virtual void releaseFrame() {}
+    virtual void setHdrMode(bool /*useHdr*/, float /*sdrWhiteScale*/) {}
     virtual const char* backendName() const = 0;
 };
 
@@ -1214,14 +1308,23 @@ public:
             }
         }
         isHdr_ = isHdr;
-        HRESULT hr = output_->DuplicateOutput(device_.Get(), &dupl_);
+        const HRESULT hr = createDuplication();
         if (FAILED(hr)) std::fprintf(stderr, "[NativePub] DuplicateOutput hr=0x%08lX\n", static_cast<unsigned long>(hr));
         return SUCCEEDED(hr);
     }
 
+    void setHdrMode(bool useHdr, float sdrWhiteScale) override {
+        sdrWhiteScale_ = std::clamp(sdrWhiteScale, 1.0f, 10.0f);
+        if (useHdr != isHdr_) {
+            isHdr_ = useHdr;
+            dupl_.Reset();
+            acquired_ = false;
+        }
+    }
+
     CaptureStatus acquire(ComPtr<ID3D11Texture2D>& outTex, uint32_t& outW, uint32_t& outH, int timeoutMs) override {
         if (!dupl_) {
-            if (FAILED(output_->DuplicateOutput(device_.Get(), &dupl_))) return CaptureStatus::error;
+            if (FAILED(createDuplication())) return CaptureStatus::error;
         }
         DXGI_OUTDUPL_FRAME_INFO info{};
         ComPtr<IDXGIResource> res;
@@ -1253,7 +1356,8 @@ public:
         outTex = std::move(tex);
         outW = desc.Width;
         outH = desc.Height;
-        if (pointerVisible_ && hasPointerShape_ && desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM) {
+        if (pointerVisible_ && hasPointerShape_ &&
+            (desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT)) {
             composePointer(outTex, desc);
         }
         return CaptureStatus::ok;
@@ -1279,10 +1383,24 @@ VSOut main(uint id : SV_VertexID) {
     return o;
 })";
         static constexpr const char* kCursorPs = R"(
+cbuffer CursorParams : register(b0) {
+    float cursorScale;
+    float isLinear;
+    float2 pad;
+};
 Texture2D cursorTex : register(t0);
 SamplerState samp : register(s0);
+float3 srgbToLinear(float3 c) {
+    float3 lo = c / 12.92;
+    float3 hi = pow(max((c + 0.055) / 1.055, 0.0), 2.4);
+    return lerp(lo, hi, step(0.04045, c));
+}
 float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
-    return cursorTex.Sample(samp, uv);
+    float4 c = cursorTex.Sample(samp, uv);
+    if (isLinear > 0.5) {
+        c.rgb = srgbToLinear(saturate(c.rgb)) * cursorScale;
+    }
+    return c;
 })";
         ComPtr<ID3DBlob> vsBlob, psBlob;
         if (FAILED(D3DCompile(kCursorVs, std::strlen(kCursorVs), nullptr, nullptr, nullptr,
@@ -1291,6 +1409,12 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
                               "main", "ps_4_0", 0, 0, &psBlob, nullptr))) return false;
         if (FAILED(device_->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &cursorVs_))) return false;
         if (FAILED(device_->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &cursorPs_))) return false;
+
+        D3D11_BUFFER_DESC cbDesc{};
+        cbDesc.ByteWidth = 16;
+        cbDesc.Usage = D3D11_USAGE_DEFAULT;
+        cbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        if (FAILED(device_->CreateBuffer(&cbDesc, nullptr, &cursorCb_))) return false;
 
         D3D11_SAMPLER_DESC sampDesc{};
         sampDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
@@ -1439,7 +1563,7 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
         if (!updateCursorTextures(static_cast<UINT>(ptrW), static_cast<UINT>(ptrH))) return;
         if (!cursorHasAlpha_ && !cursorHasInvert_) return;
 
-        if (!composedTex_ || composedW_ != desc.Width || composedH_ != desc.Height) {
+        if (!composedTex_ || composedW_ != desc.Width || composedH_ != desc.Height || composedFormat_ != desc.Format) {
             D3D11_TEXTURE2D_DESC cdesc = desc;
             cdesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
             cdesc.MiscFlags = 0;
@@ -1454,7 +1578,18 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
             }
             composedW_ = desc.Width;
             composedH_ = desc.Height;
+            composedFormat_ = desc.Format;
         }
+
+        struct CursorParams {
+            float cursorScale;
+            float isLinear;
+            float pad0;
+            float pad1;
+        };
+        const bool isFp16 = (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT);
+        const CursorParams cparams{isFp16 ? sdrWhiteScale_ : 1.0f, isFp16 ? 1.0f : 0.0f, 0.0f, 0.0f};
+        ctx_->UpdateSubresource(cursorCb_.Get(), 0, nullptr, &cparams, 0, 0);
 
         ctx_->CopyResource(composedTex_.Get(), frameTex.Get());
 
@@ -1472,6 +1607,8 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
         ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ctx_->VSSetShader(cursorVs_.Get(), nullptr, 0);
         ctx_->PSSetShader(cursorPs_.Get(), nullptr, 0);
+        ID3D11Buffer* ccb = cursorCb_.Get();
+        ctx_->PSSetConstantBuffers(0, 1, &ccb);
         ID3D11SamplerState* samp = cursorSampler_.Get();
         ctx_->PSSetSamplers(0, 1, &samp);
 
@@ -1497,11 +1634,28 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
         frameTex = composedTex_;
     }
 
+    HRESULT createDuplication() {
+        if (isHdr_) {
+            ComPtr<IDXGIOutput5> out5;
+            if (SUCCEEDED(output_.As(&out5)) && out5) {
+                const DXGI_FORMAT formats[] = {
+                    DXGI_FORMAT_R16G16B16A16_FLOAT,
+                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                };
+                if (SUCCEEDED(out5->DuplicateOutput1(device_.Get(), 0, 2, formats, &dupl_))) {
+                    return S_OK;
+                }
+            }
+        }
+        return output_->DuplicateOutput(device_.Get(), &dupl_);
+    }
+
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> ctx_;
     ComPtr<IDXGIOutput1> output_;
     ComPtr<IDXGIOutputDuplication> dupl_;
     bool isHdr_ = false;
+    float sdrWhiteScale_ = 1.0f;
     bool acquired_ = false;
     std::vector<uint8_t> pointerShapeBuf_;
     DXGI_OUTDUPL_POINTER_SHAPE_INFO pointerShapeInfo_{};
@@ -1516,6 +1670,7 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     ComPtr<ID3D11RenderTargetView> composedRtv_;
     ComPtr<ID3D11VertexShader> cursorVs_;
     ComPtr<ID3D11PixelShader> cursorPs_;
+    ComPtr<ID3D11Buffer> cursorCb_;
     ComPtr<ID3D11SamplerState> cursorSampler_;
     ComPtr<ID3D11BlendState> blendAlpha_;
     ComPtr<ID3D11BlendState> blendInvert_;
@@ -1525,6 +1680,7 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     ComPtr<ID3D11Texture2D> cursorInvertTex_;
     ComPtr<ID3D11ShaderResourceView> cursorInvertSrv_;
     UINT composedW_ = 0, composedH_ = 0;
+    DXGI_FORMAT composedFormat_ = DXGI_FORMAT_UNKNOWN;
     UINT cursorTexW_ = 0, cursorTexH_ = 0;
 };
 
@@ -1548,7 +1704,8 @@ public:
         if (frameEvent_) CloseHandle(frameEvent_);
     }
 
-    bool init(HWND hwnd, HMONITOR monitor) {
+    bool init(HWND hwnd, HMONITOR monitor, bool useHdrFp16 = false) {
+        useHdrFp16_ = useHdrFp16;
         RoInitialize(RO_INIT_MULTITHREADED);
         ComPtr<IDXGIDevice> dxgiDevice;
         HRESULT hr = device_.As(&dxgiDevice);
@@ -1597,10 +1754,19 @@ public:
 
         hr = poolStatics->CreateFreeThreaded(
             d3dDevice_.Get(),
-            WGD::DirectXPixelFormat_B8G8R8A8UIntNormalized,
+            pixelFormat(),
             3,
             size_,
             &pool_);
+        if ((FAILED(hr) || !pool_) && useHdrFp16_) {
+            useHdrFp16_ = false;
+            hr = poolStatics->CreateFreeThreaded(
+                d3dDevice_.Get(),
+                pixelFormat(),
+                3,
+                size_,
+                &pool_);
+        }
         if (FAILED(hr) || !pool_) { std::fprintf(stderr, "[WGC] CreateFreeThreaded hr=0x%08lX\n", static_cast<unsigned long>(hr)); return false; }
 
         class WgcFrameHandler final
@@ -1681,6 +1847,16 @@ public:
         return true;
     }
 
+    void setHdrMode(bool useHdr, float) override {
+        if (useHdr == useHdrFp16_ || !pool_ || !d3dDevice_ || size_.Width <= 0 || size_.Height <= 0) return;
+        const auto nextFmt = useHdr
+            ? WGD::DirectXPixelFormat_R16G16B16A16Float
+            : WGD::DirectXPixelFormat_B8G8R8A8UIntNormalized;
+        if (SUCCEEDED(pool_->Recreate(d3dDevice_.Get(), nextFmt, 3, size_))) {
+            useHdrFp16_ = useHdr;
+        }
+    }
+
     CaptureStatus acquire(ComPtr<ID3D11Texture2D>& outTex, uint32_t& outW, uint32_t& outH, int timeoutMs) override {
         ComPtr<WGC::IDirect3D11CaptureFrame> frame;
         HRESULT hr = pool_->TryGetNextFrame(&frame);
@@ -1701,7 +1877,7 @@ public:
             contentSize.Width > 0 && contentSize.Height > 0 &&
             (contentSize.Width != size_.Width || contentSize.Height != size_.Height)) {
             size_ = contentSize;
-            pool_->Recreate(d3dDevice_.Get(), WGD::DirectXPixelFormat_B8G8R8A8UIntNormalized, 3, size_);
+            pool_->Recreate(d3dDevice_.Get(), pixelFormat(), 3, size_);
         }
         ComPtr<WGD3D::IDirect3DSurface> surface;
         ComPtr<Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess> access;
@@ -1727,6 +1903,12 @@ public:
     const char* backendName() const override { return "wgc"; }
 
 private:
+    WGD::DirectXPixelFormat pixelFormat() const {
+        return useHdrFp16_
+            ? WGD::DirectXPixelFormat_R16G16B16A16Float
+            : WGD::DirectXPixelFormat_B8G8R8A8UIntNormalized;
+    }
+
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> ctx_;
     ComPtr<WGD3D::IDirect3DDevice> d3dDevice_;
@@ -1737,6 +1919,191 @@ private:
     ABI::Windows::Graphics::SizeInt32 size_{};
     EventRegistrationToken token_{};
     HANDLE frameEvent_ = nullptr;
+    bool useHdrFp16_ = false;
+};
+
+// --- GPU HDR -> SDR Tone Mapping (FP16 scRGB / 10-bit PQ BT.2020 -> BGRA8 sRGB) ---
+class HdrToneMapper {
+public:
+    ID3D11Texture2D* convert(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* srcTex,
+                             DXGI_FORMAT srcFormat, uint32_t w, uint32_t h, float sdrWhiteScale) {
+        if (!dev || !ctx || !srcTex || !w || !h) return nullptr;
+        if (srcFormat != DXGI_FORMAT_R16G16B16A16_FLOAT && srcFormat != DXGI_FORMAT_R10G10B10A2_UNORM) {
+            return nullptr;
+        }
+        if (!ensurePipeline(dev)) return nullptr;
+
+        D3D11_TEXTURE2D_DESC srcDesc{};
+        srcTex->GetDesc(&srcDesc);
+        const UINT texW = std::min<UINT>(w, srcDesc.Width);
+        const UINT texH = std::min<UINT>(h, srcDesc.Height);
+        if (!texW || !texH) return nullptr;
+
+        if (!outTex_ || outW_ != texW || outH_ != texH) {
+            outTex_.Reset();
+            outRtv_.Reset();
+            D3D11_TEXTURE2D_DESC odesc{};
+            odesc.Width = texW;
+            odesc.Height = texH;
+            odesc.MipLevels = 1;
+            odesc.ArraySize = 1;
+            odesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            odesc.SampleDesc.Count = 1;
+            odesc.Usage = D3D11_USAGE_DEFAULT;
+            odesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+            if (FAILED(dev->CreateTexture2D(&odesc, nullptr, &outTex_))) return nullptr;
+            if (FAILED(dev->CreateRenderTargetView(outTex_.Get(), nullptr, &outRtv_))) {
+                outTex_.Reset();
+                return nullptr;
+            }
+            outW_ = texW;
+            outH_ = texH;
+        }
+
+        ComPtr<ID3D11ShaderResourceView> srv;
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+        srvDesc.Format = srcDesc.Format;
+        srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        srvDesc.Texture2D.MipLevels = 1;
+        if (FAILED(dev->CreateShaderResourceView(srcTex, &srvDesc, &srv))) return nullptr;
+
+        struct ToneMapParams {
+            float sdrWhiteScale;
+            uint32_t inputMode;
+            float knee;
+            float pad;
+        };
+        const ToneMapParams params{
+            std::clamp(sdrWhiteScale, 1.0f, 10.0f),
+            srcFormat == DXGI_FORMAT_R10G10B10A2_UNORM ? 1u : 0u,
+            0.80f,
+            0.0f
+        };
+        ctx->UpdateSubresource(cb_.Get(), 0, nullptr, &params, 0, 0);
+
+        ID3D11RenderTargetView* rtv = outRtv_.Get();
+        ctx->OMSetRenderTargets(1, &rtv, nullptr);
+        D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(texW), static_cast<float>(texH), 0.0f, 1.0f};
+        ctx->RSSetViewports(1, &vp);
+        ctx->RSSetState(rast_.Get());
+        ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+        ctx->IASetInputLayout(nullptr);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(vs_.Get(), nullptr, 0);
+        ctx->PSSetShader(ps_.Get(), nullptr, 0);
+        ID3D11Buffer* cb = cb_.Get();
+        ctx->PSSetConstantBuffers(0, 1, &cb);
+        ID3D11ShaderResourceView* srvPtr = srv.Get();
+        ctx->PSSetShaderResources(0, 1, &srvPtr);
+        ctx->Draw(3, 0);
+
+        ID3D11ShaderResourceView* nullSrv = nullptr;
+        ID3D11RenderTargetView* nullRtv = nullptr;
+        ctx->PSSetShaderResources(0, 1, &nullSrv);
+        ctx->OMSetRenderTargets(1, &nullRtv, nullptr);
+        ctx->RSSetState(nullptr);
+        return outTex_.Get();
+    }
+
+private:
+    bool ensurePipeline(ID3D11Device* dev) {
+        if (ready_) return true;
+        if (initAttempted_) return false;
+        initAttempted_ = true;
+
+        static constexpr const char* kVs = R"(
+float4 main(uint id : SV_VertexID) : SV_Position {
+    float2 uv = float2((id << 1) & 2, id & 2);
+    return float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+})";
+        static constexpr const char* kPs = R"(
+cbuffer Params : register(b0) {
+    float sdrWhiteScale;
+    uint inputMode;
+    float knee;
+    float pad;
+};
+Texture2D<float4> srcTex : register(t0);
+
+float3 pqToNits(float3 v) {
+    float m1 = 0.1593017578125;
+    float m2 = 78.84375;
+    float c1 = 0.8359375;
+    float c2 = 18.8515625;
+    float c3 = 18.6875;
+    float3 p = pow(max(v, 0.0), 1.0 / m2);
+    float3 num = max(p - c1, 0.0);
+    float3 den = max(c2 - c3 * p, 1e-6);
+    return pow(num / den, 1.0 / m1) * 10000.0;
+}
+
+float3 bt2020To709(float3 c) {
+    return float3(
+         1.6604910 * c.r - 0.5876411 * c.g - 0.0728499 * c.b,
+        -0.1245505 * c.r + 1.1328999 * c.g - 0.0083494 * c.b,
+        -0.0181508 * c.r - 0.1005789 * c.g + 1.1187297 * c.b
+    );
+}
+
+float3 linearToSrgb(float3 c) {
+    c = saturate(c);
+    float3 lo = c * 12.92;
+    float3 hi = 1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055;
+    return lerp(lo, hi, step(0.0031308, c));
+}
+
+float4 main(float4 pos : SV_Position) : SV_Target {
+    float4 texel = srcTex.Load(int3(int2(pos.xy), 0));
+    float3 linearRgb;
+    if (inputMode == 1) {
+        float3 nits2020 = pqToNits(saturate(texel.rgb));
+        float3 nits709 = max(bt2020To709(nits2020), 0.0);
+        linearRgb = nits709 / (max(sdrWhiteScale, 1.0) * 80.0);
+    } else {
+        linearRgb = max(texel.rgb, 0.0) / max(sdrWhiteScale, 1.0);
+    }
+    float m = max(linearRgb.r, max(linearRgb.g, linearRgb.b));
+    if (m > knee) {
+        float d = m - knee;
+        float s = 1.0 - knee;
+        float mapped = knee + s * (d / (d + s));
+        linearRgb *= (mapped / m);
+    }
+    return float4(linearToSrgb(linearRgb), 1.0);
+})";
+        ComPtr<ID3DBlob> vsBlob, psBlob;
+        if (FAILED(D3DCompile(kVs, std::strlen(kVs), nullptr, nullptr, nullptr,
+                              "main", "vs_4_0", 0, 0, &vsBlob, nullptr))) return false;
+        if (FAILED(D3DCompile(kPs, std::strlen(kPs), nullptr, nullptr, nullptr,
+                              "main", "ps_4_0", 0, 0, &psBlob, nullptr))) return false;
+        if (FAILED(dev->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &vs_))) return false;
+        if (FAILED(dev->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &ps_))) return false;
+
+        D3D11_BUFFER_DESC cbDesc{};
+        cbDesc.ByteWidth = 16;
+        cbDesc.Usage = D3D11_USAGE_DEFAULT;
+        cbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        if (FAILED(dev->CreateBuffer(&cbDesc, nullptr, &cb_))) return false;
+
+        D3D11_RASTERIZER_DESC rastDesc{};
+        rastDesc.FillMode = D3D11_FILL_SOLID;
+        rastDesc.CullMode = D3D11_CULL_NONE;
+        rastDesc.DepthClipEnable = TRUE;
+        if (FAILED(dev->CreateRasterizerState(&rastDesc, &rast_))) return false;
+
+        ready_ = true;
+        return true;
+    }
+
+    bool ready_ = false;
+    bool initAttempted_ = false;
+    ComPtr<ID3D11VertexShader> vs_;
+    ComPtr<ID3D11PixelShader> ps_;
+    ComPtr<ID3D11Buffer> cb_;
+    ComPtr<ID3D11RasterizerState> rast_;
+    ComPtr<ID3D11Texture2D> outTex_;
+    ComPtr<ID3D11RenderTargetView> outRtv_;
+    UINT outW_ = 0, outH_ = 0;
 };
 
 // --- GPU D3D11 VideoProcessor (BGRA -> NV12) + FFmpeg Zero-Copy HW Encoder ---
@@ -2404,6 +2771,12 @@ public:
         }
     }
 
+    struct ObsCachedFrame {
+        std::vector<uint8_t> bytes;
+        uint64_t tsUs = 0;
+        bool key = false;
+    };
+
     uint16_t port() const { return port_; }
     void setObsMode(bool enabled) {
         std::lock_guard lock(txMu_);
@@ -2430,12 +2803,11 @@ public:
         uint32_t sid = 0;
         sockaddr_in qosAddr{};
         bool needQos = false;
-        size_t prevActive = 0;
+        bool addrReadyNow = false;
         {
             std::lock_guard lock(mu_);
             auto it = peers_.find(peerId);
             if (it == peers_.end()) return;
-            prevActive = countActiveLocked();
             it->second.active = true;
             it->second.lastSeenMs = TimeMillis();
             sid = it->second.sessionId;
@@ -2447,6 +2819,7 @@ public:
                 it->second.addr = addrs[0];
                 it->second.addrReady = true;
             }
+            addrReadyNow = it->second.addrReady;
             if (!it->second.qosFlowId) {
                 if (it->second.addrReady && it->second.addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) {
                     qosAddr = it->second.addr;
@@ -2489,24 +2862,8 @@ public:
             }
         }
         keyHub_.requestImmediate();
-        if (obsMode_ && prevActive == 0) {
-            bool pushed = false;
-            {
-                std::lock_guard lock(txMu_);
-                if (running_ && !obsGopCache_.empty()) {
-                    videoQueue_.clear();
-                    if (obsGopCache_.size() <= 24 && obsGopBytes_ <= 4 * 1024 * 1024) {
-                        for (const auto& job : obsGopCache_) {
-                            videoQueue_.push_back(job);
-                        }
-                    } else {
-                        videoQueue_.push_back(obsGopCache_.front());
-                    }
-                    waitingForKey_ = false;
-                    pushed = true;
-                }
-            }
-            if (pushed) txCv_.notify_one();
+        if (addrReadyNow && sid) {
+            triggerObsGopCatchup(sid, /*ignoreCooldown=*/true);
         }
     }
 
@@ -2547,6 +2904,70 @@ public:
         return activeCount_.load(std::memory_order_acquire) > 0;
     }
 
+    bool snapshotObsGopCache(std::vector<ObsCachedFrame>& out) {
+        out.clear();
+        std::lock_guard lock(txMu_);
+        if (!obsMode_ || !obsGopComplete_ || obsGopCache_.empty() || !obsGopCache_.front().key) {
+            return false;
+        }
+        out.reserve(obsGopCache_.size());
+        for (const auto& job : obsGopCache_) {
+            out.push_back(ObsCachedFrame{job.bytes, job.tsUs, job.key});
+        }
+        return true;
+    }
+
+    void triggerObsGopCatchup(uint32_t sessionId, bool ignoreCooldown) {
+        if (!sessionId || !running_) return;
+        bool pushed = false;
+        {
+            // Lock order invariant: txMu_ -> mu_
+            std::lock_guard txLock(txMu_);
+            if (!running_ || !obsMode_ || !obsGopComplete_ || obsGopCache_.empty() ||
+                !obsGopCache_.front().key ||
+                obsGopCache_.size() > kMaxObsCatchupFrames ||
+                obsGopBytes_ > kMaxObsCatchupBytes) {
+                return;
+            }
+            const int64_t nowMs = TimeMillis();
+            {
+                std::lock_guard muLock(mu_);
+                PeerEntry* targetPeer = nullptr;
+                for (auto& [_, p] : peers_) {
+                    if (p.sessionId == sessionId) {
+                        targetPeer = &p;
+                        break;
+                    }
+                }
+                if (!targetPeer || !targetPeer->active || !targetPeer->addrReady) return;
+                if (!ignoreCooldown && targetPeer->lastGopCatchupMs > 0 &&
+                    nowMs - targetPeer->lastGopCatchupMs < kObsCatchupCooldownMs) {
+                    return;
+                }
+                std::erase_if(videoQueue_, [&](const VideoJob& j) {
+                    return j.targetSessionId == sessionId;
+                });
+                size_t pendingUnicast = 0;
+                for (const auto& j : videoQueue_) {
+                    if (j.targetSessionId != 0) ++pendingUnicast;
+                }
+                if (pendingUnicast + obsGopCache_.size() > kMaxPendingUnicastFrames) {
+                    return;
+                }
+                for (const auto& job : obsGopCache_) {
+                    VideoJob copy = job;
+                    copy.targetSessionId = sessionId;
+                    videoQueue_.push_back(std::move(copy));
+                }
+                waitingForKey_ = false;
+                targetPeer->minBroadcastSeq = obsGopCache_.back().seq;
+                targetPeer->lastGopCatchupMs = nowMs;
+                pushed = true;
+            }
+        }
+        if (pushed) txCv_.notify_one();
+    }
+
     void sendVideoFrame(const uint8_t* data, size_t size, uint64_t tsUs, bool isKey) {
         if (!running_ || !data || !size) return;
         const bool active = hasActivePeers();
@@ -2554,22 +2975,39 @@ public:
         {
             std::lock_guard lock(txMu_);
             if (!running_) return;
+            uint64_t seq = 0;
             if (obsMode_) {
+                seq = ++obsFrameSeq_;
                 if (isKey) {
                     obsGopCache_.clear();
                     obsGopBytes_ = 0;
-                    obsGopCache_.push_back(VideoJob{std::vector<uint8_t>(data, data + size), tsUs, true});
-                    obsGopBytes_ = size;
-                } else if (!obsGopCache_.empty() && obsGopCache_.size() < 300 && obsGopBytes_ + size <= 16 * 1024 * 1024) {
-                    obsGopCache_.push_back(VideoJob{std::vector<uint8_t>(data, data + size), tsUs, false});
+                    if (size <= kMaxObsCatchupBytes) {
+                        obsGopCache_.push_back(VideoJob{std::vector<uint8_t>(data, data + size), tsUs, true, 0, seq});
+                        obsGopBytes_ = size;
+                        obsGopComplete_ = true;
+                    } else {
+                        obsGopComplete_ = false;
+                    }
+                } else if (obsGopComplete_ && !obsGopCache_.empty() &&
+                           obsGopCache_.size() < kMaxObsCatchupFrames &&
+                           obsGopBytes_ + size <= kMaxObsCatchupBytes) {
+                    obsGopCache_.push_back(VideoJob{std::vector<uint8_t>(data, data + size), tsUs, false, 0, seq});
                     obsGopBytes_ += size;
+                } else {
+                    obsGopCache_.clear();
+                    obsGopBytes_ = 0;
+                    obsGopComplete_ = false;
                 }
             }
             if (!active) return;
             if (waitingForKey_ && !isKey) return;
             const size_t maxQueue = obsMode_ ? 160 : 8;
-            if (videoQueue_.size() >= maxQueue && !isKey) {
-                std::erase_if(videoQueue_, [](const VideoJob& job) { return !job.key; });
+            size_t broadcastCount = 0;
+            for (const auto& j : videoQueue_) {
+                if (j.targetSessionId == 0) ++broadcastCount;
+            }
+            if (broadcastCount >= maxQueue && !isKey) {
+                std::erase_if(videoQueue_, [](const VideoJob& job) { return job.targetSessionId == 0 && !job.key; });
                 waitingForKey_ = true;
                 keyHub_.requestImmediate();
                 return;
@@ -2578,7 +3016,7 @@ public:
                 videoQueue_.clear();
                 waitingForKey_ = false;
             }
-            videoQueue_.push_back(VideoJob{std::vector<uint8_t>(data, data + size), tsUs, isKey});
+            videoQueue_.push_back(VideoJob{std::vector<uint8_t>(data, data + size), tsUs, isKey, 0, seq});
         }
         txCv_.notify_one();
     }
@@ -2588,6 +3026,8 @@ private:
         std::vector<uint8_t> bytes;
         uint64_t tsUs = 0;
         bool key = false;
+        uint32_t targetSessionId = 0;
+        uint64_t seq = 0;
     };
 
     struct TxScratch {
@@ -2616,25 +3056,36 @@ private:
             const bool catchupPace = obsMode_ && videoQueue_.size() > 4;
             const bool catchupKey = catchupPace && job.key;
             lock.unlock();
-            sendJob(job, nextSendUs, timer, scratch);
-            if (catchupPace && running_) Sleep(catchupKey ? 45 : 10);
+            const bool allLoopback = sendJob(job, nextSendUs, timer, scratch);
+            if (!allLoopback && catchupPace && running_) Sleep(catchupKey ? 45 : 10);
         }
         if (timer) CloseHandle(timer);
     }
 
-    void sendJob(VideoJob& job, int64_t& nextSendUs, HANDLE timer, TxScratch& scratch) {
-        std::vector<std::pair<uint32_t, sockaddr_in>> targets;
+    bool sendJob(VideoJob& job, int64_t& nextSendUs, HANDLE timer, TxScratch& scratch) {
+        if (job.bytes.empty()) return true;
+        struct SendTarget {
+            uint32_t sid = 0;
+            sockaddr_in addr{};
+            uint32_t frameId = 0;
+        };
+        std::vector<SendTarget> targets;
         bool allLoopback = true;
         {
             std::lock_guard lock(mu_);
-            for (const auto& [_, p] : peers_) {
-                if (p.active && p.addrReady) {
-                    if (p.addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) allLoopback = false;
-                    targets.emplace_back(p.sessionId, p.addr);
+            for (auto& [_, p] : peers_) {
+                if (!p.active || !p.addrReady) continue;
+                if (job.targetSessionId != 0) {
+                    if (p.sessionId != job.targetSessionId) continue;
+                } else if (job.seq != 0 && job.seq <= p.minBroadcastSeq) {
+                    continue;
                 }
+                if (p.addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) allLoopback = false;
+                const uint32_t peerFrameId = ++p.nextFrameId;
+                targets.push_back(SendTarget{p.sessionId, p.addr, peerFrameId});
             }
         }
-        if (targets.empty() || job.bytes.empty()) return;
+        if (targets.empty()) return true;
 
         uint16_t k = 0, m = 0;
         size_t shardSize = 0;
@@ -2645,7 +3096,7 @@ private:
             ? 4
             : (curFec >= 35 ? 3 : screensh_udpfec::kMinParityShards);
         if (!screensh_udpfec::computeVideoFecLayout(frameSize, frameFec, k, m, shardSize, minParity)) {
-            return;
+            return allLoopback;
         }
         const uint8_t baseFlags = (job.key ? screensh_udpfec::kFlagKeyFrame : 0) |
             (isAv1() ? screensh_udpfec::kFlagAv1 : isHevc() ? screensh_udpfec::kFlagHevc : 0);
@@ -2693,7 +3144,6 @@ private:
         }
 
         const size_t pktSize = sizeof(screensh_udpfec::PacketHeader) + shardSize;
-        const uint32_t frameId = ++videoFrameId_;
         const uint16_t total = static_cast<uint16_t>(k + m);
         scratch.sendOrder.clear();
         scratch.sendOrder.reserve(total);
@@ -2749,7 +3199,7 @@ private:
             }
         }
 
-        auto fillShardPacket = [&](uint8_t* dst, uint32_t sid, uint16_t idx) {
+        auto fillShardPacket = [&](uint8_t* dst, uint32_t sid, uint32_t frameId, uint16_t idx) {
             const bool isParity = idx >= k;
             auto* hdr = reinterpret_cast<screensh_udpfec::PacketHeader*>(dst);
             hdr->magic = screensh_udpfec::kMagic;
@@ -2768,14 +3218,14 @@ private:
             std::memcpy(dst + sizeof(screensh_udpfec::PacketHeader), src, shardSize);
         };
 
-        auto sendSingleShard = [&](uint32_t sid, const sockaddr_in& addr, uint16_t idx, std::vector<uint8_t>& pkt) -> bool {
+        auto sendSingleShard = [&](uint32_t sid, const sockaddr_in& addr, uint32_t frameId, uint16_t idx, std::vector<uint8_t>& pkt) -> bool {
             if (!running_) return false;
             if (!allLoopback && batchBytes > 0 && batchBytes + pktSize > batchLimit) {
                 waitForPacer(nextSendUs, timer);
                 if (!running_) return false;
                 batchBytes = 0;
             }
-            fillShardPacket(pkt.data(), sid, idx);
+            fillShardPacket(pkt.data(), sid, frameId, idx);
             sendto(sock_, reinterpret_cast<const char*>(pkt.data()), static_cast<int>(pktSize), 0,
                    reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
             if (!allLoopback) {
@@ -2792,12 +3242,12 @@ private:
             if (scratch.gsoBuf.size() < needGsoBytes) scratch.gsoBuf.resize(needGsoBytes);
             if (scratch.fallbackPkt.size() < pktSize) scratch.fallbackPkt.resize(pktSize);
 
-            for (const auto& [sid, addr] : targets) {
+            for (const auto& target : targets) {
                 uint16_t pos = 0;
                 while (pos < total) {
-                    if (!running_) return;
+                    if (!running_) return allLoopback;
                     if (gsoUnsupported_.load(std::memory_order_relaxed)) {
-                        if (!sendSingleShard(sid, addr, scratch.sendOrder[pos], scratch.fallbackPkt)) return;
+                        if (!sendSingleShard(target.sid, target.addr, target.frameId, scratch.sendOrder[pos], scratch.fallbackPkt)) return allLoopback;
                         ++pos;
                         continue;
                     }
@@ -2805,23 +3255,23 @@ private:
                     const size_t batchSize = batchCount * pktSize;
                     if (!allLoopback && batchBytes > 0 && batchBytes + batchSize > batchLimit) {
                         waitForPacer(nextSendUs, timer);
-                        if (!running_) return;
+                        if (!running_) return allLoopback;
                         batchBytes = 0;
                     }
                     for (size_t b = 0; b < batchCount; ++b) {
-                        fillShardPacket(scratch.gsoBuf.data() + b * pktSize, sid, scratch.sendOrder[pos + b]);
+                        fillShardPacket(scratch.gsoBuf.data() + b * pktSize, target.sid, target.frameId, scratch.sendOrder[pos + b]);
                     }
                     if (batchCount == 1) {
                         sendto(sock_, reinterpret_cast<const char*>(scratch.gsoBuf.data()), static_cast<int>(pktSize), 0,
-                               reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+                               reinterpret_cast<const sockaddr*>(&target.addr), sizeof(target.addr));
                     } else {
                         WSABUF iov{};
                         iov.len = static_cast<ULONG>(batchSize);
                         iov.buf = reinterpret_cast<CHAR*>(scratch.gsoBuf.data());
                         char ctrlBuf[WSA_CMSG_SPACE(sizeof(DWORD))]{};
                         WSAMSG msg{};
-                        msg.name = reinterpret_cast<LPSOCKADDR>(const_cast<sockaddr_in*>(&addr));
-                        msg.namelen = sizeof(addr);
+                        msg.name = reinterpret_cast<LPSOCKADDR>(const_cast<sockaddr_in*>(&target.addr));
+                        msg.namelen = sizeof(target.addr);
                         msg.lpBuffers = &iov;
                         msg.dwBufferCount = 1;
                         msg.Control.buf = ctrlBuf;
@@ -2835,7 +3285,7 @@ private:
                         DWORD bytesSent = 0;
                         if (pfnWSASendMsg_(sock_, &msg, 0, &bytesSent, nullptr, nullptr) == SOCKET_ERROR) {
                             gsoUnsupported_.store(true, std::memory_order_relaxed);
-                            if (!sendSingleShard(sid, addr, scratch.sendOrder[pos], scratch.fallbackPkt)) return;
+                            if (!sendSingleShard(target.sid, target.addr, target.frameId, scratch.sendOrder[pos], scratch.fallbackPkt)) return allLoopback;
                             ++pos;
                             continue;
                         }
@@ -2847,15 +3297,16 @@ private:
                     pos = static_cast<uint16_t>(pos + batchCount);
                 }
             }
-            return;
+            return allLoopback;
         }
 
         if (scratch.fallbackPkt.size() < pktSize) scratch.fallbackPkt.resize(pktSize);
         for (uint16_t pos = 0; pos < total; ++pos) {
-            for (const auto& [sid, addr] : targets) {
-                if (!sendSingleShard(sid, addr, scratch.sendOrder[pos], scratch.fallbackPkt)) return;
+            for (const auto& target : targets) {
+                if (!sendSingleShard(target.sid, target.addr, target.frameId, scratch.sendOrder[pos], scratch.fallbackPkt)) return allLoopback;
             }
         }
+        return allLoopback;
     }
 
     void waitForPacer(int64_t nextSendUs, HANDLE timer) {
@@ -2991,6 +3442,9 @@ private:
         int congestedWindows = 0;
         int cleanWindows = 0;
         QOS_FLOWID qosFlowId = 0;
+        uint32_t nextFrameId = 0;
+        uint64_t minBroadcastSeq = 0;
+        int64_t lastGopCatchupMs = 0;
     };
 
     size_t countActiveLocked() const {
@@ -3070,6 +3524,7 @@ private:
                 bool newlyReady = false;
                 bool handledRfi = false;
                 bool urgentLossFeedback = false;
+                bool peerActive = false;
                 {
                     std::lock_guard lock(mu_);
                     for (auto& [_, p] : peers_) {
@@ -3112,6 +3567,7 @@ private:
                                     lastRfiLast_.store(rfi.lastLostFrameId, std::memory_order_relaxed);
                                     rfiCount_.fetch_add(1, std::memory_order_relaxed);
                                     handledRfi = true;
+                                    peerActive = p.active;
                                 }
                                 break;
                             }
@@ -3124,6 +3580,7 @@ private:
                                 newlyReady = true;
                             }
                             p.lastSeenMs = TimeMillis();
+                            peerActive = p.active;
                             matched = true;
                             break;
                         }
@@ -3137,6 +3594,7 @@ private:
                         lastIdrReqMs = requestMs;
                         keyHub_.requestImmediate();
                     }
+                    if (peerActive) triggerObsGopCatchup(hdr.sessionId, /*ignoreCooldown=*/false);
                     continue;
                 }
                 if (!matched) continue;
@@ -3145,7 +3603,10 @@ private:
                     reply.type = screensh_udpfec::kPktHello;
                     sendto(sock_, reinterpret_cast<const char*>(&reply), sizeof(reply), 0,
                            reinterpret_cast<const sockaddr*>(&from), sizeof(from));
-                    if (newlyReady) keyHub_.requestImmediate();
+                    if (newlyReady) {
+                        keyHub_.requestImmediate();
+                        if (peerActive) triggerObsGopCatchup(hdr.sessionId, /*ignoreCooldown=*/true);
+                    }
                 } else if (hdr.type == screensh_udpfec::kPktPing) {
                     std::string diag;
                     {
@@ -3166,6 +3627,7 @@ private:
                         lastIdrReqMs = requestMs;
                         keyHub_.requestImmediate();
                     }
+                    if (peerActive) triggerObsGopCatchup(hdr.sessionId, /*ignoreCooldown=*/false);
                 }
             }
         }
@@ -3272,14 +3734,19 @@ private:
     std::condition_variable txCv_;
     std::deque<VideoJob> videoQueue_;
     bool waitingForKey_ = true;
+    static constexpr size_t kMaxObsCatchupFrames = 150;
+    static constexpr size_t kMaxObsCatchupBytes = 8 * 1024 * 1024;
+    static constexpr size_t kMaxPendingUnicastFrames = 300;
+    static constexpr int64_t kObsCatchupCooldownMs = 1500;
     bool obsMode_ = false;
+    bool obsGopComplete_ = false;
+    uint64_t obsFrameSeq_ = 0;
     std::vector<VideoJob> obsGopCache_;
     size_t obsGopBytes_ = 0;
     std::mutex mu_;
     std::map<std::string, PeerEntry> peers_;
     std::atomic<size_t> activeCount_{0};
     uint32_t nextSessionId_ = static_cast<uint32_t>(TimeMicros() & 0x7FFFFFFFu) | 1u;
-    std::atomic<uint32_t> videoFrameId_{0};
     std::atomic<int> fecPercent_{screensh_udpfec::kDefaultFecPercent};
     std::mutex diagMu_;
     std::string senderDiag_;
@@ -3372,9 +3839,14 @@ public:
     PassthroughVideoDecoder(KeyframeHub& keyHub, UdpFecServer& udpServer,
                             std::atomic<uint64_t>& encodedFrames,
                             std::atomic<uint32_t>& obsWidth, std::atomic<uint32_t>& obsHeight,
-                            std::string codecLabel)
+                            std::string codecLabel,
+                            scoped_refptr<PublisherVideoTrackSource> videoSource,
+                            const std::atomic<int>& activeWebrtcPeers,
+                            const std::atomic<uint64_t>& webrtcInitEpoch)
         : keyHub_(keyHub), udpServer_(udpServer), encodedFrames_(encodedFrames),
-          obsWidth_(obsWidth), obsHeight_(obsHeight), codecLabel_(std::move(codecLabel)) {}
+          obsWidth_(obsWidth), obsHeight_(obsHeight), codecLabel_(std::move(codecLabel)),
+          videoSource_(std::move(videoSource)), activeWebrtcPeers_(activeWebrtcPeers),
+          webrtcInitEpoch_(webrtcInitEpoch) {}
 
     bool Configure(const Settings& settings) override {
         const auto res = settings.max_render_resolution();
@@ -3393,13 +3865,71 @@ public:
             obsWidth_.store(input_image._encodedWidth, std::memory_order_relaxed);
             obsHeight_.store(input_image._encodedHeight, std::memory_order_relaxed);
         }
-        const uint64_t tsUs = static_cast<uint64_t>(TimeMicros());
-        udpServer_.sendVideoFrame(input_image.data(), input_image.size(), tsUs, isKey);
+
+        const int64_t nowUs = TimeMicros();
+        const int64_t nowMs = nowUs / 1000;
+        const uint32_t rtpTs = input_image.RtpTimestamp();
+        int64_t tsUs = nowUs;
+        if (!hasRtpAnchor_) {
+            hasRtpAnchor_ = true;
+            lastRtpTs_ = rtpTs;
+            anchorWallUs_ = nowUs;
+            accumulatedRtp90k_ = 0;
+        } else {
+            const int32_t delta90k = static_cast<int32_t>(rtpTs - lastRtpTs_);
+            lastRtpTs_ = rtpTs;
+            if (delta90k <= 0 || delta90k > 90000 * 5) {
+                anchorWallUs_ = nowUs;
+                accumulatedRtp90k_ = 0;
+            } else {
+                accumulatedRtp90k_ += delta90k;
+                tsUs = anchorWallUs_ + (accumulatedRtp90k_ * 1000) / 90;
+                if (std::abs(tsUs - nowUs) > 500000) {
+                    anchorWallUs_ = nowUs;
+                    accumulatedRtp90k_ = 0;
+                    tsUs = nowUs;
+                }
+            }
+        }
+        if (tsUs <= lastOutTsUs_) tsUs = lastOutTsUs_ + 1;
+        lastOutTsUs_ = tsUs;
+
+        const bool hasWebrtcPeers = activeWebrtcPeers_.load(std::memory_order_relaxed) > 0 && videoSource_;
+        if (hasWebrtcPeers) {
+            const uint64_t curEpoch = webrtcInitEpoch_.load(std::memory_order_acquire);
+            if (curEpoch != lastWebrtcInitEpoch_) {
+                lastWebrtcInitEpoch_ = curEpoch;
+                webrtcPrimed_ = false;
+                webrtcWaitStartMs_ = nowMs;
+                keyHub_.requestImmediate();
+            }
+            if (!webrtcPrimed_) {
+                if (isKey) {
+                    webrtcPrimed_ = true;
+                } else if (webrtcWaitStartMs_ > 0 && nowMs - webrtcWaitStartMs_ >= 250) {
+                    std::vector<UdpFecServer::ObsCachedFrame> replayGop;
+                    if (udpServer_.snapshotObsGopCache(replayGop) && !replayGop.empty()) {
+                        for (const auto& cached : replayGop) {
+                            pushFrameToWebrtc(cached.bytes.data(), cached.bytes.size(),
+                                              static_cast<int64_t>(cached.tsUs), cached.key);
+                        }
+                        webrtcPrimed_ = true;
+                    }
+                }
+            }
+        } else {
+            webrtcPrimed_ = false;
+            webrtcWaitStartMs_ = 0;
+        }
+
+        udpServer_.sendVideoFrame(input_image.data(), input_image.size(), static_cast<uint64_t>(tsUs), isKey);
+        if (hasWebrtcPeers) {
+            pushFrameToWebrtc(input_image.data(), input_image.size(), tsUs, isKey);
+        }
         encodedFrames_.fetch_add(1, std::memory_order_relaxed);
 
         statFrames_++;
         statBytes_ += input_image.size();
-        const int64_t nowMs = TimeMillis();
         if (!statWindowStartMs_) statWindowStartMs_ = nowMs;
         const int64_t elapsed = nowMs - statWindowStartMs_;
         if (elapsed >= 1000) {
@@ -3416,9 +3946,13 @@ public:
             statBytes_ = 0;
             statWindowStartMs_ = nowMs;
         }
-        // Always return OK so libwebrtc does not lock into keyframe_required when an external OBS WHIP client ignores PLI.
-        keyHub_.consume();
-        return WEBRTC_VIDEO_CODEC_OK;
+
+        bool requestPli = false;
+        if (keyHub_.consume() && !isKey && nowMs - lastPliMs_ >= 500) {
+            lastPliMs_ = nowMs;
+            requestPli = true;
+        }
+        return requestPli ? WEBRTC_VIDEO_CODEC_OK_REQUEST_KEYFRAME : WEBRTC_VIDEO_CODEC_OK;
     }
 
     int32_t RegisterDecodeCompleteCallback(DecodedImageCallback* callback) override {
@@ -3436,14 +3970,41 @@ public:
     }
 
 private:
-private:
+    void pushFrameToWebrtc(const uint8_t* data, size_t size, int64_t tsUs, bool isKey) {
+        if (!videoSource_ || !data || size == 0) return;
+        const uint32_t w = obsWidth_.load(std::memory_order_relaxed);
+        const uint32_t h = obsHeight_.load(std::memory_order_relaxed);
+        auto payload = EncodedImageBuffer::Create(data, size);
+        auto buf = make_ref_counted<EncodedPassthroughBuffer>(
+            std::move(payload),
+            isKey ? VideoFrameType::kVideoFrameKey : VideoFrameType::kVideoFrameDelta,
+            w, h);
+        auto frame = VideoFrame::Builder()
+            .set_video_frame_buffer(std::move(buf))
+            .set_timestamp_us(tsUs)
+            .build();
+        videoSource_->push(frame);
+    }
+
     KeyframeHub& keyHub_;
     UdpFecServer& udpServer_;
     std::atomic<uint64_t>& encodedFrames_;
     std::atomic<uint32_t>& obsWidth_;
     std::atomic<uint32_t>& obsHeight_;
     std::string codecLabel_;
+    scoped_refptr<PublisherVideoTrackSource> videoSource_;
+    const std::atomic<int>& activeWebrtcPeers_;
+    const std::atomic<uint64_t>& webrtcInitEpoch_;
     DecodedImageCallback* callback_ = nullptr;
+    bool hasRtpAnchor_ = false;
+    uint32_t lastRtpTs_ = 0;
+    int64_t anchorWallUs_ = 0;
+    int64_t accumulatedRtp90k_ = 0;
+    int64_t lastOutTsUs_ = 0;
+    bool webrtcPrimed_ = false;
+    uint64_t lastWebrtcInitEpoch_ = 0;
+    int64_t webrtcWaitStartMs_ = 0;
+    int64_t lastPliMs_ = 0;
     uint64_t statFrames_ = 0;
     uint64_t statBytes_ = 0;
     int64_t statWindowStartMs_ = 0;
@@ -3453,9 +4014,13 @@ class PassthroughVideoDecoderFactory : public VideoDecoderFactory {
 public:
     PassthroughVideoDecoderFactory(KeyframeHub& keyHub, UdpFecServer& udpServer,
                                    std::atomic<uint64_t>& encodedFrames,
-                                   std::atomic<uint32_t>& obsWidth, std::atomic<uint32_t>& obsHeight)
+                                   std::atomic<uint32_t>& obsWidth, std::atomic<uint32_t>& obsHeight,
+                                   scoped_refptr<PublisherVideoTrackSource> videoSource,
+                                   const std::atomic<int>& activeWebrtcPeers,
+                                   const std::atomic<uint64_t>& webrtcInitEpoch)
         : keyHub_(keyHub), udpServer_(udpServer), encodedFrames_(encodedFrames),
-          obsWidth_(obsWidth), obsHeight_(obsHeight) {}
+          obsWidth_(obsWidth), obsHeight_(obsHeight), videoSource_(std::move(videoSource)),
+          activeWebrtcPeers_(activeWebrtcPeers), webrtcInitEpoch_(webrtcInitEpoch) {}
 
     std::vector<SdpVideoFormat> GetSupportedFormats() const override {
         std::vector<SdpVideoFormat> result{
@@ -3480,33 +4045,80 @@ public:
 
     std::unique_ptr<VideoDecoder> Create(const Environment& /*env*/, const SdpVideoFormat& format) override {
         return std::make_unique<PassthroughVideoDecoder>(
-            keyHub_, udpServer_, encodedFrames_, obsWidth_, obsHeight_, format.name);
+            keyHub_, udpServer_, encodedFrames_, obsWidth_, obsHeight_, format.name,
+            videoSource_, activeWebrtcPeers_, webrtcInitEpoch_);
     }
 
-private:
 private:
     KeyframeHub& keyHub_;
     UdpFecServer& udpServer_;
     std::atomic<uint64_t>& encodedFrames_;
     std::atomic<uint32_t>& obsWidth_;
     std::atomic<uint32_t>& obsHeight_;
+    scoped_refptr<PublisherVideoTrackSource> videoSource_;
+    const std::atomic<int>& activeWebrtcPeers_;
+    const std::atomic<uint64_t>& webrtcInitEpoch_;
 };
 
 class PassthroughAudioTransformer : public FrameTransformerInterface {
 public:
-    explicit PassthroughAudioTransformer(UdpFecServer& udpServer) : udpServer_(udpServer) {}
+    PassthroughAudioTransformer(UdpFecServer& udpServer,
+                                std::shared_ptr<AudioRing> audioRing,
+                                const std::atomic<int>& activeWebrtcPeers)
+        : udpServer_(udpServer), audioRing_(std::move(audioRing)),
+          activeWebrtcPeers_(activeWebrtcPeers) {}
+
+    ~PassthroughAudioTransformer() override {
+        std::lock_guard lock(decMu_);
+        if (opusDec_) {
+            opus_decoder_destroy(opusDec_);
+            opusDec_ = nullptr;
+        }
+    }
 
     void Transform(std::unique_ptr<TransformableFrameInterface> frame) override {
         if (!frame) return;
         const auto data = frame->GetData();
         if (!data.empty()) {
             udpServer_.pushEncodedAudio(data.data(), data.size(), static_cast<uint64_t>(TimeMicros()));
+            if (audioRing_ && activeWebrtcPeers_.load(std::memory_order_relaxed) > 0) {
+                std::lock_guard lock(decMu_);
+                if (!opusDec_) {
+                    int err = 0;
+                    opusDec_ = opus_decoder_create(48000, 2, &err);
+                    if (err != OPUS_OK) {
+                        if (opusDec_) opus_decoder_destroy(opusDec_);
+                        opusDec_ = nullptr;
+                    }
+                    if (pcmBuf_.empty()) pcmBuf_.resize(5760 * 2);
+                }
+                if (opusDec_) {
+                    const int decoded = opus_decode(
+                        opusDec_, data.data(), static_cast<opus_int32>(data.size()),
+                        pcmBuf_.data(), 5760, 0);
+                    if (decoded > 0) {
+                        audioRing_->push(pcmBuf_.data(), static_cast<size_t>(decoded) * 2);
+                    }
+                }
+                wasWebrtcActive_ = true;
+            } else if (audioRing_ && wasWebrtcActive_) {
+                std::lock_guard lock(decMu_);
+                if (opusDec_) opus_decoder_ctl(opusDec_, OPUS_RESET_STATE);
+                audioRing_->clear();
+                wasWebrtcActive_ = false;
+            }
         }
-        // Zero-transcode: drop after forwarding to UDP-FEC instead of decoding/playing locally.
+        // Zero-transcode for UDP-FEC; on-demand Opus decode feeds audioRing_ only while WebRTC viewers exist.
     }
 
 private:
     UdpFecServer& udpServer_;
+    std::shared_ptr<AudioRing> audioRing_;
+    const std::atomic<int>& activeWebrtcPeers_;
+    std::mutex decMu_;
+    OpusDecoder* opusDec_ = nullptr;
+    std::vector<int16_t> pcmBuf_;
+    bool wasWebrtcActive_ = false;
 };
 
 class ObsWhipIngress {
@@ -3514,10 +4126,13 @@ public:
     ObsWhipIngress(PeerConnectionFactoryInterface* factory, Thread* signaling,
                    UdpFecServer& udpServer, ControlOut& out,
                    int reqW, int reqH, int bitrateKbps,
-                   std::atomic<uint32_t>& obsWidth, std::atomic<uint32_t>& obsHeight)
+                   std::atomic<uint32_t>& obsWidth, std::atomic<uint32_t>& obsHeight,
+                   std::shared_ptr<AudioRing> audioRing,
+                   const std::atomic<int>& activeWebrtcPeers)
         : factory_(factory), signaling_(signaling), udpServer_(udpServer), out_(out),
           reqW_(reqW), reqH_(reqH), bitrateKbps_(bitrateKbps),
-          obsWidth_(obsWidth), obsHeight_(obsHeight) {}
+          obsWidth_(obsWidth), obsHeight_(obsHeight),
+          audioRing_(std::move(audioRing)), activeWebrtcPeers_(activeWebrtcPeers) {}
 
     ~ObsWhipIngress() { stop(); }
 
@@ -3676,7 +4291,7 @@ private:
         std::shared_ptr<WhipPeer> peer;
         signaling_->BlockingCall([&] {
             closeSessionOnSignaling();
-            auto audioTx = make_ref_counted<PassthroughAudioTransformer>(udpServer_);
+            auto audioTx = make_ref_counted<PassthroughAudioTransformer>(udpServer_, audioRing_, activeWebrtcPeers_);
             peer = std::make_shared<WhipPeer>(audioTx);
             PeerConnectionInterface::RTCConfiguration cfg;
             cfg.bundle_policy = PeerConnectionInterface::kBundlePolicyBalanced;
@@ -3841,6 +4456,8 @@ private:
     int bitrateKbps_;
     std::atomic<uint32_t>& obsWidth_;
     std::atomic<uint32_t>& obsHeight_;
+    std::shared_ptr<AudioRing> audioRing_;
+    const std::atomic<int>& activeWebrtcPeers_;
     SOCKET listenSock_ = INVALID_SOCKET;
     uint16_t port_ = 0;
     std::atomic<bool> running_{false};
@@ -3867,22 +4484,30 @@ class ViewerPeer : public PeerConnectionObserver {
 public:
     ViewerPeer(std::string id, bool loopback, ControlOut& out, std::function<void(std::string, std::string)> onFail,
                uint32_t udpSessionId = 0, uint16_t udpPort = 0, bool isAv1 = false, bool hasAudio = false, bool isHevc = false,
-               std::atomic<int>* activeWebrtcPeers = nullptr)
+               std::atomic<int>* activeWebrtcPeers = nullptr,
+               bool ignorePli = false, std::atomic<int>* ignorePliPeers = nullptr)
         : id_(std::move(id)), loopback_(loopback), out_(out), onFail_(std::move(onFail)),
           udpSessionId_(udpSessionId), udpPort_(udpPort), isAv1_(isAv1), isHevc_(isHevc), hasAudio_(hasAudio),
-          activeWebrtcPeers_(activeWebrtcPeers) {}
+          activeWebrtcPeers_(activeWebrtcPeers),
+          ignorePli_(ignorePli), ignorePliPeers_(ignorePliPeers) {}
     ~ViewerPeer() override { releaseWebrtcActive(); }
 
     void markWebrtcActive() {
         if (!webrtcCounted_ && activeWebrtcPeers_) {
             webrtcCounted_ = true;
             activeWebrtcPeers_->fetch_add(1, std::memory_order_relaxed);
+            if (ignorePli_ && ignorePliPeers_) {
+                ignorePliPeers_->fetch_add(1, std::memory_order_relaxed);
+            }
         }
     }
     void releaseWebrtcActive() {
         if (webrtcCounted_ && activeWebrtcPeers_) {
             webrtcCounted_ = false;
             activeWebrtcPeers_->fetch_sub(1, std::memory_order_relaxed);
+            if (ignorePli_ && ignorePliPeers_) {
+                ignorePliPeers_->fetch_sub(1, std::memory_order_relaxed);
+            }
         }
     }
 
@@ -3943,6 +4568,8 @@ private:
     bool isHevc_ = false;
     bool hasAudio_ = false;
     std::atomic<int>* activeWebrtcPeers_ = nullptr;
+    bool ignorePli_ = false;
+    std::atomic<int>* ignorePliPeers_ = nullptr;
     bool webrtcCounted_ = false;
     bool usingUdpFec_ = false;
     bool sentOffer_ = false;
@@ -4450,26 +5077,38 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        HMONITOR activeMon = (sourceType == "window" && targetHwnd)
+            ? MonitorFromWindow(targetHwnd, MONITOR_DEFAULTTONEAREST)
+            : monitor;
+        MonitorHdrInfo hdrInfo = queryMonitorHdrInfo(activeMon);
         if (sourceType == "screen" && captureMethod == "dxgi") {
             auto dxgi = std::make_unique<DxgiCapture>(d3dDevice, d3dCtx, output);
             bool isHdr = false;
             if (dxgi->init(isHdr)) {
+                dxgi->setHdrMode(hdrInfo.isHdr || isHdr, hdrInfo.sdrWhiteScale);
+                hdrInfo.isHdr = hdrInfo.isHdr || isHdr;
                 capture = std::move(dxgi);
             }
         }
         if (!capture) {
             auto wgc = std::make_unique<WgcCapture>(d3dDevice, d3dCtx);
-            if (wgc->init(sourceType == "window" ? targetHwnd : nullptr, sourceType == "screen" ? monitor : nullptr)) {
+            if (wgc->init(sourceType == "window" ? targetHwnd : nullptr, sourceType == "screen" ? monitor : nullptr, hdrInfo.isHdr)) {
                 capture = std::move(wgc);
             } else if (sourceType == "screen" && output) {
                 auto dxgi = std::make_unique<DxgiCapture>(d3dDevice, d3dCtx, output);
                 bool isHdr = false;
-                if (dxgi->init(isHdr)) capture = std::move(dxgi);
+                if (dxgi->init(isHdr)) {
+                    dxgi->setHdrMode(hdrInfo.isHdr || isHdr, hdrInfo.sdrWhiteScale);
+                    hdrInfo.isHdr = hdrInfo.isHdr || isHdr;
+                    capture = std::move(dxgi);
+                }
             } else if (!(sourceType == "window" && targetHwnd && IsIconic(targetHwnd))) {
                 sendFallback("原生画面采集初始化失败");
                 return 0;
             }
         }
+        std::fprintf(stderr, "[NativePub] capture=%s hdr=%d sdrWhiteScale=%.2f\n",
+            capture ? capture->backendName() : "none", hdrInfo.isHdr ? 1 : 0, hdrInfo.sdrWhiteScale);
 
         uint32_t encW = std::max<uint32_t>(2, srcW & ~1u);
         uint32_t encH = std::max<uint32_t>(2, srcH & ~1u);
@@ -4497,11 +5136,13 @@ int main(int argc, char** argv) {
     if (obsMode) udpServer.setObsMode(true);
     udpServer.start();
 
-    // 2. Start independent WASAPI audio capture if requested (native capture mode only)
+    // 2. Create audio ring for shared audio (WASAPI capture in native mode, on-demand Opus decode in OBS mode)
     std::shared_ptr<AudioRing> audioRing;
     std::unique_ptr<WasapiCaptureThread> wasapi;
-    if (!obsMode && shareAudio) {
+    if (effectiveShareAudio) {
         audioRing = std::make_shared<AudioRing>();
+    }
+    if (!obsMode && shareAudio) {
         wasapi = std::make_unique<WasapiCaptureThread>(audioRing, sourceType == "window" ? targetPid : 0,
             [&](const float* pcm, size_t samples) { udpServer.pushAudioPcmFloat(pcm, samples); });
         if (!wasapi->start()) {
@@ -4519,6 +5160,9 @@ int main(int argc, char** argv) {
     std::atomic<uint64_t> encodedFrames{0};
     std::atomic<uint32_t> obsWidth{static_cast<uint32_t>(reqW > 0 ? reqW : 1920)};
     std::atomic<uint32_t> obsHeight{static_cast<uint32_t>(reqH > 0 ? reqH : 1080)};
+    std::atomic<int> activeWebrtcPeers{0};
+    std::atomic<uint64_t> webrtcInitEpoch{0};
+    auto videoSource = make_ref_counted<PublisherVideoTrackSource>();
 
     class LowLatencyFieldTrials final : public FieldTrialsView {
     public:
@@ -4543,15 +5187,19 @@ int main(int argc, char** argv) {
     deps.worker_thread = worker.get();
     deps.signaling_thread = signaling.get();
     deps.adm = TestAudioDeviceModule::Create(*deps.env,
-        (!obsMode && shareAudio) ? std::make_unique<WasapiAudioCapturer>(audioRing) : nullptr,
+        audioRing ? std::make_unique<WasapiAudioCapturer>(audioRing) : nullptr,
         obsMode ? TestAudioDeviceModule::CreateDiscardRenderer(48000, 2) : nullptr);
     deps.audio_encoder_factory = CreateAudioEncoderFactory<StereoOpusEncoder>();
     deps.audio_decoder_factory = CreateAudioDecoderFactory<AudioDecoderOpus>();
+    std::atomic<int> ignorePliPeers{0};
     deps.video_encoder_factory = std::make_unique<PublisherVideoEncoderFactory>(
-        keyHub, bweHub, obsMode ? kVideoCodecH264 : encoder.codecType());
+        keyHub, bweHub,
+        [&]() { return obsMode ? udpServer.codecType() : encoder.codecType(); },
+        ignorePliPeers, &webrtcInitEpoch);
     if (obsMode) {
         deps.video_decoder_factory = std::make_unique<PassthroughVideoDecoderFactory>(
-            keyHub, udpServer, encodedFrames, obsWidth, obsHeight);
+            keyHub, udpServer, encodedFrames, obsWidth, obsHeight,
+            videoSource, activeWebrtcPeers, webrtcInitEpoch);
     }
     EnableMedia(deps);
 
@@ -4561,7 +5209,6 @@ int main(int argc, char** argv) {
     options.network_ignore_mask = 0;
     factory->SetOptions(options);
 
-    auto videoSource = make_ref_counted<PublisherVideoTrackSource>();
     scoped_refptr<VideoTrackInterface> videoTrack;
     scoped_refptr<AudioTrackInterface> audioTrack;
     signaling->BlockingCall([&] {
@@ -4582,7 +5229,8 @@ int main(int argc, char** argv) {
 
     if (obsMode) {
         whipIngress = std::make_unique<ObsWhipIngress>(
-            factory.get(), signaling.get(), udpServer, out, reqW, reqH, bitrate, obsWidth, obsHeight);
+            factory.get(), signaling.get(), udpServer, out, reqW, reqH, bitrate, obsWidth, obsHeight,
+            audioRing, activeWebrtcPeers);
         std::string whipUrl;
         if (!whipIngress->start(whipUrl)) {
             sendFallback("无法启动本地 WHIP 接收服务");
@@ -4740,14 +5388,22 @@ int main(int argc, char** argv) {
     };
     const double frameIntervalUs = queryOutputFrameIntervalUs(output.Get());
 
+    std::atomic<float> sdrWhiteScale{1.0f};
     std::thread captureThread;
     if (!obsMode) {
-        captureThread = std::thread([&] {
+        HMONITOR initMon = (sourceType == "window" && targetHwnd)
+            ? MonitorFromWindow(targetHwnd, MONITOR_DEFAULTTONEAREST)
+            : monitor;
+        MonitorHdrInfo initHdr = queryMonitorHdrInfo(initMon);
+        sdrWhiteScale.store(initHdr.sdrWhiteScale, std::memory_order_relaxed);
+        captureThread = std::thread([&, initHdr] {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED);
         ComPtr<IDXGIFactory1> dxgiFactory;
         CreateDXGIFactory1(IID_PPV_ARGS(&dxgiFactory));
         int64_t lastTopologyCheckUs = TimeMicros();
+        bool lastHdrActive = initHdr.isHdr;
+        float lastSdrScale = initHdr.sdrWhiteScale;
         bool windowHidden = (sourceType == "window") && isWindowUnavailable(targetHwnd);
         if (windowHidden) mailbox.setBlack(true);
         int64_t restoredAtUs = 0;
@@ -4759,9 +5415,9 @@ int main(int argc, char** argv) {
 
         while (running) {
             const int64_t loopNowUs = TimeMicros();
-            if (sourceType == "screen" && (loopNowUs - lastTopologyCheckUs) >= 1000000) {
+            if ((loopNowUs - lastTopologyCheckUs) >= 1000000) {
                 lastTopologyCheckUs = loopNowUs;
-                if (dxgiFactory && !dxgiFactory->IsCurrent()) {
+                if (sourceType == "screen" && dxgiFactory && !dxgiFactory->IsCurrent()) {
                     dxgiFactory.Reset();
                     CreateDXGIFactory1(IID_PPV_ARGS(&dxgiFactory));
                     ComPtr<IDXGIAdapter1> newAdapter;
@@ -4777,10 +5433,23 @@ int main(int argc, char** argv) {
                         auto dxgi = std::make_unique<DxgiCapture>(d3dDevice, d3dCtx, output);
                         bool isHdr = false;
                         if (dxgi->init(isHdr)) {
+                            dxgi->setHdrMode(lastHdrActive || isHdr, lastSdrScale);
                             capture = std::move(dxgi);
                             keyHub.requestImmediate();
                         }
                     }
+                }
+                HMONITOR curMon = (sourceType == "window" && targetHwnd)
+                    ? MonitorFromWindow(targetHwnd, MONITOR_DEFAULTTONEAREST)
+                    : monitor;
+                const MonitorHdrInfo curHdr = queryMonitorHdrInfo(curMon);
+                sdrWhiteScale.store(curHdr.sdrWhiteScale, std::memory_order_relaxed);
+                if (curHdr.isHdr != lastHdrActive || std::abs(curHdr.sdrWhiteScale - lastSdrScale) > 0.01f) {
+                    lastHdrActive = curHdr.isHdr;
+                    lastSdrScale = curHdr.sdrWhiteScale;
+                    if (capture) capture->setHdrMode(lastHdrActive, lastSdrScale);
+                    std::fprintf(stderr, "[NativePub] hdr_update hdr=%d sdrWhiteScale=%.2f\n",
+                        lastHdrActive ? 1 : 0, lastSdrScale);
                 }
             }
             if (sourceType == "window") {
@@ -4806,7 +5475,7 @@ int main(int argc, char** argv) {
                             targetHwnd = reopened;
                             capture.reset();
                             auto wgc = std::make_unique<WgcCapture>(d3dDevice, d3dCtx);
-                            if (wgc->init(targetHwnd, nullptr)) capture = std::move(wgc);
+                            if (wgc->init(targetHwnd, nullptr, lastHdrActive)) capture = std::move(wgc);
                             if (shareAudio && audioRing && newPid && newPid != targetPid) {
                                 targetPid = newPid;
                                 if (wasapi) wasapi->stop();
@@ -4834,7 +5503,7 @@ int main(int argc, char** argv) {
             if (status == CaptureStatus::hdrFallback) {
                 capture.reset();
                 auto wgc = std::make_unique<WgcCapture>(d3dDevice, d3dCtx);
-                if (wgc->init(sourceType == "window" ? targetHwnd : nullptr, sourceType == "screen" ? monitor : nullptr)) {
+                if (wgc->init(sourceType == "window" ? targetHwnd : nullptr, sourceType == "screen" ? monitor : nullptr, lastHdrActive)) {
                     capture = std::move(wgc);
                     keyHub.requestImmediate();
                     continue;
@@ -4851,7 +5520,7 @@ int main(int argc, char** argv) {
                     restoredAtUs = TimeMicros();
                     capture.reset();
                     auto wgc = std::make_unique<WgcCapture>(d3dDevice, d3dCtx);
-                    if (wgc->init(targetHwnd, nullptr)) {
+                    if (wgc->init(targetHwnd, nullptr, lastHdrActive)) {
                         capture = std::move(wgc);
                         keyHub.requestImmediate();
                     }
@@ -4880,6 +5549,7 @@ int main(int argc, char** argv) {
                     auto dxgi = std::make_unique<DxgiCapture>(d3dDevice, d3dCtx, output);
                     bool isHdr = false;
                     if (dxgi->init(isHdr)) {
+                        dxgi->setHdrMode(lastHdrActive || isHdr, lastSdrScale);
                         capture = std::move(dxgi);
                         keyHub.requestImmediate();
                         continue;
@@ -4887,7 +5557,7 @@ int main(int argc, char** argv) {
                 }
                 if (monitor) {
                     auto wgc = std::make_unique<WgcCapture>(d3dDevice, d3dCtx);
-                    if (wgc->init(nullptr, monitor)) {
+                    if (wgc->init(nullptr, monitor, lastHdrActive)) {
                         capture = std::move(wgc);
                         keyHub.requestImmediate();
                         continue;
@@ -4911,7 +5581,6 @@ int main(int argc, char** argv) {
         });
     }
 
-    std::atomic<int> activeWebrtcPeers{0};
     std::thread encodeThread;
     if (!obsMode) {
         encodeThread = std::thread([&] {
@@ -4932,6 +5601,7 @@ int main(int argc, char** argv) {
         uint32_t diagProcCnt = 0;
         uint64_t lastEncodedSeq = 0;
         std::vector<uint8_t> encodedBytes;
+        HdrToneMapper hdrToneMapper;
 
         while (running) {
             ComPtr<ID3D11Texture2D> srcTex;
@@ -4986,6 +5656,16 @@ int main(int argc, char** argv) {
 
             const int64_t nowUs = TimeMicros();
             const bool needKey = requestedKey || immediateBlack;
+            if (!isBlack && acquiredIdx >= 0) {
+                const DXGI_FORMAT srcFmt = mailbox.slots[acquiredIdx].format;
+                if (srcFmt == DXGI_FORMAT_R16G16B16A16_FLOAT || srcFmt == DXGI_FORMAT_R10G10B10A2_UNORM) {
+                    if (ID3D11Texture2D* mapped = hdrToneMapper.convert(
+                            d3dDevice.Get(), d3dCtx.Get(), srcTex.Get(), srcFmt, sw, sh,
+                            sdrWhiteScale.load(std::memory_order_relaxed))) {
+                        srcTex = mapped;
+                    }
+                }
+            }
             previewPipe.publish(d3dDevice.Get(), d3dCtx.Get(), srcTex.Get(), sw, sh, nowUs);
             bool isKey = false;
             const int64_t pts90k = (nowUs * 9) / 100;
@@ -5084,11 +5764,14 @@ int main(int argc, char** argv) {
         } else if (type == "stats") {
             out.send("{\"type\":\"stats\",\"encodedFrames\":" + std::to_string(encodedFrames.load()) +
                 ",\"configuredBitrate\":" + std::to_string(obsMode ? bitrate : encoder.bitrateKbps()) + "}");
+        } else if (type == "requestKeyframe") {
+            keyHub.requestImmediate();
         } else if (type == "openPeer") {
             const std::string peerId = jsonGetString(*msg, "peerId").value_or("");
             const bool loopback = jsonGetBool(*msg, "loopback", false);
+            const bool ignorePli = jsonGetBool(*msg, "ignorePli", false);
             if (peerId.empty()) continue;
-            signaling->PostTask([&, peerId, loopback] {
+            signaling->PostTask([&, peerId, loopback, ignorePli] {
                 closePeerOnSignaling(peerId, "");
                 auto postFail = [&](std::string id, std::string reason) {
                     signaling->PostTask([&, id = std::move(id), reason = std::move(reason)] {
@@ -5097,7 +5780,8 @@ int main(int argc, char** argv) {
                 };
                 const uint32_t udpSid = udpServer.port() ? udpServer.registerPeer(peerId) : 0;
                 auto peer = std::make_unique<ViewerPeer>(peerId, loopback, out, postFail,
-                    udpSid, udpServer.port(), udpServer.isAv1(), udpServer.hasAudio(), udpServer.isHevc(), &activeWebrtcPeers);
+                    udpSid, udpServer.port(), udpServer.isAv1(), udpServer.hasAudio(), udpServer.isHevc(),
+                    &activeWebrtcPeers, ignorePli, &ignorePliPeers);
                 PeerConnectionInterface::RTCConfiguration config;
                 config.bundle_policy = PeerConnectionInterface::kBundlePolicyMaxBundle;
                 config.tcp_candidate_policy = PeerConnectionInterface::kTcpCandidatePolicyDisabled;

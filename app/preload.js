@@ -94,6 +94,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onDirectShareEnded: callback => { ipcRenderer.on('direct-share-local-ended', (_event, id) => callback(id)); },
   onDirectShareEncoderFallback: callback => { ipcRenderer.on('direct-share-encoder-fallback', () => callback()); },
   stopDirectShareOutput: id => ipcRenderer.invoke('stop-direct-share-output',id),
+  startWebShareWhip: payload => ipcRenderer.invoke('start-web-share-whip', payload),
+  stopWebShareWhip: () => ipcRenderer.invoke('stop-web-share-whip'),
+  requestWebShareKeyframe: () => ipcRenderer.invoke('request-web-share-keyframe'),
+  onWebShareWhipEnded: callback => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('web-share-whip-ended', listener);
+    return () => ipcRenderer.removeListener('web-share-whip-ended', listener);
+  },
   startLocalSharePreview: (id,config) => ipcRenderer.invoke('start-local-share-preview',id,config),
   openLocalScenePreview: (id,config) => ipcRenderer.invoke('open-local-scene-preview',id,config),
   closeLocalScenePreview: id => ipcRenderer.invoke('close-local-scene-preview',id),

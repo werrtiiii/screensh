@@ -6,6 +6,15 @@ function directRelayUrl(value){
   if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.pathname!=='/'||url.search||url.hash)throw Error('MediaMTX 地址仅填写 HTTP/HTTPS 协议、IP 或域名及端口，不包含路径或密码');
   return url.origin;
 }
+function normalizePublicUrl(value){
+  if(value===undefined||value===null||value==='')return '';
+  if(typeof value!=='string'||value.length>2048)throw Error('请填写有效的对外分享网址');
+  const trimmed=value.trim();
+  if(!trimmed)return '';
+  let url;try{url=new URL(trimmed);}catch{throw Error('请填写完整的对外分享网址，例如 https://screensh.example.com');}
+  if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.pathname!=='/'||url.search||url.hash)throw Error('对外分享网址仅填写 HTTP/HTTPS 协议、域名及端口，不包含路径或密码');
+  return url.origin;
+}
 function normalizeNetwork(value){
   if(!value||typeof value.name!=='string'||!value.name.trim()||value.name.trim().length>128||/[\x00-\x1f\x7f]/.test(value.name)||typeof value.secret!=='string'||value.secret.length>128||/[\x00-\x1f\x7f]/.test(value.secret))throw Error('请填写有效的组网名称和密码（最多128个字符）');
   if(value.relayHost!==undefined&&typeof value.relayHost!=='string')throw Error('MediaMTX 节点地址格式无效');
@@ -16,7 +25,8 @@ function normalizeNetwork(value){
   if(!['easytier','direct'].includes(relayTransport))throw Error('无效的视频转发方式');
   const relayUrl=value.relayUrl?directRelayUrl(value.relayUrl):'';
   if(relayTransport==='direct'&&!relayUrl)throw Error('请填写直连 MediaMTX 地址');
-  return {name:value.name.trim(),secret:value.secret,dhcp:true,relayHost:host,relayPort:port,relayTransport,relayUrl};
+  const publicUrl=normalizePublicUrl(value.publicUrl);
+  return {name:value.name.trim(),secret:value.secret,dhcp:true,relayHost:host,relayPort:port,relayTransport,relayUrl,publicUrl};
 }
 function externalRelayStatus(config,enabled){
   const direct=config.relayTransport==='direct';let url;try{if(direct&&config.relayUrl)url=new URL(directRelayUrl(config.relayUrl));}catch{}

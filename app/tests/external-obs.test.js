@@ -62,3 +62,34 @@ test('unavailable OBS defers restoration to the same endpoint and refuses to rep
   await assert.rejects(runtime.inspect(),/尚未停止/);server.state.active=false;await runtime.inspect();
   assert.deepEqual(server.state.service,original);assert.equal(runtime.recoveries.size,0);
 });
+test('persists recovery across process crash and restores OBS settings on restart',async t=>{
+  const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'screensh-ext-obs-'));
+  const recoveryFile=path.join(dir,'recovery.json');
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+
+  const server=await mockObs();t.after(()=>server.close());
+  const original=structuredClone(server.state.service);
+  const crashedInstance=new ExternalObs({getCredentials:()=>({port:server.port}),recoveryFile});
+  await crashedInstance.start(url);
+  assert.equal(fs.existsSync(recoveryFile),true);
+  assert.equal(server.state.service.streamServiceType,'whip_custom');
+  // Simulate crash without calling stop(): OBS is still streaming first
+  const restartedWhileActive=new ExternalObs({getCredentials:()=>({port:server.port}),recoveryFile});
+  assert.deepEqual(await restartedWhileActive.recoverPending(),{recovered:false});
+  assert.equal(fs.existsSync(recoveryFile),true);
+  await assert.rejects(restartedWhileActive.inspect(),/尚未停止/);
+
+  // Once OBS stream is stopped, startup recovery restores original settings and cleans file
+  server.state.active=false;
+  assert.deepEqual(await restartedWhileActive.recoverPending(),{recovered:true});
+  assert.deepEqual(server.state.service,original);
+  assert.equal(fs.existsSync(recoveryFile),false);
+
+  // Normal stop also cleans up persisted recovery file
+  await restartedWhileActive.start(url);
+  assert.equal(fs.existsSync(recoveryFile),true);
+  await restartedWhileActive.stop();
+  assert.equal(fs.existsSync(recoveryFile),false);
+  assert.deepEqual(server.state.service,original);
+});
