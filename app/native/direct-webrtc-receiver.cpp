@@ -2565,6 +2565,7 @@ static int runUdpFecSelfTest() {
             if (rx.pushShard(h, shards[idx].data(), shards[idx].size(), 100, out, needIdr)) completed = true;
         }
         if (!completed || !out.recoveredByFec || out.data != src) return 13;
+        rx.expire(1000); // Missing shards count as lost only after the late-arrival window.
         const auto& stats = rx.stats();
         const auto feedback = stats.feedbackSince({}, 42500);
         if (stats.rawPacketsLost != 2 || stats.rawPacketsExpected != k || stats.packetsLost ||
@@ -2686,6 +2687,46 @@ static int runUdpFecSelfTest() {
         weak.rttMs = 25;
         rate = udpSuggestedKbps(3400, 4000, weak, congested, clean);
         if (rate != 3400 || udpSuggestedKbps(rate, 4000, weak, congested, clean) <= rate) return 33;
+    }
+    // Parity completes a frame while its data shards are still in flight: late is not lost.
+    {
+        using namespace screensh_udpfec;
+        constexpr uint16_t k = 4, m = 4;
+        const std::vector<std::vector<uint8_t>> data(k, std::vector<uint8_t>(100, 7));
+        std::vector<const uint8_t*> ptrs;
+        for (const auto& shard : data) ptrs.push_back(shard.data());
+        std::vector<std::vector<uint8_t>> parity;
+        if (!rsEncode(ptrs, parity, 100, m)) return 35;
+        VideoFrameReassembler::CompletedFrame out;
+        bool needIdr = false;
+        const auto push = [&](VideoFrameReassembler& rx, uint32_t frameId, int index, int64_t nowMs) {
+            const auto idx = static_cast<uint16_t>(index);
+            const screensh_udpfec::PacketHeader h{kMagic, 1, kPktVideoShard, 0, idx, k, m, frameId, k * 100u, 0};
+            const auto& shard = idx < k ? data[idx] : parity[idx - k];
+            return rx.pushShard(h, shard.data(), shard.size(), nowMs, out, needIdr);
+        };
+        // Lossless network, sender interleaving: 0 4 1 5 completes the frame, 2 and 3 follow.
+        VideoFrameReassembler lossless;
+        for (uint32_t id = 1; id <= 20; ++id) {
+            const int64_t t = 1000 + id * 16;
+            bool ready = false;
+            for (const int idx : {0, 4, 1, 5}) ready = push(lossless, id, idx, t);
+            if (!ready) return 36; // Delivery must not wait for the loss verdict.
+            for (const int idx : {2, 6, 3, 7}) push(lossless, id, idx, t + 1);
+        }
+        lossless.expire(3000);
+        if (lossless.stats().rawPacketsLost || lossless.stats().rawPacketsExpected != 20 * k) return 37;
+        // Reordering: shard 2 of frame 1 lands after frame 2 is done; a duplicate must not hide the loss of 3.
+        VideoFrameReassembler reordered;
+        for (const int idx : {0, 4, 1, 5}) push(reordered, 1, idx, 1000);
+        for (const int idx : {0, 1, 2, 3}) push(reordered, 2, idx, 1016);
+        push(reordered, 1, 2, 1030);
+        push(reordered, 1, 2, 1031);
+        if (reordered.stats().rawPacketsLost) return 38;
+        reordered.expire(1200);
+        push(reordered, 1, 3, 1201); // Too late: the verdict stands.
+        reordered.expire(3000);
+        if (reordered.stats().rawPacketsLost != 1 || reordered.stats().rawPacketsExpected != 2 * k) return 39;
     }
     {
         screensh_udpfec::AudioJitterFecQueue aq;
