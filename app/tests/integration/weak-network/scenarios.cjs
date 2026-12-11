@@ -11,6 +11,7 @@ const scenarios = {
   'loss-3': { title:'随机丢包 3%', viewers:[lossy(3)] },
   'loss-8': { title:'随机丢包 8%', viewers:[lossy(8)] },
   'burst': { title:'每 1.2 秒全丢一次，依次 50/100/200 ms', viewers:[{ label:'突发丢包', burst:{ everySec:1.2, ms:[50, 100, 200] } }] },
+  'cap-110': { title:'带宽上限为设定码率的 110%，够视频但不够加上冗余', viewers:[capped(110)] },
   'cap-70': { title:'带宽上限为设定码率的 70%', viewers:[capped(70)] },
   'cap-40': { title:'带宽上限为设定码率的 40%', viewers:[capped(40)] },
   'cap-drop': { title:'第 2–6 秒降到 40%，随后恢复', duration:10,

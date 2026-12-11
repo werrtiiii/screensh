@@ -510,6 +510,7 @@ public:
             return false;
         }
         if (hasFinalized_ && static_cast<int32_t>(hdr.frameId - lastFinalizedId_) <= 0) {
+            noteLateShard(hdr);
             return false; // Late shard for already completed/skipped frame
         }
 
@@ -633,7 +634,7 @@ public:
                 }
                 if (usedFec) stats_.framesRecoveredByFec++;
                 stats_.framesCompleted++;
-                outNeedIdr = finalizeThrough(hdr.frameId, true);
+                outNeedIdr = finalizeThrough(hdr.frameId, true, nowMs);
                 completed = true;
             }
         }
@@ -649,12 +650,14 @@ public:
                 return static_cast<int32_t>(a.first - b.first) < 0;
             });
             const auto& frame = oldest->second;
-            // Large keyframes at the pace floor can take longer than the normal assembly window.
-            const int64_t wireBytes = (frame.shardSize + sizeof(PacketHeader)) *
-                (frame.dataShards + frame.parityShards);
-            if (frames_.size() <= 8 && nowMs - frame.firstSeenMs <= 120 + wireBytes / 300) break;
-            dropped = finalizeThrough(oldest->first, false) || dropped;
+            if (frames_.size() <= 8 && nowMs <= frame.assemblyDeadlineMs()) break;
+            dropped = finalizeThrough(oldest->first, false, nowMs) || dropped;
         }
+        std::erase_if(pendingLoss_, [&](const PendingLoss& pending) {
+            if (nowMs < pending.settleAtMs) return false;
+            accountPackets(pending.dataShards, pending.missing);
+            return true;
+        });
         return dropped;
     }
 
@@ -677,6 +680,12 @@ private:
         std::vector<std::vector<uint8_t>> shards;
         std::vector<bool> present;
 
+        // Large keyframes at the pace floor can take longer than the normal assembly window.
+        int64_t assemblyDeadlineMs() const {
+            const int64_t wireBytes = (shardSize + sizeof(PacketHeader)) * (dataShards + parityShards);
+            return firstSeenMs + 120 + wireBytes / 300;
+        }
+
         void resetForReuse() {
             frameId = 0;
             frameSize = 0;
@@ -695,17 +704,53 @@ private:
     };
     static constexpr size_t kMaxFreeFrameSlots = 16;
 
-    void accountFrame(const FrameSlot& frame, bool dropped) {
-        const uint32_t missing = frame.dataShards - frame.dataReceivedCount;
-        stats_.rawPacketsExpected += frame.dataShards;
-        stats_.rawPacketsLost += missing;
+    // Data shards of a finished frame that had not arrived yet: lost, or still in flight.
+    struct PendingLoss {
+        uint32_t frameId = 0;
+        uint32_t frameSize = 0;
+        uint16_t dataShards = 0;
+        uint16_t missing = 0;
+        int64_t settleAtMs = 0;
+        std::vector<bool> present;
+    };
+    static constexpr int64_t kReorderGraceMs = 60;
+
+    void accountPackets(uint16_t expected, uint16_t lost) {
+        stats_.rawPacketsExpected += expected;
+        stats_.rawPacketsLost += lost;
+    }
+
+    void noteLateShard(const PacketHeader& hdr) {
+        if (hdr.shardIdx >= hdr.dataShards) return;
+        const auto it = std::find_if(pendingLoss_.begin(), pendingLoss_.end(),
+            [&](const PendingLoss& pending) { return pending.frameId == hdr.frameId; });
+        if (it == pendingLoss_.end() || it->dataShards != hdr.dataShards ||
+            it->frameSize != hdr.frameSize || it->present[hdr.shardIdx]) return;
+        it->present[hdr.shardIdx] = true;
+        if (--it->missing) return;
+        accountPackets(it->dataShards, 0);
+        pendingLoss_.erase(it);
+    }
+
+    void accountFrame(FrameSlot& frame, bool dropped, int64_t nowMs) {
+        const uint16_t missing = frame.dataShards - frame.dataReceivedCount;
         if (dropped) {
             stats_.packetsLost += missing;
             ++stats_.framesDropped;
         }
+        // The sender interleaves parity, so a frame can finish with data shards still on the wire.
+        // The rest is at most as long as what already arrived; allow that plus reordering.
+        const int64_t settleAtMs = std::min(frame.assemblyDeadlineMs(),
+            nowMs + (nowMs - frame.firstSeenMs) + kReorderGraceMs);
+        if (!missing || nowMs >= settleAtMs) {
+            accountPackets(frame.dataShards, missing);
+            return;
+        }
+        pendingLoss_.push_back({frame.frameId, frame.frameSize, frame.dataShards, missing,
+                                settleAtMs, std::move(frame.present)});
     }
 
-    bool finalizeThrough(uint32_t id, bool completed) {
+    bool finalizeThrough(uint32_t id, bool completed, int64_t nowMs) {
         uint32_t finalized = 0;
         bool dropped = !completed;
         for (auto it = frames_.begin(); it != frames_.end();) {
@@ -714,7 +759,7 @@ private:
                 continue;
             }
             const bool missing = it->first != id || !completed;
-            accountFrame(it->second, missing);
+            accountFrame(it->second, missing, nowMs);
             dropped |= missing;
             ++finalized;
             if (freeSlots_.size() < kMaxFreeFrameSlots) {
@@ -738,6 +783,7 @@ private:
     uint64_t lastTimestampUs_ = 0;
     std::map<uint32_t, FrameSlot> frames_;
     std::vector<FrameSlot> freeSlots_;
+    std::vector<PendingLoss> pendingLoss_;
     uint32_t lastFinalizedId_ = 0;
     bool hasFinalized_ = false;
     Stats stats_{};
