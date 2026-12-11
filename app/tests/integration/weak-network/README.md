@@ -71,7 +71,8 @@
 在 `app` 目录下，依赖用 `npm ci` 装好后运行。需要 Windows、NVIDIA 显卡（或用 `--encoder x264`）。
 
 ```powershell
-npm run test:weak-network                                          # 全部 14 个场景各 1 次，约 110 秒
+npm run test:weak-network                                          # 抖动、丢包 3%、限速 70% 各 1 次，半分钟内
+npm run test:weak-network -- --scenario all                        # 全部 14 个场景各 1 次，约 110 秒
 npm run test:weak-network -- --data-first                          # 假设修复误报后的对照
 npm run test:weak-network -- --scenario cap-70,two-cap --runs 3    # 指定场景，多次取波动范围
 npm run test:weak-network -- --direct                              # 不经过代理的对照
