@@ -175,26 +175,73 @@ inline int udpConstantBudgetVideoKbps(int userTargetKbps, int fecPercent) {
     return std::clamp(scaled, minKbps, userTargetKbps);
 }
 
-inline int udpSuggestedKbps(int current, int target, const VideoFeedback& feedback,
-                            int& congestedWindows, int& cleanWindows) {
-    const bool congested = feedback.congested || feedback.framesDropped ||
-        feedback.lossPermille >= 25 || feedback.jitterMs >= 25 ||
-        (feedback.rttMs != 0xffff && feedback.rttMs >= 180);
-    congestedWindows = congested ? std::min(congestedWindows + 1, 10) : 0;
-    if (congested) {
-        cleanWindows = 0;
-        if (congestedWindows >= 2) return std::max(target * 40 / 100, current * 85 / 100);
-    } else if (feedback.hasSamples && feedback.lossPermille == 0 &&
-               feedback.jitterMs < 15 && feedback.rttMs < 120) {
-        if (++cleanWindows >= 2) {
-            cleanWindows = 0;
-            return std::min(target, current + std::max(50, current / 12));
-        }
-    } else {
-        cleanWindows = 0;
+// Per-viewer congestion control. Limits everything sent to one viewer (video, parity and headers) to what
+// its link delivers. A full queue raises the RTT and then drops packets. Random loss leaves the RTT alone
+// and is FEC's job; plain jitter raises the RTT without loss.
+class UdpCongestionControl {
+public:
+    // Total wire budget in kbps, 0 while the link shows no limit.
+    int capKbps() const { return capKbps_; }
+    bool congestedSince(int64_t nowMs, int64_t windowMs) const {
+        return lastCongestedMs_ && nowMs - lastCongestedMs_ <= windowMs;
     }
-    return std::min(current, target);
-}
+
+    // Call once per feedback packet with the wire rate sent to this viewer since the previous one.
+    void update(int64_t nowMs, const VideoFeedback& feedback, int sentKbps, int userTargetKbps) {
+        sentKbps_ = sentKbps_ ? (sentKbps_ + sentKbps) / 2 : sentKbps;
+        const int loss = feedback.lossPermille;
+        const double rise = updateRttRise(feedback.rttMs);
+        // A shallow queue overflows before the RTT moves: heavy loss that also kills frames.
+        const bool overflow = feedback.framesDropped && loss >= 100;
+        // Once limited, probing upwards is what fills the queue, so back off before it drops anything.
+        const bool pressure = overflow || rise > 150 || (rise > 40 && loss >= 20) || (capKbps_ && rise > 45);
+        pressureWindows_ = pressure ? pressureWindows_ + 1 : 0;
+        if (pressure && (pressureWindows_ >= 2 || (capKbps_ && !overflow))) {
+            lastCongestedMs_ = nowMs;
+            // The smoothed RTT lags, so give each cut time to drain the queue before judging it.
+            if (lastCutMs_ && nowMs - lastCutMs_ < (loss >= 20 ? 500 : 1500)) return;
+            const int base = capKbps_ ? std::min(sentKbps_, capKbps_) : sentKbps_;
+            const int deliveredKbps = base * (1000 - std::min(loss, 500)) / 1000;
+            // A repeated cut without loss only drains the same queue. It says nothing new about the link.
+            if (loss || !lastCutMs_ || nowMs - lastCutMs_ > 3000) ceilingKbps_ = deliveredKbps;
+            capKbps_ = std::max(kMinCapKbps, deliveredKbps * 85 / 100);
+            lastCutMs_ = nowMs;
+            return;
+        }
+        if (!capKbps_ || pressure || nowMs - lastCongestedMs_ < 400 || nowMs - lastGrowMs_ < 180) return;
+        // Only a budget that is being used proves anything about the link. A queue that starts to build is the limit.
+        if (capKbps_ > sentKbps_ * 12 / 10 || rise > 20) return;
+        lastGrowMs_ = nowMs;
+        // Careful around the last known limit, quick once well past it. The memory of that limit fades.
+        const bool nearLimit = capKbps_ >= ceilingKbps_ * 95 / 100 && capKbps_ < ceilingKbps_ * 110 / 100;
+        const int percent = nearLimit ? (nowMs - lastCutMs_ < 4000 ? 1 : 3) : capKbps_ < ceilingKbps_ ? 4 : 10;
+        capKbps_ += std::max(10, capKbps_ * percent / 100);
+        // Past the full stream with its usual parity and headers there is nothing left to limit.
+        if (capKbps_ >= userTargetKbps * 16 / 10) capKbps_ = ceilingKbps_ = 0;
+    }
+
+private:
+    static constexpr int kMinCapKbps = 450;
+
+    // RTT above its usual level. The baseline follows the average, so steady jitter is not a rise.
+    double updateRttRise(uint16_t rttMs) {
+        if (rttMs == 0xffff) return 0;
+        if (baseRttMs_ < 0) baseRttMs_ = rttMs;
+        const double rise = rttMs - baseRttMs_;
+        // While limited the RTT includes our own queue: only creep, in case the route really got longer.
+        baseRttMs_ += rise < 0 ? rise / 4 : capKbps_ ? std::min(rise, 0.5) : rise / 20;
+        return rise;
+    }
+
+    int capKbps_ = 0;
+    int ceilingKbps_ = 0;
+    int sentKbps_ = 0;
+    double baseRttMs_ = -1;
+    int pressureWindows_ = 0;
+    int64_t lastCongestedMs_ = 0;
+    int64_t lastCutMs_ = 0;
+    int64_t lastGrowMs_ = 0;
+};
 
 // --- GF(2^8) Arithmetic (primitive polynomial 0x11D) ---
 struct Gf256 {

@@ -21,21 +21,6 @@ function fecLevel(effectiveKbps, configuredKbps) {
   const share = effectiveKbps * 100 / configuredKbps;
   return FEC_BY_RATE.reduce((best, row) => Math.abs(row[0] - share) < Math.abs(best[0] - share) ? row : best)[1];
 }
-// Port of udpSuggestedKbps(): what the discarded estimator would have asked for.
-function replaySuggestion(feedback, target) {
-  let current = target, congested = 0, cleanWindows = 0;
-  return feedback.map(f => {
-    const bad = f.congested || f.framesDropped || f.lossPermille >= 25 || f.jitterMs >= 25 || f.rttMs !== 0xffff && f.rttMs >= 180;
-    congested = bad ? Math.min(congested + 1, 10) : 0;
-    if (bad) {
-      cleanWindows = 0;
-      if (congested >= 2) current = Math.max(Math.trunc(target * 40 / 100), Math.trunc(current * 85 / 100));
-    } else if (f.hasSamples && f.lossPermille === 0 && f.jitterMs < 15 && f.rttMs < 120) {
-      if (++cleanWindows >= 2) { cleanWindows = 0; current = Math.min(target, current + Math.max(50, Math.trunc(current / 12))); }
-    } else cleanWindows = 0;
-    return { t:f.t, kbps:current = Math.min(current, target) };
-  });
-}
 // Luma PSNR and 8x8-window SSIM below the tick bar.
 function compareLuma(a, b, width, height) {
   let squares = 0, ssim = 0, blocks = 0;
@@ -55,7 +40,7 @@ function compareLuma(a, b, width, height) {
 }
 const round = (value, digits = 1) => value === null || value === undefined || !Number.isFinite(value) ? null : Number(value.toFixed(digits));
 
-function analyzeViewer({ profile, link, pictures, drawn, quality, statsBefore, statsAfter, senderStats, window:[from, to], configuredKbps }) {
+function analyzeViewer({ profile, link, pictures, drawn, quality, statsBefore, statsAfter, senderStats, window:[from, to], configuredKbps, limited:rateLimited }) {
   const inside = t => t >= from && t < to, seconds = (to - from) / 1000;
   const wire = link.frames.filter(f => inside(f.t)).sort((a, b) => a.t - b.t);
   const seen = new Set(), fresh = [];
@@ -73,7 +58,6 @@ function analyzeViewer({ profile, link, pictures, drawn, quality, statsBefore, s
   const packets = sum(wire.map(f => f.packets)), lossDrops = sum(wire.map(f => f.loss)), queueDrops = sum(wire.map(f => f.queue));
   const sent = senderStats.filter(s => inside(s.t));
   const feedback = link.feedback.filter(f => inside(f.t) && !f.dropped);
-  const suggestion = replaySuggestion(link.feedback.filter(f => !f.dropped), configuredKbps).filter(s => inside(s.t));
   const bySecond = link.seconds.filter(s => s.t >= from && s.t + 1000 <= to);
   const timeline = Array.from({ length:Math.floor(seconds) }, (_, i) => {
     const a = from + i * 1000, b = a + 1000, part = wire.filter(f => f.t >= a && f.t < b);
@@ -108,7 +92,6 @@ function analyzeViewer({ profile, link, pictures, drawn, quality, statsBefore, s
     idrRequests:link.control.filter(([t]) => inside(t)).length,
     psnrDb:round(mean(quality.map(q => q.psnr)), 2), ssim:round(mean(quality.map(q => q.ssim)), 4), qualitySamples:quality.length,
     rttMs:round(mean(feedback.filter(f => f.rttMs !== 0xffff).map(f => f.rttMs))), reportedJitterMs:round(mean(feedback.map(f => f.jitterMs))),
-    discardedSuggestionKbps:Math.round(mean(suggestion.map(s => s.kbps)) ?? configuredKbps),
   };
   // Share of frames that kept enough shards to be rebuilt, keyframes against the rest.
   const usable = frames => frames.length ? round(100 * frames.filter(f => f.packets - f.loss - f.queue >= f.data).length / frames.length) : null;
@@ -129,12 +112,12 @@ function analyzeViewer({ profile, link, pictures, drawn, quality, statsBefore, s
     if (result.cappedOutMaxKbps > cap * 1.05) problems.push(`限速后仍有 ${result.cappedOutMaxKbps} kbps，上限 ${cap}`);
   }
   if (!caps.length && queueDrops) problems.push('无限速场景出现排队丢包');
-  // Encoder output is independent of the network, so a shortfall means local load spoiled the run.
+  // Without a rate limit the encoder never skips frames, so a shortfall means local load spoiled the run.
   const first = sent[0], last = sent.at(-1);
   result.encodedFps = first && last !== first ? round((last.encoded - first.encoded) * 1000 / (last.t - first.t)) : null;
-  if (!(result.encodedFps >= 57)) problems.push(`编码端只有 ${result.encodedFps} FPS，受本机负载影响`);
+  if (!rateLimited && !(result.encodedFps >= 57)) problems.push(`编码端只有 ${result.encodedFps} FPS，受本机负载影响`);
   if (damaged > total * .02) problems.push(`${damaged}/${total} 帧无法识别帧号`);
   return { ...result, problems, timeline };
 }
 
-module.exports = { analyzeViewer, stalls, quantile, mean, round, replaySuggestion, compareLuma, fecLevel, STALL_MS };
+module.exports = { analyzeViewer, stalls, quantile, mean, round, compareLuma, fecLevel, STALL_MS };

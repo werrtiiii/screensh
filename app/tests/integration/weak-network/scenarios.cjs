@@ -14,7 +14,7 @@ const scenarios = {
   'cap-110': { title:'带宽上限为设定码率的 110%，够视频但不够加上冗余', viewers:[capped(110)] },
   'cap-70': { title:'带宽上限为设定码率的 70%', viewers:[capped(70)] },
   'cap-40': { title:'带宽上限为设定码率的 40%', viewers:[capped(40)] },
-  'cap-drop': { title:'第 2–6 秒降到 40%，随后恢复', duration:10,
+  'cap-drop': { title:'第 2–6 秒降到 40%，随后恢复', duration:16,
     viewers:[{ label:'中途限速', capSteps:[{ at:2, cap:0.4 }, { at:6 }] }] },
   'jitter': { title:'延迟抖动 0–60 ms，保持顺序', viewers:[{ label:'抖动', jitterMs:60 }] },
   'jitter-reorder': { title:'延迟抖动 0–30 ms，包会乱序', viewers:[{ label:'抖动乱序', jitterMs:30, reorder:true }] },

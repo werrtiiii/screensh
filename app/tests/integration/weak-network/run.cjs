@@ -235,7 +235,8 @@ async function measure({ name, scenario, run, source, bitrate }) {
     const quality = [];
     for (const s of samples) if (s.t >= from && s.t < to) quality.push(compareLuma(await source.reference(s.tick), s.luma, WIDTH, HEIGHT));
     result.viewers.push({ ...analyzeViewer({ profile:profiles[i], link:links[i], pictures, drawn:drawn.map, quality, statsBefore:before[i],
-      statsAfter:after[i], senderStats:publisher.stats, window:[from, to], configuredKbps:bitrate }), senderDiag:after[i].senderDiag });
+      statsAfter:after[i], senderStats:publisher.stats, window:[from, to], configuredKbps:bitrate,
+      limited:profiles.some(p => p.capKbps || p.capSteps) }), senderDiag:after[i].senderDiag });
   }
   result.problems = result.viewers.flatMap((v, i) => v.problems.map(p => `观众 ${i + 1}: ${p}`));
   return result;
