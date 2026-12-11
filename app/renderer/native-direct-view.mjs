@@ -188,7 +188,7 @@ export class NativeDirectView {
       ['网络接收帧率', Number.isFinite(m?.rxFps)?`${m.rxFps.toFixed(1)} FPS`:'采样中…'],
       ['解码帧率', Number.isFinite(m?.decFps)?`${m.decFps.toFixed(1)} FPS`:'采样中…'],
       ['渲染帧率', Number.isFinite(m?.renFps)?`${m.renFps.toFixed(1)} FPS`:'采样中…'],
-      ['发送端处理延迟（最小/最大/平均）', procText],
+      ['共享者处理延迟（最小 / 最大 / 平均）', procText],
       ['网络丢帧率', Number.isFinite(m?.netDropPct)?`${m.netDropPct.toFixed(2)}%`:'—'],
       ['网络抖动丢帧率', Number.isFinite(m?.jitterDropPct)?`${m.jitterDropPct.toFixed(2)}%`:'—'],
       ['平均网络延迟', `${rttText}（抖动：${rttVarText}）`],

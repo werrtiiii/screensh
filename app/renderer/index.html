@@ -111,8 +111,8 @@
               <div id="watchAudience" class="watch-audience hidden"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="7.5" cy="6.5" r="2.5"/><path d="M2.5 16v-1a5 5 0 0 1 10 0v1m1-12a2.5 2.5 0 0 1 0 5m1 3a4 4 0 0 1 3 4"/></svg><span id="viewerNames" class="viewer-names" aria-live="polite"></span></div>
             </div>
             <div class="watch-action-slot" hidden>
-              <button id="btnRawPreview" type="button" class="watch-raw-preview hidden" aria-pressed="false" title="原始画面（OBS 编码前预览）" aria-label="原始画面预览"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2m6 0h2a2 2 0 0 1 2 2v2m0 6v2a2 2 0 0 1-2 2h-2m-6 0H5a2 2 0 0 1-2-2v-2"/><circle cx="10" cy="10" r="2.4"/></svg></button>
-              <button id="btnPip" type="button" class="watch-pip-button" title="画中画" aria-label="切换画中画"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><rect x="9" y="9" width="7" height="5" rx="1"/></svg></button>
+              <button id="btnRawPreview" type="button" class="watch-raw-preview hidden" aria-pressed="false" title="原始画面（OBS 编码前预览）" aria-label="原始画面（OBS 编码前预览）"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2m6 0h2a2 2 0 0 1 2 2v2m0 6v2a2 2 0 0 1-2 2h-2m-6 0H5a2 2 0 0 1-2-2v-2"/><circle cx="10" cy="10" r="2.4"/></svg></button>
+              <button id="btnPip" type="button" class="watch-pip-button" title="画中画" aria-label="画中画"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><rect x="9" y="9" width="7" height="5" rx="1"/></svg></button>
             </div>
             <div id="videoContainer" class="video-container"></div>
           </div>
@@ -195,7 +195,7 @@
           <div class="form-group"><label class="password-toggle" for="channelPasswordEnabled"><input id="channelPasswordEnabled" type="checkbox" role="switch" />启用频道密码</label></div>
           <div id="channelCreatePasswordFields" class="hidden"><div class="form-group"><label for="channelCreatePassword">密码</label><input id="channelCreatePassword" class="form-control" type="password" maxlength="128" autocomplete="new-password" /></div><div class="form-group"><label for="channelCreatePasswordConfirm">确认密码</label><input id="channelCreatePasswordConfirm" class="form-control" type="password" maxlength="128" autocomplete="new-password" /></div></div>
         </div>
-        <div class="channel-icon-setting"><span id="channelIconPreview" class="channel-icon-preview" aria-label="频道图标"></span><div><button id="btnChooseChannelIcon" type="button" class="btn btn-outline btn-sm">选择图标</button><button id="btnResetChannelIcon" type="button" class="btn btn-outline btn-sm">恢复默认</button><button type="button" class="help-tip" aria-label="频道图标说明" data-tooltip="支持 PNG / JPG / WebP / GIF，最大 2MB。">?</button></div><input id="channelIconInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden /></div>
+        <div class="channel-icon-setting"><span id="channelIconPreview" class="channel-icon-preview" aria-label="频道图标"></span><div><button id="btnChooseChannelIcon" type="button" class="btn btn-outline btn-sm">选择图标</button><button id="btnResetChannelIcon" type="button" class="btn btn-outline btn-sm">恢复默认</button><button type="button" class="help-tip" aria-label="频道图标说明" data-tooltip="支持 PNG / JPG / WebP / GIF，最大 2 MB。">?</button></div><input id="channelIconInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden /></div>
         </div>
         <div class="dialog-actions"><button id="btnCreateChannel" class="btn btn-primary" type="submit">创建频道</button></div>
       </form>
@@ -204,10 +204,10 @@
       <div class="modal-content source-dialog" role="dialog" aria-modal="true" aria-labelledby="sourceDialogTitle">
         <div class="modal-header"><h2 id="sourceDialogTitle">屏幕共享</h2><button id="btnCancelPicker" class="btn-close" aria-label="关闭">×</button></div>
         <div class="source-layout">
-        <div class="source-surface"><div id="shareSourceTabs" class="source-tabs" role="tablist" aria-label="共享源类型"><button id="btnSourceWindows" type="button" role="tab" data-source-tab="window" aria-selected="true" aria-controls="screenList" class="source-tab active">程序</button><button id="btnSourceScreens" type="button" role="tab" data-source-tab="screen" aria-selected="false" aria-controls="screenList" class="source-tab">屏幕</button><button type="button" role="tab" data-source-tab="obs" aria-selected="false" aria-controls="externalObsPanel" class="source-tab">外部 OBS</button></div><div id="screenList" class="screen-list" role="tabpanel" aria-label="可共享的画面"></div>
+        <div class="source-surface"><div id="shareSourceTabs" class="source-tabs" role="tablist" aria-label="共享来源类型"><button id="btnSourceWindows" type="button" role="tab" data-source-tab="window" aria-selected="true" aria-controls="screenList" class="source-tab active">程序</button><button id="btnSourceScreens" type="button" role="tab" data-source-tab="screen" aria-selected="false" aria-controls="screenList" class="source-tab">屏幕</button><button type="button" role="tab" data-source-tab="obs" aria-selected="false" aria-controls="externalObsPanel" class="source-tab">外部 OBS</button></div><div id="screenList" class="screen-list" role="tabpanel" aria-label="可共享的画面"></div>
           <section id="screenShareSettings" class="screen-share-settings hidden" aria-label="屏幕共享设置"></section>
           <section id="externalObsPanel" class="external-obs-panel hidden" role="tabpanel" aria-label="外部 OBS">
-            <p class="external-obs-help">先在 OBS 配置好场景和来源，并在「工具 → WebSocket 服务器设置」中启用服务器。<button type="button" class="help-tip" aria-label="外部 OBS 共享说明" data-tooltip="沿用 OBS 的画面、声音和编码。共享时自动设置推流地址，结束后恢复。">?</button></p>
+            <p class="external-obs-help">先在 OBS 配置好场景和来源，并在“工具 → WebSocket 服务器设置”中启用服务器。<button type="button" class="help-tip" aria-label="外部 OBS 共享说明" data-tooltip="沿用 OBS 的画面、声音和编码。共享时自动设置推流地址，结束后恢复。">?</button></p>
             <form class="external-obs-form">
               <label>本机端口<input class="form-control" name="obsPort" type="number" min="1024" max="65535" value="4455" required /></label>
               <label>WebSocket 密码<input class="form-control" name="obsPassword" type="password" maxlength="512" autocomplete="off" /></label>
@@ -221,28 +221,27 @@
           <section class="quick-group" aria-labelledby="quickResolutionTitle">
             <h3 id="quickResolutionTitle">分辨率</h3>
             <div class="quick-options quick-options-4" role="group" aria-labelledby="quickResolutionTitle">
-              <button type="button" class="quick-option" data-quick-resolution="854x480" aria-pressed="false">480P</button>
-              <button type="button" class="quick-option" data-quick-resolution="1280x720" aria-pressed="false">720P</button>
-              <button type="button" class="quick-option" data-quick-resolution="1920x1080" aria-pressed="false">1080P</button>
-              <button type="button" class="quick-option" data-quick-resolution="auto" aria-pressed="false" title="按共享源原始尺寸输出">原画</button>
+              <button type="button" class="quick-option" data-quick-resolution="854x480" aria-pressed="false">480p</button>
+              <button type="button" class="quick-option" data-quick-resolution="1280x720" aria-pressed="false">720p</button>
+              <button type="button" class="quick-option" data-quick-resolution="1920x1080" aria-pressed="false">1080p</button>
+              <button type="button" class="quick-option" data-quick-resolution="auto" aria-pressed="false" title="按共享来源原始分辨率输出">原始</button>
             </div>
           </section>
           <section class="quick-group" aria-labelledby="quickFrameRateTitle">
             <h3 id="quickFrameRateTitle">帧率</h3>
             <div class="quick-options" role="group" aria-labelledby="quickFrameRateTitle">
-              <button type="button" class="quick-option" data-quick-fps="15" aria-pressed="false">15帧</button>
-              <button type="button" class="quick-option" data-quick-fps="30" aria-pressed="false">30帧</button>
-              <button type="button" class="quick-option" data-quick-fps="60" aria-pressed="false">60帧</button>
-              <button type="button" class="quick-option" data-quick-fps="90" aria-pressed="false">90帧</button>
-              <button type="button" class="quick-option" data-quick-fps="120" aria-pressed="false">120帧</button>
+              <button type="button" class="quick-option" data-quick-fps="15" aria-pressed="false">15 FPS</button>
+              <button type="button" class="quick-option" data-quick-fps="30" aria-pressed="false">30 FPS</button>
+              <button type="button" class="quick-option" data-quick-fps="60" aria-pressed="false">60 FPS</button>
+              <button type="button" class="quick-option" data-quick-fps="90" aria-pressed="false">90 FPS</button>
+              <button type="button" class="quick-option" data-quick-fps="120" aria-pressed="false">120 FPS</button>
             </div>
           </section>
           <section class="quick-group" aria-labelledby="quickAudioTitle">
-            <h3 id="quickAudioTitle">音频</h3>
+            <h3 id="quickAudioTitle">声音</h3>
             <label class="quick-audio"><input id="pickerShareAudio" type="checkbox" /><span id="pickerShareAudioLabel">共享该程序的声音</span></label>
-            <p id="pickerAudioHint" class="quick-hint">只共享所选程序发出的声音。</p>
           </section>
-          <p class="quick-obs-note">外部 OBS 沿用 OBS 中的画面、编码和声音设置，可在下方高级设置中调整传输与预览选项。</p>
+          <p class="quick-obs-note">可在下方高级设置中调整传输与预览选项。</p>
           <button id="btnPickerAdvanced" type="button" class="quick-advanced" aria-expanded="false"><span>高级设置</span><span class="quick-advanced-caret" aria-hidden="true">›</span></button>
         </aside>
         </div>
@@ -257,7 +256,7 @@
               <strong id="shareSourceName">请选择共享来源</strong>
             </div>
           </div>
-          <button id="btnBackShareSource" type="button" class="btn btn-outline hidden">返回选源</button>
+          <button id="btnBackShareSource" type="button" class="btn btn-outline hidden">重选来源</button>
           <button id="btnConfirmShare" type="button" class="btn btn-primary hidden">确认共享</button>
         </div>
       </div>
@@ -306,13 +305,13 @@
           <div class="form-group"><label for="serverRelayTransport">视频转发方式</label><select id="serverRelayTransport" class="form-control"><option value="easytier">通过 EasyTier 组网转发</option><option value="direct">直连服务器 WHIP / WHEP</option></select></div>
           <div id="serverRelayNetworkFields"><div class="form-group"><label for="serverRelayHost">MediaMTX 节点虚拟 IP</label><input id="serverRelayHost" class="form-control" placeholder="例如 10.126.126.1" autocomplete="off" /></div>
           <div class="form-group"><label for="serverRelayPort">MediaMTX HTTP 端口</label><input id="serverRelayPort" class="form-control" type="number" min="1024" max="65535" value="8889" required /></div></div>
-          <div id="serverRelayDirectFields" class="form-group hidden"><label for="serverRelayUrl">MediaMTX 直连地址</label><input id="serverRelayUrl" class="form-control" type="url" placeholder="例如 http://服务器IP:18889" autocomplete="off" /></div>
+          <div id="serverRelayDirectFields" class="form-group hidden"><label for="serverRelayUrl">MediaMTX 直连地址</label><input id="serverRelayUrl" class="form-control" type="url" placeholder="例如 http://服务器 IP:18889" autocomplete="off" /></div>
           <div class="form-group"><label for="serverPublicUrl">对外访问地址</label><input id="serverPublicUrl" class="form-control" type="url" placeholder="https://example.com" autocomplete="off" /></div>
           <p id="serverNetworkError" class="dialog-error" role="alert"></p>
           <div class="dialog-actions"><button id="btnSaveServerNetwork" type="submit" class="btn btn-primary btn-sm">保存组网配置</button></div>
         </form>
-        <div class="server-owner-setting"><div class="server-setting-row"><span><label for="serverVideoRelayEnabled">支持外部视频转发</label> <button id="serverVideoRelayHelp" type="button" class="help-tip" aria-label="服务器转发说明" data-tooltip="已配置外部节点，连接时验证可达性。">?</button></span><input id="serverVideoRelayEnabled" type="checkbox" role="switch" checked /></div><p id="serverVideoRelayStatus" class="relay-server-status" role="status" aria-live="polite"></p></div>
-        <div class="server-setting-row server-owner-setting"><span>服务器图标 <button type="button" class="help-tip" aria-label="服务器图标说明" data-tooltip="支持 PNG / JPG / WebP / GIF，最大 2MB。">?</button></span><div class="image-setting-actions"><button id="btnServerIcon" class="btn btn-outline btn-sm">选择图片</button><button id="btnResetServerIcon" class="btn btn-outline btn-sm" disabled>恢复默认</button></div><input id="serverIconInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden /></div>
+        <div class="server-owner-setting"><div class="server-setting-row"><span><label for="serverVideoRelayEnabled">支持外部视频转发</label> <button id="serverVideoRelayHelp" type="button" class="help-tip" aria-label="服务器转发说明" data-tooltip="已配置转发节点，开始共享时才会检查能否连通。">?</button></span><input id="serverVideoRelayEnabled" type="checkbox" role="switch" checked /></div><p id="serverVideoRelayStatus" class="relay-server-status" role="status" aria-live="polite"></p></div>
+        <div class="server-setting-row server-owner-setting"><span>服务器图标 <button type="button" class="help-tip" aria-label="服务器图标说明" data-tooltip="支持 PNG / JPG / WebP / GIF，最大 2 MB。">?</button></span><div class="image-setting-actions"><button id="btnServerIcon" class="btn btn-outline btn-sm">选择图片</button><button id="btnResetServerIcon" class="btn btn-outline btn-sm" disabled>恢复默认</button></div><input id="serverIconInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden /></div>
         <div class="server-setting-row server-owner-setting"><span>连接密码</span><button id="btnServerPassword" class="btn btn-outline btn-sm">服务器密码</button></div>
         <form id="serverChatSettingsForm" class="server-owner-setting chat-retention-form"><h3>服务器聊天记录 <button id="serverChatHelp" type="button" class="help-tip" aria-label="聊天保存说明" data-tooltip="0 为不限；超过上限自动删除最早的记录和附件。">?</button></h3><div class="chat-retention-fields"><label>保存天数<input id="serverChatDays" type="number" min="0" max="36500" value="30" /></label><label>容量上限（MB）<input id="serverChatMB" type="number" min="0" max="1048576" value="512" /></label></div><span id="serverChatUsage" class="hidden"></span><div class="dialog-actions"><button id="serverChatClear" type="button" class="btn btn-outline btn-sm">清除服务器记录</button><button type="submit" class="btn btn-primary btn-sm">保存</button></div></form>
         </div>
@@ -376,7 +375,7 @@
           <div class="form-group setting-profile">
             <div class="settings-profile-identity">
               <button id="btnProfileAvatar" type="button" class="profile-avatar profile-avatar-button settings-profile-avatar" aria-label="更换头像" title="更换头像">👤</button>
-              <div class="settings-profile-actions"><span>头像 <button type="button" class="help-tip" aria-label="头像设置说明" data-tooltip="支持 PNG / JPG / WebP / GIF，最大 2MB。更换后自动保存并同步。">?</button></span><div><button id="btnProfileChooseAvatar" type="button" class="btn btn-outline btn-sm">更换头像</button><button id="btnProfileResetAvatar" type="button" class="btn btn-outline btn-sm">恢复默认</button></div></div>
+              <div class="settings-profile-actions"><span>头像 <button type="button" class="help-tip" aria-label="头像设置说明" data-tooltip="支持 PNG / JPG / WebP / GIF，最大 2 MB。更换后自动保存并同步。">?</button></span><div><button id="btnProfileChooseAvatar" type="button" class="btn btn-outline btn-sm">更换头像</button><button id="btnProfileResetAvatar" type="button" class="btn btn-outline btn-sm">恢复默认</button></div></div>
             </div>
           </div>
           <div class="form-group setting-profile">
@@ -391,7 +390,7 @@
               <option value="light" selected>浅色</option>
             </select>
             <div class="glass-transparency-control">
-              <div class="glass-transparency-heading"><div class="setting-label-with-help"><label for="glassTransparency">玻璃透明度</label><button type="button" class="help-tip" aria-label="玻璃透明度说明" data-tooltip="数值越大越透明，0% 为实底，自动保存。顶栏透出桌面需 Windows 11 22H2+ 和系统透明效果；减少透明度或高对比度时使用实底。">?</button></div><div class="glass-transparency-actions"><output id="glassTransparencyValue" for="glassTransparency">20%</output><button id="btnResetGlassTransparency" type="button" class="btn btn-outline btn-sm">恢复默认</button></div></div>
+              <div class="glass-transparency-heading"><div class="setting-label-with-help"><label for="glassTransparency">玻璃透明度</label><button type="button" class="help-tip" aria-label="玻璃透明度说明" data-tooltip="0% 为不透明。顶栏透出桌面需要 Windows 11 22H2 以上，并开启系统透明效果。">?</button></div><div class="glass-transparency-actions"><output id="glassTransparencyValue" for="glassTransparency">20%</output><button id="btnResetGlassTransparency" type="button" class="btn btn-outline btn-sm">恢复默认</button></div></div>
               <input id="glassTransparency" class="sound-volume-slider" type="range" min="0" max="60" step="1" value="20" aria-describedby="glassTransparencyHint" />
               <small id="glassTransparencyHint" role="status" hidden></small>
             </div>
@@ -399,7 +398,7 @@
               <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:4px 0;">
                 <input type="checkbox" role="switch" id="hardwareAccelerationCheckbox" style="width:16px;height:16px;cursor:pointer;" />
                 <span>启用硬件加速</span>
-                <span class="help-tip" data-tooltip="使用显卡渲染界面，修改后需重启。">?</span>
+                <span class="help-tip" data-tooltip="用显卡显示界面，重启软件后生效。">?</span>
               </label>
             </div>
           </div>
@@ -410,7 +409,7 @@
           </div>
           <div class="form-group setting-update">
             <h4 class="settings-group-title">更新</h4>
-            <label class="auto-update-setting"><input id="autoUpdateCheckbox" type="checkbox" role="switch" checked /> 自动更新 <span class="help-tip" data-tooltip="启动时自动更新，关闭后可手动更新。">?</span></label>
+            <label class="auto-update-setting"><input id="autoUpdateCheckbox" type="checkbox" role="switch" checked /> 自动更新 <span class="help-tip" data-tooltip="启动时自动安装新版本。">?</span></label>
             <div id="updateAcceleration" class="update-acceleration">
               <div class="update-acceleration-heading">
                 <label class="auto-update-setting"><input id="updateAccelerationEnabled" type="checkbox" role="switch" checked disabled /> 下载加速</label>
@@ -434,14 +433,13 @@
               <button id="btnDownloadUpdate" type="button" class="btn btn-primary btn-sm">下载更新</button>
             </div>
             <div class="update-actions">
-              <button id="btnOpenGitHubRepo" type="button" class="btn btn-outline btn-sm">GitHub 仓库</button>
               <button id="btnOpenGitHubReleases" type="button" class="btn btn-outline btn-sm">手动下载</button>
             </div>
           </div>
           <div class="form-group setting-peer-relay">
             <h4 class="settings-group-title">直连屏幕共享</h4>
             <label><input id="allowPeerRelayCheckbox" type="checkbox" role="switch" aria-describedby="allowPeerRelayHint" checked /> 允许分流</label>
-            <small id="allowPeerRelayHint">观看直连共享时，允许本机通过 P2P 向一位同频道观众转发视频流。</small>
+            <small id="allowPeerRelayHint">观看时帮忙把画面转发给一位同频道观众，会占用上传带宽。</small>
           </div>
           <div class="form-group setting-sounds">
             <h4 class="settings-group-title">音效</h4>
@@ -449,7 +447,7 @@
             <input id="softwareSoundVolume" class="sound-volume-slider" type="range" min="0" max="100" step="1" value="60" />
           </div>
           <div class="form-group setting-lolping"><div class="server-setting-row"><div><label for="lolPingEnabled">lolPing <button type="button" class="help-tip" aria-label="lolPing 使用说明" data-tooltip="与频道内已启用 lolPing 的成员共享标记和表情，自动保存。">?</button></label><span id="lolPingStatus" role="status"></span></div><div class="lolping-actions"><button id="btnLolPingConfig" type="button" class="btn btn-outline btn-sm">配置</button><input id="lolPingEnabled" type="checkbox" role="switch" /></div></div></div>
-          <div class="form-group setting-easytier"><div class="server-setting-row"><div><label>EasyTier 组网</label></div><button id="btnEasyTierAdvanced" type="button" class="btn btn-outline btn-sm">高级设置</button></div><div class="server-setting-row ipv6-network-setting"><div><label>IPv6 网络 <button type="button" class="help-tip" aria-label="IPv6 网络说明" data-tooltip="尝试启用网卡 IPv6 并检测连通性，帮助 P2P 直连。需网络支持，可能短暂重连，不保证成功。">?</button></label></div><button id="btnTryIpv6" type="button" class="btn btn-outline btn-sm">尝试启用 IPv6</button></div><div id="ipv6Result" class="ipv6-result hidden" role="status" aria-live="polite"></div></div>
+          <div class="form-group setting-easytier"><div class="server-setting-row"><div><label>EasyTier 组网</label></div><button id="btnEasyTierAdvanced" type="button" class="btn btn-outline btn-sm">高级设置</button></div><div class="server-setting-row ipv6-network-setting"><div><label>IPv6 网络 <button type="button" class="help-tip" aria-label="IPv6 网络说明" data-tooltip="开启 IPv6 可提高直连成功率。需要路由器和运营商支持，期间网络可能短暂断开。">?</button></label></div><button id="btnTryIpv6" type="button" class="btn btn-outline btn-sm">尝试启用 IPv6</button></div><div id="ipv6Result" class="ipv6-result hidden" role="status" aria-live="polite"></div></div>
           <div class="form-group setting-chat"><div class="setting-label-with-help"><label class="password-toggle"><input id="chatCacheEnabled" type="checkbox" role="switch" checked />保存本地聊天记录</label><button type="button" class="help-tip" aria-label="本地聊天记录说明" data-tooltip="仅影响本机记录，0 为不限。修改后点击保存，清除立即生效。">?</button></div><div class="chat-retention-fields"><label>保存天数<input id="chatCacheDays" type="number" min="0" max="36500" value="30" /></label><label>容量上限（MB）<input id="chatCacheMB" type="number" min="0" max="1048576" value="256" /></label></div><div class="dialog-actions"><button id="chatCacheClearAll" type="button" class="btn btn-outline btn-sm">清除全部本地记录</button><button id="chatCacheSave" type="button" class="btn btn-primary btn-sm">保存</button></div><div id="chatCacheServers" class="chat-cache-servers"></div></div>
           <div class="form-group setting-voice">
             <label for="voiceMicrophone">麦克风</label>
@@ -460,45 +458,45 @@
             <meter id="microphoneLevel" min="0" max="1" value="0" aria-label="麦克风电平"></meter>
             <small id="voiceTestStatus" class="hidden" role="status"></small>
             <div class="voice-processing" role="group" aria-label="麦克风音频处理">
-              <div class="setting-label-with-help"><span>麦克风音频处理</span><button type="button" class="help-tip" aria-label="麦克风音频处理说明" data-tooltip="外放时开回声消除，嘈杂时开降噪。默认关闭，修改立即生效。">?</button></div>
+              <div class="setting-label-with-help"><span>麦克风音频处理</span><button type="button" class="help-tip" aria-label="麦克风音频处理说明" data-tooltip="用音箱时开启回声消除，环境嘈杂时开启降噪。">?</button></div>
               <label><input type="checkbox" role="switch" data-voice-processing="echoCancellation" />回声消除</label>
               <label><input type="checkbox" role="switch" data-voice-processing="noiseSuppression" />降噪</label>
               <label><input type="checkbox" role="switch" data-voice-processing="autoGainControl" />自动增益</label>
             </div>
           </div>
           <div class="form-group setting-room share-presets-group">
-            <label>快捷画质预设</label>
-            <div id="sharePresets" class="share-presets" role="group" aria-label="快捷画质预设">
-              <button type="button" class="share-preset-btn" data-preset="smooth"><strong>流畅省流</strong><span>720p · 30fps</span></button>
-              <button type="button" class="share-preset-btn" data-preset="balanced"><strong>高清均衡</strong><span>1080p · 60fps</span></button>
-              <button type="button" class="share-preset-btn" data-preset="ultra"><strong>极速高刷</strong><span>原画 · 120fps</span></button>
+            <label>画质预设</label>
+            <div id="sharePresets" class="share-presets" role="group" aria-label="画质预设">
+              <button type="button" class="share-preset-btn" data-preset="smooth"><strong>流畅</strong><span>720p · 30 FPS</span></button>
+              <button type="button" class="share-preset-btn" data-preset="balanced"><strong>高清</strong><span>1080p · 60 FPS</span></button>
+              <button type="button" class="share-preset-btn" data-preset="ultra"><strong>高刷</strong><span>原始分辨率 · 120 FPS</span></button>
             </div>
           </div>
           <div class="form-group setting-room">
             <label for="videoEncoderSelect">视频编码器
-              <span class="help-tip" data-tooltip="AV1 需要显卡支持硬件编码、观看端支持解码。兼容性优先选 H.264。">?</span>
+              <span class="help-tip" data-tooltip="一般选 H.264。AV1 更省带宽，但需要你的显卡支持编码、观众支持解码。">?</span>
             </label>
             <select id="videoEncoderSelect" class="form-control">
-              <option value="x264">软件编码 · H.264 (CPU / x264)</option>
-              <option value="nvenc">硬件编码 · H.264 (NVIDIA NVENC)</option>
-              <option value="qsv">硬件编码 · H.264 (Intel 核显 / QSV)</option>
-              <option value="amf">硬件编码 · H.264 (AMD 核显 / 独显 AMF)</option>
-              <option value="nvenc-hevc">硬件编码 · H.265 / HEVC (NVIDIA NVENC)</option>
-              <option value="amf-hevc">硬件编码 · H.265 / HEVC (AMD AMF)</option>
-              <option value="qsv-hevc">硬件编码 · H.265 / HEVC (Intel QSV)</option>
-              <option value="nvenc-av1">硬件编码 · AV1 (NVIDIA NVENC)</option>
-              <option value="qsv-av1">硬件编码 · AV1 (Intel QSV)</option>
-              <option value="amf-av1">硬件编码 · AV1 (AMD AMF)</option>
+              <option value="x264">H.264（CPU，占用较高）</option>
+              <option value="nvenc">H.264（NVIDIA 显卡）</option>
+              <option value="qsv">H.264（Intel 显卡）</option>
+              <option value="amf">H.264（AMD 显卡）</option>
+              <option value="nvenc-hevc">H.265 / HEVC（NVIDIA 显卡）</option>
+              <option value="amf-hevc">H.265 / HEVC（AMD 显卡）</option>
+              <option value="qsv-hevc">H.265 / HEVC（Intel 显卡）</option>
+              <option value="nvenc-av1">AV1（NVIDIA 显卡）</option>
+              <option value="qsv-av1">AV1（Intel 显卡）</option>
+              <option value="amf-av1">AV1（AMD 显卡）</option>
             </select>
           </div>
           <div class="form-group setting-room"><label><input id="useServerRelayCheckbox" type="checkbox" role="switch" /> 使用服务器转发</label><small id="shareRelayStatus" role="status"></small></div>
-          <div class="form-group setting-room"><label><input id="preferDirectShare" type="checkbox" role="switch" /> 仅直连（实验） <button type="button" class="help-tip" aria-label="仅直连说明" data-tooltip="视频流数据直接传输，不经过mediamtx推拉流">?</button></label></div>
+          <div class="form-group setting-room"><label><input id="preferDirectShare" type="checkbox" role="switch" /> 仅直连（实验） <button type="button" class="help-tip" aria-label="仅直连说明" data-tooltip="画面直接传给观众，不经过服务器转发。">?</button></label></div>
           <div class="form-group setting-room">
-            <label for="resolutionSelect">共享分辨率
+            <label for="resolutionSelect">分辨率
 
             </label>
             <select id="resolutionSelect" class="form-control">
-              <option value="auto">原始分辨率（自动）</option>
+              <option value="auto">原始分辨率</option>
               <option value="1920x1080">1080p (1920x1080)</option>
               <option value="1280x720" selected>720p (1280x720)</option>
               <option value="854x480">480p (854x480)</option>
@@ -515,7 +513,7 @@
             </select>
           </div>
           <div class="form-group setting-room">
-            <label for="frameRateSelect">帧率 (FPS)
+            <label for="frameRateSelect">帧率
 
             </label>
             <select id="frameRateSelect" class="form-control">
@@ -529,14 +527,14 @@
           <div class="form-group setting-room">
             <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 4px 0;">
               <input type="checkbox" role="switch" id="shareAudioCheckbox" style="width: 16px; height: 16px; cursor: pointer;" />
-              <span>同时共享音频</span>
+              <span>共享声音</span>
               <span class="help-tip" data-tooltip="窗口共享程序声音，整屏共享系统声音。">?</span>
             </label>
           </div>
           <div class="form-group setting-room">
             <label for="bitrateInput" style="display: flex; justify-content: space-between; align-items: center;">
               <span>视频码率 (kbps)
-                <span class="help-tip" data-tooltip="切换分辨率或帧率会自动更新为推荐码率，之后可随时手动修改。开启「动态码率」时，画面变化小自动降码率省流，最高不超过设定值；关闭则使用固定码率 (CBR)。">?</span>
+                <span class="help-tip" data-tooltip="切换分辨率或帧率时会自动填入推荐值，可手动修改。动态码率：画面变化小时自动省流量。网络拥塞时，无论是否开启都会自动降低码率。">?</span>
               </span>
               <label style="font-size: 12px; font-weight: normal; cursor: pointer; display: flex; align-items: center; gap: 4px;">
                 <input type="checkbox" role="switch" id="dynamicBitrateCheckbox" checked> 动态码率

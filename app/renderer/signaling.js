@@ -185,11 +185,11 @@ async function reconnectJoin(deadline, previousChannel) {
   if (generation !== reconnectGeneration || !state.roomId || state.leaving || kickedOut) throw new Error('已取消重连');
   const info = await request('server-info');
   if (info.protocol !== 2 || info.serverId !== state.roomId) throw new Error('服务器已变化，请重新连接');
-  if (info.channelFeatures !== 1) throw new Error('请更新频道服务器，以支持临时频道和频道密码');
-  if (info.chatVersion !== 1) throw new Error('请更新频道服务器，以支持文字聊天');
+  if (info.channelFeatures !== 1) throw new Error('服务器版本过旧，不支持临时频道和频道密码，请联系服主更新');
+  if (info.chatVersion !== 1) throw new Error('服务器版本过旧，不支持文字聊天，请联系服主更新');
   if (info.passwordRequired && !credentials.password) throw new Error('服务器需要密码，请重新输入');
   const access = await request('check-access', { userName: credentials.userName, password: credentials.password, identity: credentials.identity });
-  if (!Array.isArray(access.easytierPeers)) throw new Error('请更新服务端以使用统一组网节点');
+  if (!Array.isArray(access.easytierPeers)) throw new Error('服务器版本过旧，请联系服主更新');
   if(credentials.networkRevision&&access.network?.revision!==credentials.networkRevision)throw Error('组网配置已变更，请重新进入服务器');
   let joined = await request('join-server', {
     userName: credentials.userName, identity: credentials.identity, password: credentials.password, resumeDirectFrom:previousSocketId,

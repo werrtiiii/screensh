@@ -11,7 +11,7 @@ export function normalizeServerAddress(value) {
   if (!['http:', 'https:'].includes(url.protocol) || !authority || !url.hostname || url.username || url.password || (suffix && suffix !== '/') || authority.endsWith(':')) throw new Error('地址只能包含协议、域名或 IP 和端口');
   // Validate the raw port before URL normalizes standard ports away.
   const explicitPort = authority.match(/:(\d+)$/)?.[1];
-  if (explicitPort !== undefined && (Number(explicitPort) < 1 || Number(explicitPort) > 65535)) throw new Error('服务器端口必须在1至65535之间');
+  if (explicitPort !== undefined && (Number(explicitPort) < 1 || Number(explicitPort) > 65535)) throw new Error('服务器端口必须在 1 至 65535 之间');
   return url.origin;
 }
 

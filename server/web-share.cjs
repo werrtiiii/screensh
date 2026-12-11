@@ -173,7 +173,7 @@ function renderWatchHtml(shareId) {
     <div class="hud-top">
       <div class="pill">
         <span id="statusDot" class="dot warn"></span>
-        <span id="hostLabel">正在连接...</span>
+        <span id="hostLabel">正在连接…</span>
       </div>
       <div class="pill">
         <span id="modeLabel">准备中</span>
@@ -184,7 +184,7 @@ function renderWatchHtml(shareId) {
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4 6 8H3v8h3l5 4V4Z"/><path id="volumeIcon" d="m16 9 5 6m0-6-5 6"/></svg>
       </button>
       <input id="volumeRange" type="range" min="0" max="100" value="0" aria-label="播放音量" />
-      <button id="btnPip" class="ctrl-btn" type="button" title="画中画" aria-label="切换画中画">
+      <button id="btnPip" class="ctrl-btn" type="button" title="画中画" aria-label="画中画">
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><rect x="9" y="9" width="7" height="5" rx="1"/></svg>
       </button>
       <button id="btnFullscreen" class="ctrl-btn" type="button" title="全屏" aria-label="全屏">
@@ -195,7 +195,7 @@ function renderWatchHtml(shareId) {
     <div id="authOverlay" class="overlay hidden">
       <form id="authForm" class="card">
         <h2>需要访问密码</h2>
-        <p id="authDesc">主播设置了观看密码，请输入后观看屏幕共享。</p>
+        <p id="authDesc">共享者设置了观看密码，请输入后观看屏幕共享。</p>
         <input id="passwordInput" class="field" type="password" placeholder="请输入观看密码" autocomplete="current-password" required />
         <div id="authError" class="error-msg"></div>
         <button class="btn btn-primary" type="submit" style="width:100%;justify-content:center;padding:10px;">进入观看</button>
@@ -205,7 +205,7 @@ function renderWatchHtml(shareId) {
     <div id="stateOverlay" class="overlay hidden">
       <div class="card">
         <h2 id="stateTitle">正在连接</h2>
-        <p id="stateDesc">正在加载屏幕共享画面...</p>
+        <p id="stateDesc">正在加载屏幕共享画面…</p>
         <button id="btnRetry" class="btn btn-primary hidden" type="button" style="width:100%;justify-content:center;padding:10px;">重新连接</button>
       </div>
     </div>
@@ -449,7 +449,10 @@ function renderWatchHtml(shareId) {
       await peer.setRemoteDescription({ type: 'answer', sdp: answerSdp });
 
       await new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error('WebRTC UDP 连接超时，请检查网络或代理设置')), 8000);
+        const timeout = setTimeout(() => {
+          console.warn('[WebShare] WebRTC UDP 连接超时，请检查网络或代理设置');
+          reject(new Error('连接超时，请检查网络，或关闭代理后重试'));
+        }, 8000);
         const check = () => {
           if (pc !== peer) { clearTimeout(timeout); resolve(); return; }
           const connected = peer.connectionState
@@ -519,7 +522,7 @@ function renderWatchHtml(shareId) {
         cleanupPlayback();
         if (events) { events.close(); events = null; }
         setStatus('err', '共享已结束', '已停止');
-        showState('屏幕共享已结束', '主播已停止共享，稍后可点击重新连接。', true);
+        showState('屏幕共享已结束', '共享者已停止共享，稍后可点击重新连接。', true);
       });
     }
 
@@ -531,10 +534,10 @@ function renderWatchHtml(shareId) {
         if (!status.exists || !status.active) {
           ended = true;
           setStatus('err', '当前未在分享', '未开启');
-          showState('当前未在分享', '主播尚未开启网页分享或已停止共享。', true);
+          showState('当前未在分享', '共享者尚未开启网页分享或已停止共享。', true);
           return;
         }
-        hostLabel.textContent = (status.hostName || '主播') + (status.channelName ? ' · ' + status.channelName : '');
+        hostLabel.textContent = (status.hostName || '共享者') + (status.channelName ? ' · ' + status.channelName : '');
         if (status.needsAuth && !status.authenticated) {
           clearTimeout(idleTimer);
           stage.classList.remove('idle');

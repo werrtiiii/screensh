@@ -22,7 +22,10 @@ export class WhepSession {
     };
     this.pc.onconnectionstatechange = () => {
       if (this.pc.connectionState === 'connected') clearTimeout(this.connectTimer);
-      if (this.pc.connectionState === 'failed' && !this.closed) onFailure(new Error(this.directRelay?'媒体连接失败，请检查 MediaMTX 的媒体端口、防火墙和公网候选地址':'媒体连接失败，请检查共享端网络和 UDP 8189'));
+      if (this.pc.connectionState === 'failed' && !this.closed) {
+        console.warn('[WHEP] connection failed:', this.directRelay ? 'MediaMTX 媒体端口/防火墙/公网候选地址不可达' : '共享者网络或 UDP 8189 不可达', this.url);
+        onFailure(new Error(this.directRelay ? '无法连接转发服务器，请联系服主检查转发设置' : '无法连接共享者，请检查双方网络后重试'));
+      }
     };
     this.onFailure = onFailure;
   }
@@ -31,7 +34,10 @@ export class WhepSession {
     if(this.getToken){this.headers={Authorization:'Bearer '+await this.getToken()};if(signal.aborted)throw Error('观看已取消');}
     if(this.tunnel){const target=await this.tunnel.http(Number(new URL(this.url).port)||8889);if(this.closed)throw Error('观看已取消');const url=new URL(this.url);url.hostname=target.host;url.port=target.port;this.url=url.href;}
     this.connectTimer = setTimeout(() => {
-      if (!this.closed) this.onFailure(new Error(this.directRelay?`无法连接转发服务器 ${new URL(this.url).host}：请检查 MediaMTX 地址、媒体端口映射及防火墙`:`无法连接共享端 ${new URL(this.url).host}：请检查双方 EasyTier 节点、虚拟网卡路由及共享端防火墙（TCP 8889、UDP/TCP 8189）`));
+      if (!this.closed) {
+        console.warn('[WHEP] connect timeout:', this.directRelay ? `无法连接转发服务器 ${new URL(this.url).host}：请检查 MediaMTX 地址、媒体端口映射及防火墙` : `无法连接共享端 ${new URL(this.url).host}：请检查双方 EasyTier 节点、虚拟网卡路由及共享端防火墙（TCP 8889、UDP/TCP 8189）`);
+        this.onFailure(new Error(this.directRelay ? '无法连接转发服务器，请联系服主检查转发设置' : '无法连接共享者，请检查双方网络后重试'));
+      }
     }, 20000);
     if (!this.audioOnly) pc.addTransceiver('video', { direction: 'recvonly' });
     if (!this.videoOnly) pc.addTransceiver('audio', { direction: 'recvonly' });
@@ -45,7 +51,7 @@ export class WhepSession {
     const response = await fetch(this.url, {
       method: 'POST', headers: { ...this.headers,'Content-Type': 'application/sdp' }, body: localOffer.sdp, signal,redirect:'error',
     });
-    if (!response.ok) throw new Error(`MediaMTX 响应失败: ${response.status}`);
+    if (!response.ok) throw new Error(`MediaMTX 响应失败：${response.status}`);
     const location = response.headers.get('Location');
     if (!location) throw new Error('MediaMTX 未返回会话地址');
     const resource = new URL(location, this.url);
@@ -85,7 +91,7 @@ export class WhepSession {
         method: 'PATCH', headers: { ...this.headers,'Content-Type': 'application/trickle-ice-sdpfrag', 'If-Match': '*' },
         body, signal: this.controller.signal,redirect:'error',
       });
-      if (!response.ok) throw new Error(`ICE 候选地址发送失败: ${response.status}`);
+      if (!response.ok) throw new Error(`ICE 候选地址发送失败：${response.status}`);
     }).catch(error => { if (!this.closed) this.onFailure(error); });
   }
   deleteResource() {

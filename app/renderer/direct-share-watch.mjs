@@ -35,7 +35,7 @@ export class DirectWatchSession {
     if (this.closed || (!this.localConfig && !known) || this.pending || this.active?.id===id) return answer({});
     const leg=this.pending={id,from,relay:relay===true,host:watchId ? virtualIp : this.host,videoCount:0,audioCount:0};
     try {
-      if (leg.relay && !(await reportDirectRoutes(this.socket)).some(row=>row.ip===leg.host&&row.route==='p2p')) throw Error('分流成员之间已没有 P2P 直连');
+      if (leg.relay && !(await reportDirectRoutes(this.socket)).some(row=>row.ip===leg.host&&row.route==='p2p')) throw Error('与转发成员的连接已断开，正在切换');
       if (this.closed || this.pending!==leg) return answer({});
       const output=this.watchId ? this.legOutput(leg) : undefined;
       const view=leg.view=new NativeDirectView({
@@ -121,7 +121,7 @@ export class DirectWatchSession {
     leg.committing=true;
     void (async()=>{
       try {
-        if (leg.relay && !(await reportDirectRoutes(this.socket)).some(row=>row.ip===leg.host && row.route==='p2p')) throw Error('分流成员之间已没有 P2P 直连');
+        if (leg.relay && !(await reportDirectRoutes(this.socket)).some(row=>row.ip===leg.host && row.route==='p2p')) throw Error('与转发成员的连接已断开，正在切换');
         if (this.closed || this.pending!==leg) return;
         if (!hasAlignedFrames()) { leg.committing=false; return; }
         await this.request('direct-share-relay-ready',{id:leg.id});

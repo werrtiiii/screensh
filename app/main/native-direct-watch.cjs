@@ -60,13 +60,13 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
   async function checkRelayP2P(entry) {
     const result=await readRoutes();
     if (!result?.available) {
-      if (++entry.p2pMisses>=3) throw Error('分流成员之间已没有 P2P 直连');
+      if (++entry.p2pMisses>=3) throw Error('与转发成员的连接已断开，正在切换');
       return;
     }
     const row=result.rows.find(r=>r.ip===entry.host);
     if (row?.route==='p2p') { entry.p2pMisses=0; return; }
-    if (row && row.route!=='p2p') throw Error('分流成员之间已没有 P2P 直连');
-    if (++entry.p2pMisses>=3) throw Error('分流成员之间已没有 P2P 直连');
+    if (row && row.route!=='p2p') throw Error('与转发成员的连接已断开，正在切换');
+    if (++entry.p2pMisses>=3) throw Error('与转发成员的连接已断开，正在切换');
   }
   function closeRelay(id, message) {
     const entry=relays.get(id);
@@ -99,8 +99,10 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
       if (watches.has(id) || watches.size>=2) throw Error('直连会话正在使用');
       // Reject unsupported SDP before opening a native transport.
       validateDirectOffer(sdp);
-      if (!hasDirectWebrtc())
-        throw Error('缺少原生直连接收组件，请重新安装 Windows 客户端');
+      if (!hasDirectWebrtc()) {
+        console.warn('[Direct watch] 缺少原生直连接收组件');
+        throw Error('播放组件缺失，请重新安装软件');
+      }
       const session={id,abort:new AbortController(),relayTransport,fromRelay};
       watches.set(id,session);
       const signal=session.abort.signal;
@@ -184,7 +186,7 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
       const check=()=>{ if (relays.get(id)!==entry) throw Error('分流已结束'); };
       try {
         const initRoutes=await readRoutes();
-        if (!initRoutes?.available || !initRoutes.rows.some(row=>row.ip===host && row.route==='p2p')) throw Error('分流成员之间已没有 P2P 直连');
+        if (!initRoutes?.available || !initRoutes.rows.some(row=>row.ip===host && row.route==='p2p')) throw Error('与转发成员的连接已断开，正在切换');
         const [{createMediaTunnel},{advertiseDirectShare}]=await imports();
         check();
         const tunnel=entry.tunnel=makeTunnel(createMediaTunnel,host,noTun);
@@ -210,7 +212,7 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
       entry.answered=true;
       try {
         const ansRoutes=await readRoutes();
-        if (!ansRoutes?.available || !ansRoutes.rows.some(row=>row.ip===entry.host && row.route==='p2p')) throw Error('分流成员之间已没有 P2P 直连');
+        if (!ansRoutes?.available || !ansRoutes.rows.some(row=>row.ip===entry.host && row.route==='p2p')) throw Error('与转发成员的连接已断开，正在切换');
         const answer=await entry.tunnel.remoteDescription({type:'answer',sdp});
         if (relays.get(id)!==entry) throw Error('分流会话已失效');
         entry.session.child.postMessage({relayAnswer:id,sdp:answer.sdp});

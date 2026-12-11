@@ -419,7 +419,7 @@ async function changeMicrophone(deviceId, setting = null) {
     localMeter?.(); localMeter = null;
     source?.disconnect(); micGain?.disconnect(); source = micGain = null;
     rawStream?.getTracks().forEach(track => track.stop()); rawStream = null;
-    if (token !== generation || state.leaving || state.roomId !== ownerRoom) throw new Error('麦克风切换已取消');
+    if (token !== generation || state.leaving || state.roomId !== ownerRoom) throw Object.assign(new Error('麦克风切换已取消'), { code: 'REQUEST_CANCELLED' });
     await ensureCapture();
   };
   try {
@@ -495,7 +495,7 @@ function paintControls() {
     button.classList.toggle('active', !!active); button.setAttribute('aria-pressed', String(!!active));
     button.disabled = voice.busy || changingMicrophone || (mode === 'mute' && !!me?.voiceMuted);
     button.innerHTML = voiceIcon(mode, !!active);
-    button.title = mode === 'join' ? voice.busy ? '正在连接语音' : voice.enabled ? '退出频道语音' : '加入频道语音' : mode === 'mute' ? me?.voiceMuted ? '已被管理员禁言' : voice.muted ? '取消麦克风静音' : '麦克风静音' : voice.deafened ? '恢复收听' : '关闭收听';
+    button.title = mode === 'join' ? voice.busy ? '正在连接语音' : voice.enabled ? '退出频道语音' : '加入频道语音' : mode === 'mute' ? me?.voiceMuted ? '已被管理员禁言' : voice.muted ? '取消麦克风静音' : '麦克风静音' : voice.deafened ? '恢复声音' : '关闭声音';
     button.setAttribute('aria-label', button.title);
   }
   for (const status of document.querySelectorAll('.voice-status')) status.textContent = voice.busy ? '连接中…' : state.serverUsers.find(u => u.socketId === socket?.id)?.voiceMuted ? '已被禁言' : voice.muted ? '' : '自由发言';

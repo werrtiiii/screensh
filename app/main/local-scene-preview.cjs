@@ -110,7 +110,7 @@ function createLocalScenePreview(runtime) {
       return result;
     } catch (error) {
       await close(id);
-      if (error.name === 'TimeoutError') throw Error('未收到 OBS 原始画面，请检查显卡与采集源');
+      if (error.name === 'TimeoutError') throw Error('未收到 OBS 原始画面，请检查显卡与共享来源');
       throw error;
     }
   }

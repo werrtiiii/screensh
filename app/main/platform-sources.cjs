@@ -3,7 +3,7 @@ const { spawn } = require('node:child_process');
 const { windowsHelper } = require('./windows-helper.cjs');
 
 function mapRawCaptureSources(raw, displays = []) {
-  if (!Array.isArray(raw)) throw Error('无效的共享源列表');
+  if (!Array.isArray(raw)) throw Error('无效的共享来源列表');
   return raw.map(item => {
     const thumbnail = typeof item.thumbnail === 'string' && item.thumbnail.startsWith('data:image/') ? { thumbnail: item.thumbnail } : {};
     if (item.type === 'screen') {
@@ -41,7 +41,7 @@ function createPlatformSourceLister({
       try { proc.stdin?.end(); } catch {}
       try { proc.kill(); } catch {}
     }
-    const err = error || Error('枚举共享源辅助进程已退出');
+    const err = error || Error('获取共享来源进程已退出');
     if (active) {
       const current = active;
       active = null;
@@ -67,7 +67,7 @@ function createPlatformSourceLister({
     try { proc = ensureChild(); }
     catch (err) { cleanup(err); return; }
     const next = queue.shift();
-    const timer = setTimeout(() => cleanup(Error('轻量枚举共享源超时')), next.timeoutMs);
+    const timer = setTimeout(() => cleanup(Error('获取共享来源超时')), next.timeoutMs);
     timer.unref?.();
     active = { ...next, timer };
     proc.stdin.write(next.command + '\n', err => {
@@ -107,7 +107,7 @@ function createPlatformSourceLister({
       }
     });
     proc.once('error', err => { if (child === proc) cleanup(err); });
-    proc.once('exit', () => { if (child === proc) cleanup(Error('枚举共享源辅助进程已退出')); });
+    proc.once('exit', () => { if (child === proc) cleanup(Error('获取共享来源进程已退出')); });
     child = proc;
     return proc;
   }

@@ -213,7 +213,7 @@ function createDirectShareSignaling({ members, io, now=Date.now }) {
       const sender = io.sockets.sockets.get(publisher);
       const result = await sender?.timeout(6500).emitWithAck('direct-share-codec-request', { from:host.directCodec, to:'h264' });
       if (!result?.ok || members.get(publisher) !== host || !host.isSharing || host.directShare !== share)
-        throw Error('发送端未能切换到兼容的 H.264 编码');
+        throw Error('共享者未能切换到兼容的 H.264 编码');
       host.directCodec = 'h264';
       host.directCodecFallback = false;
       for (const watch of viewers.values()) if (watch.share === share) leave(watch);
@@ -309,7 +309,7 @@ function createDirectShareSignaling({ members, io, now=Date.now }) {
         }
         if (requireMember() !== guest || members.get(target) !== host || guest.channelId !== channel ||
           guest.channelJoinedOrder !== viewerOrder || !host.isSharing || host.channelId !== channel || host.directShare !== share)
-          throw Error('直连会话已失效');
+          throw Error('观看连接已失效，请重新观看');
         checkSlot();
         const watch = { id:randomUUID(), origin:target, viewer:socket.id, host, guest, share, channel, viewerOrder,
           version:host.directRelayVersion===1 && relayVersion===1, allowRelay:allowRelay===true, resume:directResume===true, confirmPlayback:confirmPlayback===true, videoCodecs:codecs, failedDonors:new Map() };
@@ -317,7 +317,7 @@ function createDirectShareSignaling({ members, io, now=Date.now }) {
         const opened = open(watch,watch.version ? candidates(watch)[0] : undefined);
         if (!opened) {
           viewers.delete(socket.id);
-          throw Error('直连会话已失效');
+          throw Error('观看连接已失效，请重新观看');
         }
         return opened;
       });
@@ -337,7 +337,7 @@ function createDirectShareSignaling({ members, io, now=Date.now }) {
       handle('direct-share-relay-consent', ({watchId,allowRelay} = {}) => {
         requireMember();
         const watch=viewers.get(socket.id);
-        if (!watch?.version || watch.id!==watchId) throw Error('直连会话已失效');
+        if (!watch?.version || watch.id!==watchId) throw Error('观看连接已失效，请重新观看');
         watch.allowRelay=allowRelay===true;
         prune();
       });
@@ -345,7 +345,7 @@ function createDirectShareSignaling({ members, io, now=Date.now }) {
         requireMember();
         const entry=sessions.get(id), watch=entry?.watch;
         if (!watch?.version || watch.viewer!==socket.id || watch.pending!==entry || entry.phase!=='active' || !valid(entry))
-          throw Error('直连会话已失效');
+          throw Error('观看连接已失效，请重新观看');
         if (entry.provisional) return;
         if (watch.active && watch.confirmPlayback) {
           entry.provisional = true;
@@ -360,9 +360,9 @@ function createDirectShareSignaling({ members, io, now=Date.now }) {
       handle('direct-share-relay-presented', ({id} = {}) => {
         requireMember();
         const entry=sessions.get(id), watch=entry?.watch;
-        if (!entry?.provisional || watch.viewer!==socket.id || !valid(entry)) throw Error('直连会话已失效');
+        if (!entry?.provisional || watch.viewer!==socket.id || !valid(entry)) throw Error('观看连接已失效，请重新观看');
         if (watch.active===entry) return;
-        if (watch.pending!==entry) throw Error('直连会话已失效');
+        if (watch.pending!==entry) throw Error('观看连接已失效，请重新观看');
         io.to(watch.viewer).emit('direct-share-relay-commit',{id,watchId:watch.id});
         promote(entry);
       });
@@ -375,7 +375,7 @@ function createDirectShareSignaling({ members, io, now=Date.now }) {
       handle('direct-share-offer', async ({ id, sdp } = {}) => {
         requireMember();
         const entry = sessions.get(id);
-        if (!entry || entry.publisher !== socket.id || entry.phase !== 'waiting' || !valid(entry)) throw Error('直连会话已失效');
+        if (!entry || entry.publisher !== socket.id || entry.phase !== 'waiting' || !valid(entry)) throw Error('观看连接已失效，请重新观看');
         // OBS WHIP can send its offer before it has any ICE candidates. Its
         // outbound check reaches the viewer through the candidate in the answer.
         const offer = validateDescription(sdp, entry.sender.virtualIp, { allowEmpty:!entry.upstream });
@@ -384,7 +384,7 @@ function createDirectShareSignaling({ members, io, now=Date.now }) {
           const rtpCodec = section?.match(/a=rtpmap:\d+ (H264|H265|HEVC|AV1)\/90000(?:\r|$)/i)?.[1].toLowerCase();
           const codec = rtpCodec === 'h265' ? 'hevc' : rtpCodec;
           if (codec !== entry.codec || (entry.videoCodecs && !entry.videoCodecs.includes(codec)))
-            throw Error('发送端实际编码与直连协商不一致');
+            throw Error('共享者实际编码与直连协商不一致');
         }
         entry.phase = 'negotiating';
         try {
@@ -392,7 +392,7 @@ function createDirectShareSignaling({ members, io, now=Date.now }) {
           if (!viewer) throw Error('观众已离开频道');
           const answer = await viewer.timeout(entry.watch.version ? 9000 : 6500).emitWithAck('direct-share-offer', { id, from:socket.id, sdp:offer,
             ...(entry.watch.version ? {watchId:entry.watch.id,origin:entry.watch.origin,virtualIp:entry.sender.virtualIp,relay:!!entry.upstream} : {}) });
-          if (sessions.get(id) !== entry || !valid(entry)) throw Error('直连会话已失效');
+          if (sessions.get(id) !== entry || !valid(entry)) throw Error('观看连接已失效，请重新观看');
           const description = validateDescription(answer?.sdp, entry.watch.guest.virtualIp);
           entry.phase = 'active';
           if (!entry.watch.version) { entry.watch.active=entry; entry.watch.pending=null; clearTimeout(entry.timer); }

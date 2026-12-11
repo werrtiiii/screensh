@@ -8,7 +8,10 @@ function resource(name) {
 }
 
 function openPipe(executable, args, codec, onFrame, onFailure, gpu) {
-  if (!fs.existsSync(executable)) throw Error('缺少 FFmpeg 直连解码组件');
+  if (!fs.existsSync(executable)) {
+    console.warn('[Direct decoder] 缺少 FFmpeg 直连解码组件：', executable);
+    throw Error('播放组件缺失，请重新安装软件');
+  }
   const obs = path.dirname(require.resolve('obs-studio-node/package.json')).replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
   const child = spawn(executable, args, {
     cwd:obs, windowsHide:true, stdio:['pipe','pipe','pipe'],

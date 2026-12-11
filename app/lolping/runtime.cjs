@@ -74,7 +74,10 @@ class LolPingRuntime {
       }
       this.transport?.updatePeers(context.peers);
       if (!this.overlay) {
-        if (!fs.existsSync(this.helperPath)) throw Error('lolPing 输入助手缺失，请先运行 npm run build:lolping');
+        if (!fs.existsSync(this.helperPath)) {
+          console.warn('[lolPing] 输入助手缺失，请检查构建产物：', this.helperPath);
+          throw Error('lolPing 组件缺失，请重新安装软件');
+        }
         const s = this.settings();
         this.overlay = new this.core.OverlayManager(this.core.overlaySettings(s), ref => this.core.isBundledEmote(ref) ? { kind: 'bundled', slug: ref } : { kind: 'placeholder' });
         this.liveKey = key;

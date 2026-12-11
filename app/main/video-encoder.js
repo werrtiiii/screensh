@@ -18,7 +18,7 @@ function createVideoEncoder(factory, encoder, settings, name) {
   const available = factory.types();
   const av1Alias = Object.hasOwn(av1Aliases, encoder) ? av1Aliases[encoder] : null;
   if (!candidates.some(id => available.includes(id))) {
-    if (av1Alias) throw new Error('当前显卡或驱动未提供所选的 AV1 硬件编码器，请选择支持 AV1 的显卡或切回 H.264。');
+    if (av1Alias) throw new Error('当前显卡或驱动未提供所选的 AV1 硬件编码器，请选择支持 AV1 的显卡或切回 H.264');
     throw new Error('当前电脑未提供所选编码器。' + (encoder === 'nvenc' ? 'NVENC 需要 NVIDIA 显卡；仅有 AMD 核显请选择 AMD AMF。' : '请检查对应显卡驱动。') + '已注册视频编码器：' + available.join(', '));
   }
   const errors = [];

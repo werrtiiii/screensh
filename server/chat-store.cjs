@@ -10,14 +10,14 @@ function cleanSettings(value) {
 }
 function imageBytes(image) {
   const match = /^data:image\/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(image?.data || '');
-  if (!match || image.data.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 64) throw new Error('请选择不超过20MB的 PNG、JPEG、GIF 或 WebP 图片');
+  if (!match || image.data.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 64) throw new Error('请选择不超过 20 MB 的 PNG、JPEG、GIF 或 WebP 图片');
   const bytes = Buffer.from(match[2], 'base64');
   const type = match[1];
   const valid = type === 'png' ? bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))
     : type === 'jpeg' ? bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255
     : type === 'gif' ? /^GIF8[79]a$/.test(bytes.subarray(0,6).toString())
     : bytes.subarray(0,4).toString() === 'RIFF' && bytes.subarray(8,12).toString() === 'WEBP';
-  if (!valid || !bytes.length || bytes.length > MAX_IMAGE_BYTES) throw new Error('图片格式无效或超过20MB');
+  if (!valid || !bytes.length || bytes.length > MAX_IMAGE_BYTES) throw new Error('图片格式无效或超过 20 MB');
   return {bytes, type, name: String(image.name || '图片').slice(0,120)};
 }
 function createChatStore({directory = null, now = Date.now} = {}) {
@@ -81,16 +81,16 @@ function createChatStore({directory = null, now = Date.now} = {}) {
     history(before = Infinity, limit = 40) {
       prune();
       if (before !== Infinity && (!Number.isSafeInteger(before) || before < 1)) throw new Error('聊天分页参数无效');
-      if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new Error('每次最多读取50条消息');
+      if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new Error('每次最多读取 50 条消息');
       const candidates=state.messages.filter(message=>message.sequence<before);
       return {...info(), recalled:state.recalled.map(item=>item.id), messages:candidates.slice(-limit), hasMore:candidates.length>limit};
     },
     beginUpload(owner,payload) {
-      prune();if([...uploads.values()].filter(item=>item.owner===owner).length>=32)throw Error('每条消息最多32个附件');
+      prune();if([...uploads.values()].filter(item=>item.owner===owner).length>=32)throw Error('每条消息最多 32 个附件');
       const bytes=payload?.bytes;
       if(!Number.isSafeInteger(bytes)||bytes<0||state.settings.maxMB&&bytes+2048>state.settings.maxMB*1048576)throw Error('文件超过服务器聊天存储上限');
       const imageType=payload.imageType;
-      if(imageType&&(!/^image\/(png|jpeg|gif|webp)$/.test(imageType)||bytes>MAX_IMAGE_BYTES))throw Error('图片格式无效或超过20MB');
+      if(imageType&&(!/^image\/(png|jpeg|gif|webp)$/.test(imageType)||bytes>MAX_IMAGE_BYTES))throw Error('图片格式无效或超过 20 MB');
       const id=randomUUID(),upload={owner,bytes,received:0,imageType,name:String(payload.name||'文件').replace(/[\\/\x00-\x1f]/g,'_').slice(0,120),hash:createHash('sha256'),chunks:[],updated:now()};
       if(directory){fs.mkdirSync(path.join(directory,'uploads'),{recursive:true});upload.path=path.join(directory,'uploads',id);fs.writeFileSync(upload.path,'');}
       for(const item of uploads.values())if(item.owner===owner)item.updated=now();
@@ -109,11 +109,11 @@ function createChatStore({directory = null, now = Date.now} = {}) {
     close(){for(const id of uploads.keys())cancelUpload(id);},
     append(author, payload) {
       prune();
-      if (!/^[a-f0-9-]{36}$/.test(payload?.clientId || '') || typeof payload?.text !== 'string' || payload.text.length>8000) throw new Error('消息无效，文字最多8000个字符');
+      if (!/^[a-f0-9-]{36}$/.test(payload?.clientId || '') || typeof payload?.text !== 'string' || payload.text.length>8000) throw new Error('消息无效，文字最多 8000 个字符');
       const duplicate=state.messages.find(message=>message.authorId===author.id&&message.clientId===payload.clientId);
       const owner=author.uploadOwner||author.id;
       const ids=payload.uploadIds??(payload.uploadId?[payload.uploadId]:[]);
-      if(!Array.isArray(ids)||ids.length>32||ids.some(id=>typeof id!=='string')||new Set(ids).size!==ids.length)throw Error('每条消息最多32个不同的附件');
+      if(!Array.isArray(ids)||ids.length>32||ids.some(id=>typeof id!=='string')||new Set(ids).size!==ids.length)throw Error('每条消息最多 32 个不同的附件');
       if(payload.uploadIds&&(payload.uploadId||payload.image))throw Error('附件参数冲突');
       if (duplicate) {for(const id of ids)if(uploads.get(id)?.owner===owner)cancelUpload(id);return {message:duplicate,duplicate:true};}
       const text=payload.text.trim();if(!text&&!payload.image&&!ids.length)throw new Error('不能发送空消息');

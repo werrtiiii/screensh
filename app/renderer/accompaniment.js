@@ -60,7 +60,7 @@ async function stop() {
   bridge?.close(); bridge = null; pcmSession = null;
   const closingPCM = pcmSource?.dispose(); pcmSource = null; paint();
   if (!hadCapture) return;
-  cleanup = Promise.all([window.electronAPI.accompanimentStop(), closingPCM, window.channelVoice?.accompanimentState(false)]).catch(error => { toast(error.message, 'error'); }).finally(() => { cleanup = null; paint(); });
+  cleanup = Promise.all([window.electronAPI.accompanimentStop(), closingPCM, window.channelVoice?.accompanimentState(false)]).catch(error => { if (error?.code !== 'REQUEST_CANCELLED') toast(error.message, 'error'); }).finally(() => { cleanup = null; paint(); });
   return cleanup;
 }
 async function start(source) {
@@ -69,7 +69,7 @@ async function start(source) {
   await stop();
   if (!state.roomId || state.leaving || state.switchingChannel) return;
   const token = ++generation, channel = state.channelId, room = state.roomId;
-  const check = () => { if (token !== generation || state.roomId !== room || state.channelId !== channel || state.leaving) throw new Error('伴奏启动已取消'); };
+  const check = () => { if (token !== generation || state.roomId !== room || state.channelId !== channel || state.leaving) throw Object.assign(new Error('伴奏启动已取消'), { code: 'REQUEST_CANCELLED' }); };
   busy = true; paint(); closeMenu();
   try {
     const result = await window.electronAPI.accompanimentStart(source.id); check();
@@ -96,7 +96,7 @@ async function start(source) {
     if (token !== generation) { attachment.dispose(); return; }
     mix = attachment; selected = source; paint();
     await window.channelVoice.accompanimentState(true);
-  } catch (error) { if (token === generation) { toast(error.message, 'error'); await stop(); } }
+  } catch (error) { if (token === generation) { if (error?.code !== 'REQUEST_CANCELLED') toast(error.message, 'error'); await stop(); } }
   finally { if (token === generation) { busy = false; paint(); } }
 }
 async function showMenu(trigger) {

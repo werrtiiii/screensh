@@ -13,7 +13,10 @@ function stopRelay(id) {
 
 parent.once('message', ({ data, ports }) => {
   try {
-    if (!hasDirectWebrtc()) throw Error('缺少原生直连接收组件，请重新安装 Windows 客户端');
+    if (!hasDirectWebrtc()) {
+      console.warn('[Direct watch] 缺少原生直连接收组件');
+      throw Error('播放组件缺失，请重新安装软件');
+    }
     const fail = error => parent.postMessage({ message:error.message });
     const sendTexture = data.gpu ? frame => parent.postMessage({ texture:frame }) : undefined;
     allowRelay = !!data.relayTransport && !data.fromRelay;
