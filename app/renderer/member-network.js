@@ -66,7 +66,7 @@ export function initMemberNetwork() {
           if (!state.serverUsers.some(current => current.socketId === user.socketId && current.virtualIp === user.virtualIp)) { delay.textContent = '已离线'; continue; }
           const measured=result.ip === user.virtualIp && Number.isFinite(result.rttMs) && result.rttMs >= 0;
           delay.textContent = measured ? (result.rttMs < 1 ? '<1 ms' : `${Math.round(result.rttMs)} ms`) : '未响应';
-          delay.title = !measured?'未取得延迟：可能是对方版本不支持 UDP 探测、探测被拦截或网络暂时不可达；不代表媒体连接一定中断':result.source==='probe'?'经过 EasyTier 路由到该成员的 UDP 探测往返时间（包含中继）':result.source==='tunnel'?'EasyTier 直连隧道 RTT（探测未响应时的参考值，不是端到端 UDP 实测）':'到该成员虚拟 IP 的 ICMP Ping 往返时间';
+          delay.title = !measured?'未测到延迟，可能是对方版本较旧或检测被拦截。不一定影响共享和语音。':result.source==='probe'?'经过 EasyTier 路由到该成员的 UDP 探测往返时间（包含中继）。':result.source==='tunnel'?'估算延迟：对方未响应检测，此为直连隧道的延迟。':'到该成员虚拟 IP 的 ICMP Ping 往返时间。';
         } catch { if (token === generation && open()) delay.textContent = '检测失败'; }
       }
     })]);

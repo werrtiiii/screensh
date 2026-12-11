@@ -34,11 +34,11 @@ class ObsEngine {
         if (oldCompatibility === undefined) delete process.env.__COMPAT_LAYER;
         else process.env.__COMPAT_LAYER = oldCompatibility;
       }
-      if (code !== 0) throw new Error(`OBS IPC 启动失败: ${code}`);
+      if (code !== 0) throw new Error(`OBS IPC 启动失败：${code}`);
       this.hosted = true;
       o.NodeObs.SetWorkingDirectory(bin);
       const result = o.NodeObs.OBS_API_initAPI('zh-CN', this.dataPath.replace(/\\/g, '/'), '1.0.0', '');
-      if (result !== 0) throw new Error(`OBS 初始化失败: ${result}`);
+      if (result !== 0) throw new Error(`OBS 初始化失败：${result}`);
       this.initialized = true;
       o.Global.multipleRendering = false;
       o.AudioFactory.legacySettings = { sampleRate: 48000, speakers: C.Stereo };
@@ -88,7 +88,7 @@ class ObsEngine {
     video.video = videoSettings;
     const source = this.own(this.createSource(config), s => s.release());
     if (config.sourceType === 'window' && config.shareAudio && !o.InputFactory.types().includes('wasapi_process_output_capture')) {
-      throw new Error('当前系统或 OBS 不支持程序音频采集，请关闭共享音频后重试');
+      throw new Error('当前系统或 OBS 不支持程序声音采集，请关闭共享声音后重试');
     }
     const scene = this.own(o.SceneFactory.create(`share-${Date.now()}`), s => s.release());
     // Remove the scene item before releasing sources so capture is deactivated.
@@ -118,7 +118,7 @@ class ObsEngine {
         if (generation !== this.generation) throw new Error('共享已取消');
       }
       if (!(source.width > 0 && source.height > 0) && config.sourceType !== 'window') {
-        throw new Error('无法读取显示器尺寸，请在房间设置中将整屏采集方式切换为 WGC 或自动后重试；远程桌面断开、锁屏也可能影响采集');
+        throw new Error('无法读取显示器尺寸。请在“屏幕共享设置”中把整屏采集方式改为 WGC 或自动后重试；锁屏或远程桌面断开也会导致此问题');
       }
       if (config.resolution === 'auto' && source.width > 0 && source.height > 0) {
         width = source.width; height = source.height;

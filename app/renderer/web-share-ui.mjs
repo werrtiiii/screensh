@@ -112,7 +112,8 @@ export function initWebShareUI(request) {
       renderDialog();
       toast('已生成链接');
     } catch (err) {
-      const msg = (err.message || '生成分享链接失败').replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
+      if (err?.code === 'REQUEST_CANCELLED') return;
+      const msg = err.message || '生成分享链接失败';
       if (errorEl) errorEl.textContent = msg;
       toast(msg, 'error');
     } finally {

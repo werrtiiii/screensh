@@ -176,7 +176,7 @@ export async function loadScreenSources() {
     });
   } catch (error) {
     previewRequests.delete(initialTab);
-    if(request===sourceRequest)list.textContent = `读取共享源失败：${error.message}`;
+    if(request===sourceRequest)list.textContent = `无法获取共享来源：${error.message}`;
   }
   finally{if(request===sourceRequest)sourcesLoading=false;}
 }
@@ -252,7 +252,6 @@ function syncQuickPanel(type) {
   $('#shareQuickPanel').dataset.shareKind = type;
   $('#screenShareSettings').dataset.shareKind = type;
   $('#pickerShareAudioLabel').textContent = type === 'screen' ? '共享系统声音' : '共享该程序的声音';
-  $('#pickerAudioHint').textContent = type === 'screen' ? '共享电脑正在播放的全部声音。' : '只共享所选程序发出的声音。';
 }
 export function toggleShareSettings() {
   showShareSettings(!shareSettingsVisible());
@@ -314,7 +313,7 @@ export async function startScreenCapture() {
   if (!socket?.connected || !state.roomId) return toast('请先连接服务器', 'error');
   if (!state.channelId) return toast('请先加入频道', 'error');
   if (state.selectedSourceId == null) return toast('请选择显示器或窗口', 'error');
-  if (state.preferDirectShare && !state.directShareSupported) return toast('此服务器不支持仅直连，请更新服务端或关闭仅直连', 'error');
+  if (state.preferDirectShare && !state.directShareSupported) return toast('当前服务器不支持仅直连，请联系服主更新服务器，或关闭仅直连', 'error');
   $('#bitrateInput').dispatchEvent(new Event('change',{bubbles:true}));
   const current = ++sharingGeneration;externalObsSessionId=null;
   state.startingShare = true;state.pendingShareRelay=!state.preferDirectShare&&state.useServerRelay;updateSharingUI(false);
@@ -337,7 +336,7 @@ export async function startScreenCapture() {
       } else if (config.videoEncoder === 'qsv-av1') {
         try { await window.electronAPI.checkVideoEncoder(config.videoEncoder); }
         catch (error) {
-          if (current === sharingGeneration) toast(`所选编码方式不可用：${error.message.replace(/^Error invoking remote method 'check-video-encoder': (?:Error: )?/, '')}`, 'error');
+          if (current === sharingGeneration) toast(`所选编码方式不可用：${error.message}`, 'error');
           return;
         }
       }
@@ -391,7 +390,7 @@ export async function startScreenCapture() {
     if (state.autoPreview) void displayRemoteVideo(socket.id);
   } catch (error) {
     if (current === sharingGeneration) {
-      const message = error.message.replace(/^Error invoking remote method 'start-sharing': (?:Error: )?/, '');
+      const message = error.message;
       if (state.selectedSourceType === 'obs') externalObsPanel?.error(message);
       await stopSharing({reportErrors:false});
       if (shareSettingsVisible()) {
@@ -437,7 +436,7 @@ export async function receiveDirectShareRequest({ id, viewer, virtualIp }) {
   try {
     await window.electronAPI.startSharing({ ...share.config, directPeer:{ id, virtualIp } });
   } catch (error) {
-    await directShareFailed(id, error.message.replace(/^Error invoking remote method 'start-sharing': (?:Error: )?/, ''));
+    await directShareFailed(id, error.message);
   }
 }
 export async function sendDirectShareOffer({ id, sdp }) {
@@ -481,7 +480,7 @@ export function stopSharing({ reportErrors = true } = {}) {
     return true;
   }, error => {
     state.shareCleanupFailed = true;
-    if (reportErrors) toast(`共享清理未完成，请重试停止：${error.message}`, 'error');
+    if (reportErrors) toast(`共享未能完全停止，请再点一次“停止共享”：${error.message}`, 'error');
     return false;
   }).finally(() => {
     // Let OBS finish its WHIP DELETE before the server revokes the publisher.
@@ -508,7 +507,7 @@ export function updateSharingUI(sharing) {
   $('#btnStopShare').disabled = state.stoppingShare || state.leaving;
   $('#btnWebShare')?.classList.toggle('hidden', !(sharing && !state.stoppingShare && !state.shareCleanupFailed));
   updateTransportBadge();
-  $('#btnStopShare').textContent = state.stoppingShare ? '正在停止…' : state.shareCleanupFailed ? '重试停止' : '停止共享 ';
+  $('#btnStopShare').textContent = state.stoppingShare ? '正在停止…' : state.shareCleanupFailed ? '重试停止' : '停止共享';
 }
 function reportViewing(context) {
   if (watchContext !== context || context.isSelf) return;
@@ -528,7 +527,7 @@ export function initPeerRelaySetting() {
     localStorage.setItem(peerRelaySettingKey, String(toggle.checked));
     const current = watchContext?.current;
     if (watchContext?.relayVersion === 1 && current?.setAllowRelay && !current.closed) {
-      void current.setAllowRelay(toggle.checked).catch(error => toast(error.message, 'error'));
+      void current.setAllowRelay(toggle.checked).catch(error => { if (error?.code !== 'REQUEST_CANCELLED') toast(error.message, 'error'); });
     }
   });
 }
@@ -639,7 +638,7 @@ export async function displayRemoteVideo(targetSocketId) {
       if (watchContext !== context || context.current !== current || context.retryTimer !== null) return;
       if (raw) {
         rawPreviewEnabled = false;
-        const detail = error.message.replace(/^Error invoking remote method 'open-local-scene-preview': (?:Error: )?/, '');
+        const detail = error.message;
         toast('原始画面预览失败：' + detail, 'error');
         void displayRemoteVideo(targetSocketId);
         return;

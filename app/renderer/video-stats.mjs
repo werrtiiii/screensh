@@ -122,14 +122,14 @@ export function attachVideoStats(container, pc, getNativeRows) {
     let lossText = '';
     if (lossRaw.includes('/')) {
       const lost = parseInt(lossRaw.split('/')[0], 10);
-      if (Number.isFinite(lost)) lossText = `${lost}丢包`;
+      if (Number.isFinite(lost)) lossText = `${lost} 丢包`;
     } else if (lossRaw && lossRaw !== '—') {
       lossText = map.has('网络丢帧率') ? `丢帧 ${lossRaw}` : `丢包 ${lossRaw}`;
     }
     const latency = rtt && rtt !== '—' && rtt !== '0.0 ms' ? rtt : (buf && buf !== '—' ? buf : rtt);
     const parts = [
-      latency && latency !== '—' ? latency.replace(/\s+ms$/i, 'ms') : '',
-      fps && /\d/.test(fps) ? fps.replace(/\s+FPS$/i, 'fps') : '',
+      latency && latency !== '—' ? latency : '',
+      fps && /\d/.test(fps) ? fps.replace(/\s*fps$/i, ' FPS') : '',
       codec && codec !== '—' && !codec.includes('等待') ? codec : '',
       lossText,
     ].filter(Boolean);

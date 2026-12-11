@@ -38,9 +38,9 @@ export function initRelaySettings(request){
     owner.disabled=busy||!supported;owner.checked=relay?.enabled===true;
     save.disabled=busy||!supported;
     status.dataset.state=relay?.enabled&&!relay?.configured?'error':'idle';
-    status.textContent=!supported?'请更新服务端以配置外部组网与转发':!relay.enabled?'已关闭软件转发，外部服务保持运行':!relay.configured?relay.message||'请配置转发节点':'';
+    status.textContent=!supported?'服务器版本过旧，请联系服主更新后配置外部组网与转发':!relay.enabled?'已关闭软件转发，外部服务保持运行':!relay.configured?relay.message||'请配置转发节点':'';
     hint.textContent=state.useServerRelay&&!relay?.ready?relay?.message||'当前服务器转发不可用':'';
-    serverHelp.dataset.tooltip=relay?.transport==='direct'?'直接连接已配置的 MediaMTX，连接时验证可达性。':'已配置外部节点，连接时验证可达性。';
+    serverHelp.dataset.tooltip=relay?.transport==='direct'?'直接连接转发服务器，开始共享时才会检查能否连通。':'已配置转发节点，开始共享时才会检查能否连通。';
     serverHelp.setAttribute('aria-label',serverHelp.dataset.tooltip);
     paintMode();
     if(!state.roomId){secret.value='';loadedRoom=null;}
@@ -55,7 +55,7 @@ export function initRelaySettings(request){
   form.onsubmit=async event=>{
     event.preventDefault();if(busy||loadedRoom!==state.roomId)return;
     const current=beginOperation();busy=true;error.textContent='';paint();
-    try{const result=await request('set-network-settings',{name:name.value,secret:secret.value,relayHost:host.value,relayPort:Number(port.value),relayTransport:transport.value||'easytier',relayUrl:url.value,publicUrl:publicUrl?.value||''});if(!current())return;state.videoRelay=result.videoRelay;toast('已保存。组网名称和密码在下次进入服务器时生效。');}
+    try{const result=await request('set-network-settings',{name:name.value,secret:secret.value,relayHost:host.value,relayPort:Number(port.value),relayTransport:transport.value||'easytier',relayUrl:url.value,publicUrl:publicUrl?.value||''});if(!current())return;state.videoRelay=result.videoRelay;toast('已保存，组网名称和密码将在下次连接服务器时生效');}
     catch(failure){if(current())error.textContent=failure.message;}
     finally{if(current()){busy=false;paint();}}
   };

@@ -106,7 +106,7 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
         readyResolve = v => { if (!settled) { settled = true; resolve(v); } };
         readyReject = e => { if (!settled) { settled = true; reject(e); } };
       });
-      const startTimer = setTimeout(() => readyReject(Object.assign(Error('原生发送端启动超时'), { fallback: true })),
+      const startTimer = setTimeout(() => readyReject(Object.assign(Error('原生共享进程启动超时'), { fallback: true })),
         config?.sourceType === 'obs' ? 15000 : 5000);
       startTimer.unref?.();
 
@@ -141,7 +141,7 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
             readyResolve(readyInfo);
           } else if (msg.type === 'fallback') {
             clearTimeout(startTimer);
-            const err = Object.assign(Error(msg.reason || '原生发送端不支持当前环境'), { fallback: true });
+            const err = Object.assign(Error(msg.reason || '原生共享不支持当前环境'), { fallback: true });
             if (!settled) readyReject(err);
             else onFallback?.(msg.reason);
           } else if (msg.type === 'stats') {
@@ -193,13 +193,13 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
         clearTimeout(startTimer);
         if (child === proc) child = null;
         if (!settled) {
-          readyReject(Object.assign(Error(`原生发送端退出 (${code}) ${stderr.trim()}`), { fallback: true }));
+          readyReject(Object.assign(Error(`原生共享进程退出（${code}）${stderr.trim() ? ' ' + stderr.trim() : ''}`), { fallback: true }));
         } else if (!closed) {
           for (const [id, entry] of [...peers]) {
-            entry.onEnd('原生发送端已退出');
+            entry.onEnd('原生共享进程已退出');
             void closePeer(id);
           }
-          onFallback?.('原生发送端已退出');
+          onFallback?.('原生共享进程已退出');
         }
       });
 

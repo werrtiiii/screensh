@@ -112,7 +112,7 @@ test('only-direct capture starts and stops without MediaMTX', async () => {
 });
 
 test('relay connection failure takes precedence over the native generic output error and is preserved through cleanup',async()=>{
-  let closed=0;const publisher={url:'http://127.0.0.1:12345/whip',startupError:Error('无法连接转发服务器，请房主检查转发地址、端口及 MediaMTX 是否运行'),close:async()=>{closed++;}};
+  let closed=0;const publisher={url:'http://127.0.0.1:12345/whip',startupError:Error('无法连接转发服务器，请联系服主检查转发地址、端口及 MediaMTX 是否运行'),close:async()=>{closed++;}};
   const r=runtime({publisher});r.obs.startError=Error('OBS 推流已停止 (-3)');
   await assert.rejects(r.start({videoRelay:{host:'10.0.0.1'},videoEncoder:'nvenc'}),/无法连接转发服务器/);assert.equal(closed,1);assert.equal(r.media.startCalls,0);
 });
@@ -209,7 +209,7 @@ test('leaving attempts network cleanup despite media failure and clears room acc
   assert.equal(r.network.stopCalls, 1);
   assert.equal(r.network.child, null);
   assert.equal(r.address.get(), null);
-  await assert.rejects(r.start(), /先加入房间/);
+  await assert.rejects(r.start(), /请先连接服务器/);
   r.media.stopError = null;
   await r.leave();
   assert.equal(r.media.child, null);

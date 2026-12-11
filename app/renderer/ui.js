@@ -49,7 +49,7 @@ export function initGlassTransparency() {
   function updateAvailability() {
     slider.disabled = reset.disabled = solidSurface.matches;
     hint.textContent = solidSurface.matches
-      ? '系统已开启减少透明度或高对比度，当前使用实底。'
+      ? '系统已开启减少透明度或高对比度，当前为不透明。'
       : '';
     hint.hidden = !solidSurface.matches;
   }
@@ -75,7 +75,7 @@ export function initSettingsNavigation() {
       ['profile', '个人资料', '.setting-profile'],
     ],
     sharing: [
-      ['picture', '画面', '#sharePresets,#resolutionSelect,#frameRateSelect,#autoPreviewCheckbox,#videoEncoderSelect,#captureMethodSelect,#bitrateInput', '共享设置自动保存，下次确认共享时生效。外部 OBS 沿用 OBS 设置。'],
+      ['picture', '画面', '#sharePresets,#resolutionSelect,#frameRateSelect,#autoPreviewCheckbox,#videoEncoderSelect,#captureMethodSelect,#bitrateInput', '共享设置自动保存，下次确认共享时生效。'],
       ['audio', '声音', '#shareAudioCheckbox,#audioBitrateSelect'],
       ['relay', '传输', '#useServerRelayCheckbox,#preferDirectShare'],
     ],
@@ -111,7 +111,7 @@ export function initSettingsNavigation() {
           const details = document.createElement('details');
           details.className = 'share-advanced-settings';
           const summary = document.createElement('summary');
-          summary.textContent = '高级设置（编码器 / 采集方式 / 手动码率）';
+          summary.textContent = '高级设置';
           details.append(summary, ...advancedGroups);
           panel.append(details);
         }

@@ -89,7 +89,7 @@ async function joinServer() {
   if (state.joining || state.leaving || state.runtimeCleanupFailed || state.roomId) return;
   const userName = $('#userName').value.trim();
   if (!userName) { $('#userName').focus(); return toast('请输入名称', 'error'); }
-  if (userName.length > 20) return toast('名称最多20个字符', 'error');
+  if (userName.length > 20) return toast('名称最多 20 个字符', 'error');
   const serverAddress = $('#serverUrl').value.trim();
   try {
     normalizeServerAddress(serverAddress);
@@ -100,8 +100,8 @@ async function joinServer() {
     const { connection, url: serverUrl } = await connectServerAddress(serverAddress, url => connectServer(url, serverAddress));
     const info = await requestServer('server-info', {}, connection);
     if (info.protocol !== 2 || !/^[a-f0-9-]{36}$/.test(info.serverId)) throw new Error('请升级为支持频道的服务器');
-    if (info.channelFeatures !== 1) throw new Error('请更新频道服务器，以支持临时频道和频道密码');
-    if (info.chatVersion !== 1) throw new Error('请更新频道服务器，以支持文字聊天');
+    if (info.channelFeatures !== 1) throw new Error('服务器版本过旧，不支持临时频道和频道密码，请联系服主更新');
+    if (info.chatVersion !== 1) throw new Error('服务器版本过旧，不支持文字聊天，请联系服主更新');
     // A link outage can leave our previous socket alive on the server until
     // its heartbeat expires. Authenticate preflight as that same member too.
     const identity = serverIdentity(localStorage, info.serverId, () =>
@@ -126,7 +126,7 @@ async function joinServer() {
       }
     }
     access ||= await requestServer('check-access', { userName, password, identity }, connection);
-    if (!Array.isArray(access.easytierPeers)) throw new Error('请更新服务端以使用统一组网节点');
+    if (!Array.isArray(access.easytierPeers)) throw new Error('服务器版本过旧，请联系服主更新');
     const easytierPeers = normalizePeers(access.easytierPeers);
     rememberJoinCredentials({ userName, identity, password,networkRevision:access.network?.revision });
     state.virtualIp = await window.electronAPI.startEasyTier(info.serverId, easytierPeers,access.network);
@@ -142,7 +142,7 @@ async function joinServer() {
     localStorage.setItem('lastConnectedServer', JSON.stringify({ url: serverAddress, userName }));
     try { await window.electronAPI.saveServerPassword(serverUrl, info.serverId, password); }
     catch { if (password) toast('连接成功，但服务器密码未能保存', 'error'); }
-  } catch (error) { toast(error.message, 'error'); await leaveRoom(); }
+  } catch (error) { if (error?.code !== 'REQUEST_CANCELLED') toast(error.message, 'error'); await leaveRoom(); }
   finally { state.joining = false; $('#btnConnect').disabled = state.leaving || state.runtimeCleanupFailed; $('#btnConnect').textContent = '连接服务器'; }
 }
 $('#serverConnectForm').addEventListener('submit', event => { event.preventDefault(); void joinServer(); });
@@ -150,9 +150,9 @@ $('#serverConnectForm').addEventListener('submit', event => { event.preventDefau
 function readImage(file) {
   return new Promise((resolve, reject) => {
     if (!file || !/^image\/(png|jpeg|webp|gif)$/.test(file.type)) return reject(new Error('请选择 PNG、JPEG、WebP 或 GIF 图片'));
-    if (file.size > MAX_IMAGE_BYTES) return reject(new Error('图片不能大于2MB'));
+    if (file.size > MAX_IMAGE_BYTES) return reject(new Error('图片不能大于 2 MB'));
     const reader = new FileReader(); reader.onload = () => {
-      if (!isImageData(reader.result)) return reject(new Error('图片无效或大于2MB，请重新选择'));
+      if (!isImageData(reader.result)) return reject(new Error('图片无效或大于 2 MB，请重新选择'));
       resolve(reader.result);
     }; reader.onerror = () => reject(new Error('图片读取失败')); reader.readAsDataURL(file);
   });
@@ -183,7 +183,7 @@ async function chooseAvatar(file) {
   try {
     const avatar = await readImage(file);
     await saveAvatar(avatar);
-  } catch (error) { toast(error.message, 'error'); }
+  } catch (error) { if (error?.code !== 'REQUEST_CANCELLED') toast(error.message, 'error'); }
   finally { avatarBusy = false; updateProfileAvatarControls(); }
 }
 async function resetAvatar() {
@@ -191,7 +191,7 @@ async function resetAvatar() {
   avatarBusy = true;
   updateProfileAvatarControls();
   try { await saveAvatar(null); }
-  catch (error) { toast(error.message, 'error'); }
+  catch (error) { if (error?.code !== 'REQUEST_CANCELLED') toast(error.message, 'error'); }
   finally { avatarBusy = false; updateProfileAvatarControls(); }
 }
 document.addEventListener('user-avatar-updated', event => { applyAvatarImage(event.detail); updateProfileAvatarControls(); });
@@ -209,14 +209,14 @@ $('#serverIconInput')?.addEventListener('change', async event => {
   if (serverIconBusy || !event.target.files?.[0]) return;
   serverIconBusy = true;
   try { const icon = await readImage(event.target.files?.[0]); await requestServer('set-server-icon', { icon }); }
-  catch (error) { toast(error.message, 'error'); }
+  catch (error) { if (error?.code !== 'REQUEST_CANCELLED') toast(error.message, 'error'); }
   finally { serverIconBusy = false; event.target.value = ''; }
 });
 $('#btnResetServerIcon').addEventListener('click', async () => {
   if (serverIconBusy) return;
   serverIconBusy = true;
   try { await requestServer('set-server-icon', { icon: null }); }
-  catch (error) { toast(error.message, 'error'); }
+  catch (error) { if (error?.code !== 'REQUEST_CANCELLED') toast(error.message, 'error'); }
   finally { serverIconBusy = false; }
 });
 
@@ -482,7 +482,6 @@ const updateActions = $('#updateActions');
 const autoUpdateCheckbox = $('#autoUpdateCheckbox');
 const repositoryUrl = 'https://github.com/werrtiiii/screensh';
 for (const [selector, url] of [
-  ['#btnOpenGitHubRepo', repositoryUrl],
   ['#btnOpenGitHubReleases', `${repositoryUrl}/releases`],
 ]) {
   $(selector)?.addEventListener('click', () => {

@@ -8,7 +8,7 @@ function migrateDirectory(source,target){
   try{
     fs.cpSync(source,stage,{recursive:true,filter:file=>!fs.lstatSync(file).isSymbolicLink()&&!/^Singleton|^lockfile$/i.test(path.basename(file))});
     fs.renameSync(stage,target);
-  }catch(error){throw new Error('无法迁移本地数据，请完全退出旧客户端后重试。旧数据保持不变。'+error.message);}
+  }catch(error){throw new Error('无法迁移本地数据，请完全退出旧版本软件后重试。旧数据保持不变。'+error.message);}
 }
 
 function configureLocalStorage(app,{developmentDir,legacyUpdates}={}){

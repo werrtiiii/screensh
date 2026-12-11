@@ -79,7 +79,7 @@ function createDirectShareOutputs(engine, notify, forwarder) {
       if (current.length && current.every(output=>output.stopping))
         await Promise.allSettled(current.map(output=>output.stopping));
       if (stopping || outputs.has(peer.id)) throw Error('直连输出正在清理');
-      if (recoveryCount>=3) throw Error('共享编码器恢复次数已用尽，请重新开始共享');
+      if (recoveryCount>=3) throw Error('画面编码多次失败，共享已停止，请重新共享');
       const encoder=fallbackEncoder && !/-(av1|hevc)$/.test(config.videoEncoder) ? fallbackEncoder : config.videoEncoder || 'x264';
       const output = {id:peer.id,local,encoder,native:false};
       outputs.set(peer.id,output);
@@ -98,7 +98,7 @@ function createDirectShareOutputs(engine, notify, forwarder) {
               onFallback(reason) {
                 console.warn('[Native publisher] runtime fallback to OBS:', reason);
                 nativeDisabled = true;
-                fail(undefined, reason || '原生发送端已切换回 OBS');
+                fail(undefined, reason || '原生共享已切换回 OBS');
               },
             });
             const info = await nativePub.ensureStarted({...config, videoEncoder:encoder});
@@ -174,7 +174,7 @@ function createDirectShareOutputs(engine, notify, forwarder) {
       if (stopping) throw Error('直连输出正在清理');
       if (!nativePub?.active) {
         if (!config || !canUseNativeDirectPublisher(config)) {
-          throw Error('当前编码或采集源不支持直连网页分享补推');
+          throw Error('当前编码或共享来源不支持直连网页分享补推');
         }
         nativePub ??= createNativeDirectPublisher({
           forwarder,
@@ -183,7 +183,7 @@ function createDirectShareOutputs(engine, notify, forwarder) {
           onFallback(reason) {
             console.warn('[Native publisher] web share fallback:', reason);
             webShareActive = false;
-            notify('web-share-whip-ended', { message: reason || '原生发送端已退出' });
+            notify('web-share-whip-ended', { message: reason || '原生共享进程已退出' });
           },
         });
         try {

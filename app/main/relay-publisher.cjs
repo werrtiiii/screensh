@@ -55,7 +55,7 @@ async function createRelayPublisher({relay,noTun,virtualIp,forwarder,pacerExe,on
       mapped++;
     }
     onDiagnostics({stage:remote?'answer':'offer',candidates,mapped,noTun});
-    if(remote&&candidates>0&&mapped===0){startupError=Error('转发服务器未提供匹配节点的媒体地址，请房主检查 MediaMTX 的 ICE 地址和转发节点设置');throw startupError;}
+    if(remote&&candidates>0&&mapped===0){startupError=Error('转发服务器未提供匹配节点的媒体地址，请联系服主检查 MediaMTX 的 ICE 地址和转发节点设置');throw startupError;}
     return lines.join('\r\n');
   }
   try{
@@ -73,11 +73,11 @@ async function createRelayPublisher({relay,noTun,virtualIp,forwarder,pacerExe,on
         const body=chunks.length?await sdp(Buffer.concat(chunks).toString(),false):undefined;
         const response=await fetch(`${origin}/${relay.path}${suffix}`,{method:req.method,headers,body,redirect:'error',signal:controller.signal});
         if(req.method==='POST'&&!response.ok){
-          startupError=Error(response.status===401||response.status===403?'服务器转发认证失败，请房主检查 MediaMTX 的认证配置':response.status===404?'服务器转发地址或端口不正确，未找到 WHIP 推流接口，请房主检查转发设置':`服务器转发拒绝推流（HTTP ${response.status}），请检查 MediaMTX 配置`);
+          startupError=Error(response.status===401||response.status===403?'服务器转发认证失败，请联系服主检查 MediaMTX 的认证配置':response.status===404?'服务器转发地址或端口不正确，未找到 WHIP 推流接口，请联系服主检查转发设置':`服务器转发拒绝推流（HTTP ${response.status}），请检查 MediaMTX 配置`);
           await response.body?.cancel();res.writeHead(response.status).end(startupError.message);return;
         }
         if(req.method==='POST'&&(!response.headers.get('content-type')?.includes('application/sdp')||!response.headers.has('location'))){
-          await response.body?.cancel();startupError=Error('配置的转发地址未返回有效的 WHIP 会话，请房主检查 MediaMTX 地址和端口');res.writeHead(502).end(startupError.message);return;
+          await response.body?.cancel();startupError=Error('配置的转发地址未返回有效的 WHIP 会话，请联系服主检查 MediaMTX 地址和端口');res.writeHead(502).end(startupError.message);return;
         }
         const outgoing={};for(const key of ['content-type','etag','accept-patch'])if(response.headers.has(key))outgoing[key]=response.headers.get(key);
         if(response.headers.has('location')){
@@ -88,7 +88,7 @@ async function createRelayPublisher({relay,noTun,virtualIp,forwarder,pacerExe,on
         const bytes=await response.text();if(bytes.length>1024*1024)throw Error('服务器返回的数据过大');
         const text=response.headers.get('content-type')?.includes('application/sdp')?await sdp(bytes,true):bytes;
         res.writeHead(response.status,outgoing).end(text);
-      }catch{if(req.method==='POST'&&!closed)startupError||=Error('无法连接转发服务器，请房主检查转发地址、端口及 MediaMTX 是否运行');if(!res.headersSent)res.writeHead(502);res.end('服务器转发连接失败');}
+      }catch{if(req.method==='POST'&&!closed)startupError||=Error('无法连接转发服务器，请联系服主检查转发地址、端口及 MediaMTX 是否运行');if(!res.headersSent)res.writeHead(502);res.end('服务器转发连接失败');}
       finally{clearTimeout(timer);controllers.delete(controller);}
     });
     server.requestTimeout=20000;

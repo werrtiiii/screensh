@@ -177,7 +177,7 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
   async function makeChannelPassword(enabled, password) {
     if (typeof enabled !== 'boolean') throw new Error('无效的频道密码设置');
     if (!enabled) return null;
-    if (typeof password !== 'string' || !password.trim() || password.length > 128) throw new Error('频道密码需为1至128个字符，不能全为空格');
+    if (typeof password !== 'string' || !password.trim() || password.length > 128) throw new Error('频道密码需为 1 至 128 个字符，不能全为空格');
     const salt = randomBytes(16).toString('hex');
     return { salt, hash: (await derivePassword(password, salt, 32)).toString('hex') };
   }
@@ -189,7 +189,7 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
     if (!record || canSetChannelPassword({ key }, channel) || grants.get(channelId) === record.hash
       || returning?.channelId === channelId && returning.channelPasswordHash === record.hash) return;
     if (typeof password !== 'string' || !password.length) throw new Error('请输入频道密码');
-    if (password.length > 128) throw new Error('频道密码不能超过128个字符');
+    if (password.length > 128) throw new Error('频道密码不能超过 128 个字符');
     const ip = proxyaddr(socket.request, app.get('trust proxy fn')), now = Date.now();
     for (const [address, entry] of channelAttempts) if (entry.until <= now) channelAttempts.delete(address);
     const entry = channelAttempts.get(ip) || { count: 0, until: now + 60000 };
@@ -237,12 +237,12 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
   }
   function validateImage(value, label) {
     if (value === null || value === '') return null;
-    if (!isImageData(value)) throw new Error(`${label}必须是 PNG、JPEG、WebP 或 GIF，且不能大于2MB`);
+    if (!isImageData(value)) throw new Error(`${label}必须是 PNG、JPEG、WebP 或 GIF，且不能大于 2 MB`);
     return value;
   }
   async function checkAccess(socket, payload) {
     const name = payload?.userName;
-    if (typeof name !== 'string' || !name.trim() || name.trim().length > 20 || /[\x00-\x1f\x7f]/.test(name)) throw new Error('请填写有效名称（1至20个字符）');
+    if (typeof name !== 'string' || !name.trim() || name.trim().length > 20 || /[\x00-\x1f\x7f]/.test(name)) throw new Error('请填写有效名称（1 至 20 个字符）');
     const passwordRecord = saved.password;
     if (passwordRecord) {
       const now = Date.now(), ip = proxyaddr(socket.request, app.get('trust proxy fn'));
@@ -338,11 +338,11 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
     });
     handle('server-info', () => ({ protocol: 2, channelFeatures: 1, chatVersion: 1, serverId: saved.serverId, serverName: saved.serverName, passwordRequired: !!saved.password, appPresence: true, directRelayVersion:1, webShareSupported: true, publicUrl: saved.networkSettings.publicUrl || '' }));
     handle('get-network-settings',()=>{
-      if(role(requireMember().key)!=='host')throw Error('只有房主可以查看组网密码');
+      if(role(requireMember().key)!=='host')throw Error('只有服主可以查看组网密码');
       return {network:{...saved.networkSettings},enabled:saved.videoRelayEnabled};
     });
     handle('set-network-settings',payload=>{
-      if(role(requireMember().key)!=='host')throw Error('只有房主可以修改组网配置');
+      if(role(requireMember().key)!=='host')throw Error('只有服主可以修改组网配置');
       const networkSettings=normalizeNetwork(payload);
       const changed=networkSettings.name!==saved.networkSettings.name||networkSettings.secret!==saved.networkSettings.secret||networkSettings.dhcp!==saved.networkSettings.dhcp;
       const relayChanged=networkSettings.relayHost!==saved.networkSettings.relayHost||networkSettings.relayPort!==saved.networkSettings.relayPort||networkSettings.relayTransport!==(saved.networkSettings.relayTransport||'easytier')||networkSettings.relayUrl!==(saved.networkSettings.relayUrl||'');
@@ -351,7 +351,7 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
       publish();return {network:{...saved.networkSettings},videoRelay:relayStatus(),revision:saved.networkRevision};
     });
     handle('set-video-relay',async payload=>{
-      if(role(requireMember().key)!=='host')throw Error('只有房主可以设置服务器视频转发');
+      if(role(requireMember().key)!=='host')throw Error('只有服主可以设置服务器视频转发');
       if(typeof payload?.enabled!=='boolean')throw Error('无效的视频转发设置');
       persist({...saved,videoRelayEnabled:payload.enabled});
       if(!payload.enabled)for(const user of members.values())if(user.relaySession){user.isSharing=false;delete user.relaySession;}
@@ -453,14 +453,14 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
       await checkAccess(socket, payload);
       if (!socket.connected) throw new Error('连接已断开');
       if (saved.password !== accessPassword) throw new Error('服务器密码已变更，请重新连接');
-      if (saved.networkSettings.dhcp&&payload.networkRevision!==saved.networkRevision)throw Error('组网配置已变更或客户端版本过旧，请重新进入服务器');
+      if (saved.networkSettings.dhcp&&payload.networkRevision!==saved.networkRevision)throw Error('服务器网络设置已变更，请重新连接；仍失败请更新软件');
       if (members.has(socket.id)) throw new Error('已进入服务器');
       if (JSON.stringify(payload?.easytierPeers) !== JSON.stringify(saved.easytierPeers)) throw new Error('组网节点已变更或客户端版本过旧，请更新客户端后重新连接');
       if (!payload || typeof payload.userName !== 'string' || !payload.userName.trim() || payload.userName.trim().length > 20
         || /[\x00-\x1f\x7f]/.test(payload.userName) || typeof payload.virtualIp !== 'string' || !isIPv4(payload.virtualIp)
         || typeof payload.identity !== 'string' || !/^[a-f0-9]{64}$/.test(payload.identity)) throw new Error('请填写有效名称和连接信息');
-      if (members.size >= 100) throw new Error('服务器已满（最多100人）');
-      if (payload.voiceDeafened !== undefined && typeof payload.voiceDeafened !== 'boolean') throw new Error('无效的听筒状态');
+      if (members.size >= 100) throw new Error('服务器已满（最多 100 人）');
+      if (payload.voiceDeafened !== undefined && typeof payload.voiceDeafened !== 'boolean') throw new Error('无效的声音开关状态');
       if (Object.hasOwn(payload, 'channelId') && payload.channelId !== null && typeof payload.channelId !== 'string') throw new Error('无效的频道状态');
       const key = createHash('sha256').update(payload.identity).digest('hex');
       let channelId = 'main';
@@ -472,10 +472,10 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
       if (!socket.connected) throw new Error('连接已断开');
       if (saved.password !== accessPassword) throw new Error('服务器密码已变更，请重新连接');
       if (channelId !== null && !saved.channels.some(item => item.id === channelId)) throw new Error('频道不存在');
-      if (saved.networkSettings.dhcp&&payload.networkRevision!==saved.networkRevision)throw Error('组网配置已变更或客户端版本过旧，请重新进入服务器');
+      if (saved.networkSettings.dhcp&&payload.networkRevision!==saved.networkRevision)throw Error('服务器网络设置已变更，请重新连接；仍失败请更新软件');
       if (members.has(socket.id)) throw new Error('已进入服务器');
       previous = [...members.entries()].find(([, u]) => u.key === key);
-      if (members.size >= 100 && !previous) throw new Error('服务器已满（最多100人）');
+      if (members.size >= 100 && !previous) throw new Error('服务器已满（最多 100 人）');
       if (saved.networkSettings.relayHost && payload.virtualIp === saved.networkSettings.relayHost) throw new Error('此虚拟 IP 为服务器转发保留，请重新连接');
       if ([...members.values()].some(u => u.key!==key && u.virtualIp === payload.virtualIp) ||
         [...disconnectedMembers.values()].some(record=>record.user.key!==key && record.user.virtualIp===payload.virtualIp && directSharing.isSuspended(record.socketId)))
@@ -549,7 +549,7 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
       if (payload.enabled && !u.channelId) throw new Error('请先加入频道');
       if (payload.muted !== undefined && typeof payload.muted !== 'boolean') throw new Error('无效的麦克风状态');
       if (payload.accompaniment !== undefined && typeof payload.accompaniment !== 'boolean') throw new Error('无效的伴奏状态');
-      if (payload.deafened !== undefined && typeof payload.deafened !== 'boolean') throw new Error('无效的听筒状态');
+      if (payload.deafened !== undefined && typeof payload.deafened !== 'boolean') throw new Error('无效的声音开关状态');
       u.voiceEnabled = payload.enabled;
       if (payload.deafened !== undefined) u.voiceDeafened = payload.deafened;
       if (!payload.enabled) u.accompanimentActive = false;
@@ -586,42 +586,42 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
       io.to(payload.to).emit('voice-signal', { from: socket.id, data: payload.data }); return {};
     });
     handle('set-server-name', payload => {
-      if (role(requireMember().key) !== 'host') throw new Error('只有房主可以修改服务器名称');
+      if (role(requireMember().key) !== 'host') throw new Error('只有服主可以修改服务器名称');
       const name = payload?.name;
-      if (typeof name !== 'string' || !name.trim() || name.trim().length > 40 || /[\x00-\x1f\x7f]/.test(name)) throw new Error('服务器名称需为1至40个字符，不能包含控制字符');
+      if (typeof name !== 'string' || !name.trim() || name.trim().length > 40 || /[\x00-\x1f\x7f]/.test(name)) throw new Error('服务器名称需为 1 至 40 个字符，不能包含控制字符');
       persist({ ...saved, serverName: name.trim() }); publish(); return { serverName: saved.serverName };
     });
     handle('set-server-icon', payload => {
-      if (role(requireMember().key) !== 'host') throw new Error('只有房主可以设置服务器图标');
+      if (role(requireMember().key) !== 'host') throw new Error('只有服主可以设置服务器图标');
       const serverIcon = validateImage(payload?.icon, '服务器图标');
       persist({ ...saved, serverIcon }); publish(); return { serverIcon: imageRef(serverIcon) };
     });
     handle('set-server-peers', payload => {
-      if (role(requireMember().key) !== 'host') throw new Error('只有房主可以修改组网节点');
+      if (role(requireMember().key) !== 'host') throw new Error('只有服主可以修改组网节点');
       const easytierPeers = normalizePeers(payload?.peers);
       persist({ ...saved, easytierPeers }); publish(); return { easytierPeers };
     });
     handle('set-server-password', async payload => {
-      if (role(requireMember().key) !== 'host') throw new Error('只有房主可以设置服务器密码');
+      if (role(requireMember().key) !== 'host') throw new Error('只有服主可以设置服务器密码');
       if (typeof payload?.enabled !== 'boolean') throw new Error('无效的密码设置');
       let password = null;
       if (payload.enabled) {
-        if (typeof payload.password !== 'string' || !payload.password.trim() || payload.password.length > 128) throw new Error('密码需为1至128个字符，不能全为空格');
+        if (typeof payload.password !== 'string' || !payload.password.trim() || payload.password.length > 128) throw new Error('密码需为 1 至 128 个字符，不能全为空格');
         const salt = randomBytes(16).toString('hex');
         password = { salt, hash: (await derivePassword(payload.password, salt, 32)).toString('hex') };
       }
-      if (role(requireMember().key) !== 'host') throw new Error('房主连接已失效');
+      if (role(requireMember().key) !== 'host') throw new Error('服主连接已失效');
       persist({ ...saved, password }); publish(); return {};
     });
     handle('create-channel', async payload => {
       const actor = requireMember();
       if (payload?.temporary !== undefined && typeof payload.temporary !== 'boolean') throw new Error('无效的频道类型');
       const temporary = payload?.temporary === true;
-      if (!temporary && role(actor.key) === 'member') throw new Error('只有房主和管理员可以创建持久频道');
+      if (!temporary && role(actor.key) === 'member') throw new Error('只有服主和管理员可以创建持久频道');
       const name = payload?.name;
-      if (typeof name !== 'string' || !name.trim() || name.trim().length > 30 || /[\x00-\x1f\x7f]/.test(name)) throw new Error('频道名称需为1至30个字符');
+      if (typeof name !== 'string' || !name.trim() || name.trim().length > 30 || /[\x00-\x1f\x7f]/.test(name)) throw new Error('频道名称需为 1 至 30 个字符');
       if (saved.channels.some(c => c.name === name.trim())) throw new Error('频道名称已存在');
-      if (saved.channels.length + pendingChannelCreates >= 50) throw new Error('最多创建50个频道');
+      if (saved.channels.length + pendingChannelCreates >= 50) throw new Error('最多创建 50 个频道');
       const icon = validateImage(payload?.icon ?? null, '频道图标');
       pendingChannelCreates++;
       try {
@@ -651,30 +651,30 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
       return {};
     });
     handle('set-channel-voice-bitrate', payload => {
-      if (role(requireMember().key) === 'member') throw new Error('只有房主和管理员可以设置频道语音码率');
+      if (role(requireMember().key) === 'member') throw new Error('只有服主和管理员可以设置频道语音码率');
       if (!saved.channels.some(channel => channel.id === payload?.channelId)) throw new Error('频道不存在');
-      if (![24, 32, 64, 96].includes(payload?.bitrate)) throw new Error('语音码率只能为24、32、64或96 kbps');
+      if (![24, 32, 64, 96].includes(payload?.bitrate)) throw new Error('语音码率只能为 24、32、64 或 96 kbps');
       persist({ ...saved, channels: saved.channels.map(channel => channel.id === payload.channelId ? { ...channel, voiceBitrate: payload.bitrate } : channel) });
       publish(); return {};
     });
     handle('rename-channel', payload => {
-      if (role(requireMember().key) === 'member') throw new Error('只有房主和管理员可以修改频道名称');
+      if (role(requireMember().key) === 'member') throw new Error('只有服主和管理员可以修改频道名称');
       if (!saved.channels.some(channel => channel.id === payload?.channelId)) throw new Error('频道不存在');
       const name = payload?.name;
-      if (typeof name !== 'string' || !name.trim() || name.trim().length > 30 || /[\x00-\x1f\x7f]/.test(name)) throw new Error('频道名称需为1至30个字符');
+      if (typeof name !== 'string' || !name.trim() || name.trim().length > 30 || /[\x00-\x1f\x7f]/.test(name)) throw new Error('频道名称需为 1 至 30 个字符');
       if (saved.channels.some(channel => channel.id !== payload.channelId && channel.name === name.trim())) throw new Error('频道名称已存在');
       persist({ ...saved, channels: saved.channels.map(channel => channel.id === payload.channelId ? { ...channel, name: name.trim() } : channel) });
       publish(); return {};
     });
     handle('set-channel-icon', payload => {
-      if (role(requireMember().key) === 'member') throw new Error('只有房主和管理员可以设置频道图标');
+      if (role(requireMember().key) === 'member') throw new Error('只有服主和管理员可以设置频道图标');
       if (!saved.channels.some(channel => channel.id === payload?.channelId)) throw new Error('频道不存在');
       const icon = validateImage(payload?.icon, '频道图标');
       persist({ ...saved, channels: saved.channels.map(channel => channel.id === payload.channelId ? { ...channel, icon } : channel) });
       publish(); return {};
     });
     handle('delete-channel', payload => {
-      if (role(requireMember().key) === 'member') throw new Error('只有房主和管理员可以删除频道');
+      if (role(requireMember().key) === 'member') throw new Error('只有服主和管理员可以删除频道');
       const id = payload?.channelId;
       if (id === 'main') throw new Error('主频道不能删除');
       if (!saved.channels.some(c => c.id === id)) throw new Error('频道不存在');
@@ -715,7 +715,7 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
       return {};
     });
     handle('set-admin', payload => {
-      if (role(requireMember().key) !== 'host') throw new Error('只有房主可以设置管理员');
+      if (role(requireMember().key) !== 'host') throw new Error('只有服主可以设置管理员');
       const key = payload?.memberId ? Object.entries(saved.memberHistory).find(([, record]) => record.id === payload.memberId)?.[0] : members.get(payload?.socketId)?.key;
       if (!key || key === saved.owner || typeof payload.enabled !== 'boolean') throw new Error('无效的管理员设置');
       const admins = saved.admins.filter(k => k !== key);
@@ -805,7 +805,7 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
 }
 if (require.main === module) {
   const { server,io,stopMediaRelay } = createSignalingServer({ stateFile: process.env.SCREENSH_STATE_FILE || path.join(__dirname, 'data', 'server-state.json') });
-  server.listen(process.env.PORT || 31012, () => console.log('ScreenSh 频道服务器运行于端口 ' + server.address().port));
+  server.listen(process.env.PORT || 31012, () => console.log('ScreenSh 服务器运行于端口 ' + server.address().port));
   let stopping=false;
   const shutdown=async()=>{if(stopping)return;stopping=true;await stopMediaRelay();io.close(()=>process.exit(0));};
   process.on('SIGTERM',()=>void shutdown());process.on('SIGINT',()=>void shutdown());

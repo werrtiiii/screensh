@@ -55,5 +55,5 @@ test('server-wide chat includes members outside channels, excludes outsiders, an
   assert.equal((await request(member,'chat-image',{id:uploaded.message.id})).data,large);
   const oversized=Buffer.concat([bytes,Buffer.from([0])]);
   const rejected=await request(host,'chat-send',payload('too large','data:image/png;base64,'+oversized.toString('base64')));
-  assert.equal(rejected.ok,false);assert.match(rejected.message,/20MB/);
+  assert.equal(rejected.ok,false);assert.match(rejected.message,/20 MB/);
 });

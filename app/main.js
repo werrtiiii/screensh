@@ -281,7 +281,7 @@ function createWindow() {
 
 ipcMain.handle('start-easytier', async (_event, roomId, configuredPeers, network) => {
   if (runtimeLeave) await runtimeLeave;
-  if (typeof roomId !== 'string' || !/^[\p{L}\p{N}_-]{1,64}$/u.test(roomId)) throw new Error('房间号仅支持1至64位字母、数字、下划线和连字符');
+  if (typeof roomId !== 'string' || !/^[\p{L}\p{N}_-]{1,64}$/u.test(roomId)) throw new Error('房间号仅支持 1 至 64 位字母、数字、下划线和连字符');
   const { normalizePeers } = await import('./renderer/easytier-peers.mjs');
   const peers = normalizePeers(configuredPeers);
   const networkConfig=require('./main/network-config.cjs').normalizeClientNetwork(roomId,network);
@@ -303,8 +303,11 @@ ipcMain.handle('start-easytier', async (_event, roomId, configuredPeers, network
   // The UDP-buffer diagnostic build is validated for no-TUN forwarding only.
   // Keep TUN on the original core and its existing Wintun loading behavior.
   const exe = resource(advancedConfig.noTun?'easytier-core-no-tun.exe':'easytier-core.exe');
-  if (!fs.existsSync(exe)) throw new Error('缺少当前模式所需的 EasyTier 核心，请重新安装客户端');
-  if (!advancedConfig.noTun&&!fs.existsSync(resource('wintun.dll'))) throw new Error('缺少 Wintun：请把匹配 Windows x64 的 wintun.dll 放到 app/res 目录');
+  if (!fs.existsSync(exe)) throw new Error('缺少当前模式所需的 EasyTier 组件，请重新安装软件');
+  if (!advancedConfig.noTun&&!fs.existsSync(resource('wintun.dll'))) {
+    console.warn('[EasyTier] 缺少 Wintun：未在 app/res 找到 wintun.dll');
+    throw new Error('缺少虚拟网卡组件，请重新安装软件');
+  }
   try {
     easytierRpc={portal:await allocateRpcPortal(),instance:'screensh-'+randomUUID(),noTun:advancedConfig.noTun,virtualIp:ip};
     const context = easytierRpc;
@@ -342,7 +345,7 @@ ipcMain.handle('start-easytier', async (_event, roomId, configuredPeers, network
     easytierRpc=null;
     console.error('[EasyTier startup]', error);
     if (/Failed to create adapter|Access is denied|拒绝访问/i.test(error.message)) {
-      throw new Error('EasyTier 无法创建虚拟网卡。请完全退出客户端，右键选择“以管理员身份运行”后重试。');
+      throw new Error('EasyTier 无法创建虚拟网卡，请完全退出软件，右键选择“以管理员身份运行”后重试');
     }
     throw error;
   }
@@ -522,7 +525,7 @@ ipcMain.handle('start-sharing', async (event, config) => {
   if (shareStop && config.directPeer) throw Error('共享正在停止');
   if (shareStop) await shareStop;
   if (runtimeLeave || quitting) throw new Error('正在退出，请稍候');
-  if (!virtualIp) throw new Error('请先加入房间');
+  if (!virtualIp) throw new Error('请先连接服务器');
   if (shareStart || obs.outputs.has('main') || (!config.directPeer && externalObs.active)) throw new Error('共享正在启动或已启动');
   if (config.directPrepare && config.sourceType === 'obs') {
     if (directOutputs?.active) throw Error('请先停止直连共享');

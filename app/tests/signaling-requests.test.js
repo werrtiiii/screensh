@@ -25,6 +25,6 @@ test('unexpected network disconnect differs from a genuine connected-server time
 test('successful responses and server validation errors retain their original result',async()=>{
   const f=fixture(),success=f.request('server-info');f.connection.ack(null,{ok:true,serverName:'Server'});
   assert.equal((await success).serverName,'Server');assert.equal(f.connection.listenerCount('disconnect'),0);
-  const rejected=f.request('create-channel');f.connection.ack(null,{ok:false,message:'只有房主和管理员可以创建频道'});
-  await assert.rejects(rejected,/只有房主和管理员/);assert.equal(f.connection.listenerCount('disconnect'),0);
+  const rejected=f.request('create-channel');f.connection.ack(null,{ok:false,message:'只有服主和管理员可以创建频道'});
+  await assert.rejects(rejected,/只有服主和管理员/);assert.equal(f.connection.listenerCount('disconnect'),0);
 });

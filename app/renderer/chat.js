@@ -254,12 +254,12 @@ export function initChat({state,getSocket,requestServer}) {
       const media=document.createElement('div');media.className='chat-message-media'+(attachments.length>1?' chat-message-media-multiple':'');
       attachments.forEach((attachment,position)=>{const index=message.attachments?.length>1?position:undefined;
         if(attachment.kind==='image'){const image=document.createElement('img');image.className='chat-message-image';image.alt=attachment.name;image.dataset.messageId=message.id;if(index!==undefined)image.dataset.attachmentIndex=index;image.loading='lazy';image.onclick=()=>imageDialog(image);media.append(image);observer.observe(image);}
-        else{const item=document.createElement('div');item.className='chat-message-file';if(/\.mp4$/i.test(attachment.name)){const preview=videos.preview({...message,file:attachment,attachmentIndex:index});item.append(preview);observer.observe(preview);}const button=document.createElement('button');button.type='button';button.className='chat-file';button.textContent='↧ '+attachment.name+' · '+sizeLabel(attachment.bytes);button.onclick=async()=>{try{const result=await requestServer('chat-download',{id:message.id,index});const url=new URL(result.path,getSocket().io.uri);await window.electronAPI.downloadChatFile(url.href);}catch(error){toast(error.message,'error');}};item.append(button);media.append(item);}
+        else{const item=document.createElement('div');item.className='chat-message-file';if(/\.mp4$/i.test(attachment.name)){const preview=videos.preview({...message,file:attachment,attachmentIndex:index});item.append(preview);observer.observe(preview);}const button=document.createElement('button');button.type='button';button.className='chat-file';button.textContent='↧ '+attachment.name+' · '+sizeLabel(attachment.bytes);button.onclick=async()=>{try{const result=await requestServer('chat-download',{id:message.id,index});const url=new URL(result.path,getSocket().io.uri);await window.electronAPI.downloadChatFile(url.href);}catch(error){if(error?.code!=='REQUEST_CANCELLED')toast(error.message,'error');}};item.append(button);media.append(item);}
       });if(attachments.length)main.append(media);
       node.oncontextmenu=event=>{const rank={host:2,admin:1,member:0},target=context?.members?.find(item=>item.memberId===message.authorId),mine=context?.meId===message.authorId;
         // Only the server's clock can determine whether the recall window has expired.
         const allowed=context?.myRole==='host'||mine||(rank[context?.myRole]??0)>(rank[target?.role||'member']??0);
-        showContextMenu(event,allowed?[{label:'撤回消息',run:async()=>{try{onRecall(await requestServer('chat-recall',{id:message.id}));}catch(error){toast(error.message,'error');}}}]:[]);};
+        showContextMenu(event,allowed?[{label:'撤回消息',run:async()=>{try{onRecall(await requestServer('chat-recall',{id:message.id}));}catch(error){if(error?.code!=='REQUEST_CANCELLED')toast(error.message,'error');}}}]:[]);};
       node.append(avatar,main);nodes.set(message.id,node);queueMicrotask(()=>void paintAvatar(avatar,message));
     }
     const ordered=[...messages.values()].sort((a,b)=>a.sequence-b.sequence);
@@ -319,7 +319,7 @@ export function initChat({state,getSocket,requestServer}) {
   $('#chatLoadOlder').onclick=()=>void loadHistory(true);
   async function choose(file,token) {
     if(token!==generation)return;
-    if(!file)return;if(draft.length>=32)return toast('每条消息最多32个附件','error');if(serverLimit&&file.size+2048>serverLimit*1048576)return toast('文件超过服务器聊天存储上限','error');
+    if(!file)return;if(draft.length>=32)return toast('每条消息最多 32 个附件','error');if(serverLimit&&file.size+2048>serverLimit*1048576)return toast('文件超过服务器聊天存储上限','error');
     try{const type=chatImageType(new Uint8Array(await file.slice(0,16).arrayBuffer()));if(token!==generation)return;
       if(!type||file.size>20*1048576){draftChanged([...draft,{name:file.name||'文件',file}]);return;}
       const extension=type==='image/jpeg'?'jpg':type.slice(6),name=(file.name||'图片').replace(/\.[^./\\]+$/,'')+'.'+extension;
@@ -417,7 +417,7 @@ export function initChat({state,getSocket,requestServer}) {
     try{
       await selectionQueue;if(token!==generation||!context)return;
       const text=input.value,images=[...draft];if(!text.trim()&&!images.length)return;
-      if(images.length>serverMaxAttachments)throw Error('当前服务器不支持这么多附件，请更新服务端；每条消息最多32个附件');
+      if(images.length>serverMaxAttachments)throw Error('当前服务器不支持这么多附件，请联系服主更新服务器；每条消息最多 32 个附件');
       if(serverLimit&&images.reduce((sum,image)=>sum+image.file.size,2048+text.length*4)>serverLimit*1048576)throw Error('这条消息超过服务器聊天存储上限');
       if(!pendingSend||pendingSend.text!==text||pendingSend.images.length!==images.length||images.some((image,index)=>image!==pendingSend.images[index]))pendingSend={clientId:crypto.randomUUID(),text,images};
       const payload={clientId:pendingSend.clientId,text};
@@ -470,8 +470,8 @@ export function initChat({state,getSocket,requestServer}) {
     }finally{if(activeUpload===task)activeUpload=null;if(token===generation){$('#chatSend').disabled=false;$('#chatCancelUpload').classList.add('hidden');}}
   };
   $('#serverChatSettingsForm').oninput=()=>{settingsDirty=true;};
-  $('#serverChatSettingsForm').onsubmit=async event=>{event.preventDefault();try{const info=await requestServer('chat-settings',{days:Number($('#serverChatDays').value),maxMB:Number($('#serverChatMB').value)});settingsDirty=false;updateInfo(info);}catch(error){toast(error.message,'error');}};
-  $('#serverChatClear').onclick=async()=>{const server=context?.serverId;if(!server||!await confirmClear('清除服务器保存的全部聊天记录和图片？用户本地已保存的记录不受影响。')||context?.serverId!==server)return;try{onReset(await requestServer('chat-clear'));}catch(error){toast(error.message,'error');}};
+  $('#serverChatSettingsForm').onsubmit=async event=>{event.preventDefault();try{const info=await requestServer('chat-settings',{days:Number($('#serverChatDays').value),maxMB:Number($('#serverChatMB').value)});settingsDirty=false;updateInfo(info);}catch(error){if(error?.code!=='REQUEST_CANCELLED')toast(error.message,'error');}};
+  $('#serverChatClear').onclick=async()=>{const server=context?.serverId;if(!server||!await confirmClear('清除服务器保存的全部聊天记录和图片？用户本地已保存的记录不受影响。')||context?.serverId!==server)return;try{onReset(await requestServer('chat-clear'));}catch(error){if(error?.code!=='REQUEST_CANCELLED')toast(error.message,'error');}};
   async function refreshLocal() {
     const settings=chatCacheSettings();$('#chatCacheEnabled').checked=settings.enabled;$('#chatCacheDays').value=settings.days;$('#chatCacheMB').value=settings.maxMB;
     try{const servers=await chatCacheUsage();const target=$('#chatCacheServers');target.replaceChildren();for(const item of servers){const row=document.createElement('div');row.className='chat-cache-server';const name=document.createElement('span');name.textContent=item.name;const detail=document.createElement('small');detail.textContent=`${item.count} 条 · 约 ${sizeLabel(item.bytes)}`;name.append(detail);const button=document.createElement('button');button.type='button';button.className='btn btn-outline btn-sm';button.textContent='清除';button.onclick=async()=>{if(await confirmClear('仅清除本机保存的“'+item.name+'”聊天记录？服务器上的记录不受影响。')){await cache(clearChatCache(item.serverId));await refreshLocal();}};row.append(name,button);target.append(row);}}catch(error){console.error(error);}

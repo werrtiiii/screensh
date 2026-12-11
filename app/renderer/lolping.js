@@ -34,7 +34,7 @@ export function syncLolPing(supported) {
     if (token !== generation) return;
     $('#lolPingEnabled').checked = !!data?.config.enabled;
     statusText(enabled ? '已启用' : '未启用');
-  })().catch(error => { if (token === generation) { statusText(error.message); syncingKey = null; } });
+  })().catch(error => { if (token === generation) { if (error?.code !== 'REQUEST_CANCELLED') statusText(error.message); syncingKey = null; } });
 }
 export function stopLolPing() {
   const token = ++generation; syncingKey = null;

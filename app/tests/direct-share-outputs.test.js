@@ -31,7 +31,7 @@ test('a stalled shared encoder is reopened and then falls back to software H264'
   await start('d');
   assert.deepEqual(encoders,['nvenc','nvenc','nvenc','x264']);
   await waitForStall();
-  await assert.rejects(start('e'),/恢复次数/);
+  await assert.rejects(start('e'),/画面编码多次失败，共享已停止，请重新共享/);
   await outputs.stop();
   await start('f');
   assert.equal(encoders.at(-1),'nvenc');

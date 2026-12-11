@@ -121,7 +121,7 @@ export function updateUserList(users, allMembers = users) {
     window.channelVoice?.decorate(card, u, isMe);
     if (isMe && state.channelId) {
       const exit = document.createElement('button'); exit.type = 'button'; exit.id = 'btnLeaveChannel'; exit.className = 'card-exit-channel';
-      exit.title = '退出'; exit.setAttribute('aria-label', '退出频道'); exit.disabled = state.switchingChannel || state.leaving;
+      exit.title = '退出频道'; exit.setAttribute('aria-label', '退出频道'); exit.disabled = state.switchingChannel || state.leaving;
       exit.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 7l5 5-5 5M9 12h11"/></svg>';
       exit.onclick = () => void switchChannel(null);
       let row = card.querySelector('.card-voice-row');
@@ -157,7 +157,7 @@ function renderChannels(users) {
     section.className = 'channel-section'; section.dataset.channelId = channel.id;
     const button = document.createElement('button');
     button.className = 'btn btn-outline btn-sm channel-button' + (channel.id === state.channelId ? ' active' : '');
-    button.innerHTML = `${channelIconMarkup(channel.icon)}<span class="channel-name">${escapeHtml(channel.name)}</span>${channel.passwordRequired ? '<span class="channel-lock" title="需要频道密码" aria-label="频道已设置密码"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg></span>' : ''}`;
+    button.innerHTML = `${channelIconMarkup(channel.icon)}<span class="channel-name">${escapeHtml(channel.name)}</span>${channel.passwordRequired ? '<span class="channel-lock" title="需要频道密码" aria-label="需要频道密码"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg></span>' : ''}`;
     if (channel.temporary) {
       const marker = document.createElement('span'); marker.className = 'channel-temporary'; marker.setAttribute('aria-label', '临时频道');
       marker.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h10v4l-5 5 5 5v4H7v-4l5-5-5-5V3zM10 6h4M10 18h4"/></svg>';
@@ -186,7 +186,7 @@ function renderChannels(users) {
         row.innerHTML = `<span class="member-avatar default-avatar" aria-hidden="true">👤${user.avatar ? `<img data-avatar-source="${escapeHtml(user.avatar)}" alt="" onerror="this.remove()" />` : ''}</span><span class="channel-member-name">${escapeHtml(user.name)}</span>`;
         const indicators = document.createElement('span'); indicators.className = 'channel-member-status';
         if (user.voiceMuted || user.microphoneMuted || !user.voiceEnabled) indicators.innerHTML += `<span class="remote-mic-muted" title="${user.voiceMuted ? '已被禁言' : '麦克风已关闭'}" aria-label="${user.voiceMuted ? '已被禁言' : '麦克风已关闭'}">${voiceIcon('mute', true)}</span>`;
-        if (user.voiceDeafened) indicators.innerHTML += `<span class="remote-headphones-off" title="已关闭听筒" aria-label="已关闭听筒">${voiceIcon('deafen', true)}</span>`;
+        if (user.voiceDeafened) indicators.innerHTML += `<span class="remote-headphones-off" title="已关闭声音" aria-label="已关闭声音">${voiceIcon('deafen', true)}</span>`;
         row.append(indicators);
         row.oncontextmenu = event => showContextMenu(event, memberActions(user, users));
         memberList.append(row);
@@ -221,12 +221,12 @@ export async function switchChannel(channelId) {
     await window.channelVoice?.stop();
     $('#screenPicker').classList.add('hidden');
     applyServerState(await requestServer('switch-channel', { channelId }));
-  } catch (error) { toast(error.message, 'error'); }
+  } catch (error) { if (error?.code !== 'REQUEST_CANCELLED') toast(error.message, 'error'); }
   finally { state.switchingChannel = false; window.channelVoice?.sync(); syncLolPing(); renderChannels(state.serverUsers); updateSharingUI(state.isSharing); }
 }
 
 async function perform(event, payload) {
-  try { await requestServer(event, payload); } catch (error) { toast(error.message, 'error'); }
+  try { await requestServer(event, payload); } catch (error) { if (error?.code !== 'REQUEST_CANCELLED') toast(error.message, 'error'); }
 }
 let bitrateChannelId = null;
 function openChannelBitrate(channelId) {
@@ -296,7 +296,7 @@ async function editChannelPassword(channelId) {
   const answer = await requestPassword({ channel: true, settings: true, enabled: !!channel.passwordRequired, connection: socket });
   if (!answer) return;
   try { await requestServer('set-channel-password', { channelId, ...answer }); }
-  catch (error) { toast(error.message, 'error'); }
+  catch (error) { if (error?.code !== 'REQUEST_CANCELLED') toast(error.message, 'error'); }
 }
 function resetChannelPasswordFields() {
   $('#channelPasswordEnabled').checked = false;
@@ -330,10 +330,10 @@ $('#channelIconInput').addEventListener('change', async event => {
   const file = event.target.files?.[0]; if (!file) return;
   const revision = ++channelIconRevision; channelIconBusy = true; $('#btnCreateChannel').disabled = true;
   try {
-    if (file.size > MAX_IMAGE_BYTES || !/^image\/(png|jpeg|webp|gif)$/.test(file.type)) throw new Error('请选择不大于2MB的 PNG、JPEG、WebP 或 GIF 图片');
+    if (file.size > MAX_IMAGE_BYTES || !/^image\/(png|jpeg|webp|gif)$/.test(file.type)) throw new Error('请选择不大于 2 MB 的 PNG、JPEG、WebP 或 GIF 图片');
     const data = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = () => reject(new Error('图片读取失败')); reader.readAsDataURL(file); });
     if (revision !== channelIconRevision || $('#channelDialog').classList.contains('hidden')) return;
-    if (!isImageData(data)) throw new Error('图片无效或大于2MB');
+    if (!isImageData(data)) throw new Error('图片无效或大于 2 MB');
     draftChannelIcon = data; $('#channelIconPreview').innerHTML = channelIconMarkup(data);
   } catch (error) { if (revision === channelIconRevision) toast(error.message, 'error'); }
   finally { if (revision === channelIconRevision) { channelIconBusy = false; $('#btnCreateChannel').disabled = false; } }
@@ -348,7 +348,7 @@ $('#btnServerPassword').addEventListener('click', async () => {
     if (!answer) return;
     await requestServer('set-server-password', answer);
     toast(answer.enabled ? '服务器密码已更新' : '服务器密码已取消', 'success');
-  } catch (error) { toast(error.message, 'error'); }
+  } catch (error) { if (error?.code !== 'REQUEST_CANCELLED') toast(error.message, 'error'); }
   finally { button.disabled = false; }
 });
 
@@ -369,7 +369,7 @@ $('#createChannelForm').addEventListener('submit', async event => {
     resetChannelPasswordFields();
     $('#channelNameInput').value = ''; $('#channelDialog').classList.add('hidden'); $('#btnAddChannel').focus();
   }
-  catch (error) { toast(error.message, 'error'); }
+  catch (error) { if (error?.code !== 'REQUEST_CANCELLED') toast(error.message, 'error'); }
   finally { $('#btnCreateChannel').disabled = false; }
 });
 
@@ -432,7 +432,7 @@ export async function leaveRoom() {
     $('#btnRetryCleanup').classList.add('hidden');
   } catch (error) {
     state.runtimeCleanupFailed = true;
-    const message = `服务器连接已断开，但本机资源清理未完成：${error.message}`;
+    const message = `已断开服务器，但部分功能未能关闭，请点“重试清理”：${error.message}`;
     $('#runtimeCleanupStatus').textContent = message;
     $('#runtimeCleanupStatus').classList.remove('hidden');
     $('#btnRetryCleanup').classList.remove('hidden');

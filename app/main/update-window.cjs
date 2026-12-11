@@ -22,7 +22,7 @@ function createUpdateWindow({BrowserWindow,ipcMain,updates,enter,install,quit,ca
       if(alive(context)&&error?.name!=='CancellationError'){
         if(context.installing){
           console.error('[Update installation]',error);
-          error=Error('安装失败，请重试。');
+          error=Error('安装失败，请重试');
         }
         updates.reportFailure(error);send(updates.get());
       }

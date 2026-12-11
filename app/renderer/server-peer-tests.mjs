@@ -30,7 +30,7 @@ export function initServerPeerTests(api) {
           if(!active(token))break;
           if(result?.peer!==peer||!Number.isFinite(result.elapsedMs)||result.elapsedMs<0)throw Error('节点返回的测试结果无效');
           row.dataset.state='success';status.textContent=`握手成功 · ${Math.round(result.elapsedMs)} ms`;
-        } catch(error){if(!active(token))break;row.dataset.state='error';status.textContent=(error.message||'节点连接失败').replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'');}
+        } catch(error){if(!active(token))break;row.dataset.state='error';status.textContent=error.message||'节点连接失败';}
       }
     } finally {busy=false;button.disabled=false;button.textContent='重新测试';}
   };
