@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {ObsWebSocket}=require('./obs-websocket.cjs');
+const {watchObsHdrReference}=require('./obs-hdr-reference.cjs');
 const {randomUUID}=require('node:crypto');
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 class ExternalObs {
@@ -88,9 +89,9 @@ class ExternalObs {
     }this.deleteRecovery(client.port);
   }
   isOurs(settings,url){return settings.streamServiceType==='whip_custom'&&settings.streamServiceSettings?.server===url;}
-  start(url){
+  start(url,{onHdrReference}={}){
     if(this.entry)throw Error('外部 OBS 共享尚未结束');
-    const entry=this.entry={id:randomUUID(),url,credentials:this.getCredentials(),cancelled:false,stopping:false};
+    const entry=this.entry={id:randomUUID(),url,onHdrReference,credentials:this.getCredentials(),cancelled:false,stopping:false};
     entry.start=this.startEntry(entry);return entry.start;
   }
   async startEntry(entry){
@@ -104,6 +105,7 @@ class ExternalObs {
     const ended=message=>{if(!entry.started||entry.stopping||this.entry!==entry||entry.reported)return;entry.reported=true;this.onEnded({message,sessionId:entry.id});};
     client.on('disconnected',()=>ended('OBS 连接中断，共享已结束。如 OBS 仍在推流，请在 OBS 中停止。'));
     client.on('event',event=>{if(event?.eventType==='StreamStateChanged'&&event.eventData?.outputState==='OBS_WEBSOCKET_OUTPUT_STOPPED')ended('OBS 已停止推流');});
+    if(entry.onHdrReference)entry.stopHdrWatch=watchObsHdrReference(client,entry.onHdrReference);
     entry.attempted=true;await client.call('StartStream');check();entry.started=true;
     return {width:video.outputWidth,height:video.outputHeight,externalObs:true,externalObsSessionId:entry.id};
   }
@@ -111,7 +113,7 @@ class ExternalObs {
     const entry=this.entry;if(!entry)return Promise.resolve();if(entry.stop)return entry.stop;
     entry.cancelled=true;entry.stopping=true;
     entry.stop=(async()=>{
-      await entry.start.catch(()=>{});let client=entry.client;
+      await entry.start.catch(()=>{});entry.stopHdrWatch?.();let client=entry.client;
       try{
         if(!entry.changed)return;
         if(!client.ready){client.close();client=entry.client=this.clientFactory(entry.credentials);try{await client.connect();}catch{this.setRecovery(entry.credentials.port,{url:entry.url,original:entry.original});return;}}

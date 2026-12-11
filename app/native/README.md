@@ -32,6 +32,12 @@ rtc_enable_protobuf = false
 
 运行直连延迟集成测试时，设置 `SCREENSH_TRACE=1` 可输出逐帧诊断。用 OBS `source_dts_us` 匹配时间最接近的 WGC `video_ns`，再用 PTS 关联 NVENC 和 WHIP。`first_rtp_send` 记录限速队列把该帧首个 RTP 包交给传输层的时刻。用 RTP 时间戳关联接收端组帧和 FFmpeg 输出，再用 `frame_id` 关联 Electron 向合成器提交画面的时刻。分机测试计算发送到组帧的单向耗时时需要同步两台机器的时钟。若需要测量显示器实际出光时间，需另行使用相机或光电传感器。
 
+## 外部 OBS 的 HDR 亮度
+
+OBS 按绝对亮度采集 HDR 桌面，接收端需要知道主播的 SDR 白点才能还原亮度。客户端通过 OBS WebSocket 只读查询当前场景中面积最大的显示器采集，`screensh-direct-publisher.exe` 每秒读取该显示器的 Windows SDR 白点，再写入码流（HEVC user data SEI、AV1 T.35 元数据，格式见 `hdr-tone-map.hpp`）。旧版接收端会忽略该元数据。码流中没有白点时，接收端使用 203 尼特。
+
+修改色调映射后，从 `app` 运行 `node tests/integration/check-hdr-tone-map.cjs`。脚本用 10-bit PQ 和 HLG 色块码流检查 GPU、读回和软件解码三条路径，`--decoder` 可指定旧版 `direct-decoder.cpp` 输出对照数据。`SCREENSH_VERIFY_HDR_LUMA=1` 会输出接收端实际使用的白点和亮度统计。
+
 ## 本机原始画面
 
 `npm run build:obs-scene-preview` 将插件编译到随包 OBS 的插件目录。观看自己的内置共享时，开启「原始画面」会订阅 OBS 已渲染的场景纹理，经 Electron 共享纹理桥送入同一个视频轨道播放器。本机订阅与远端编码输出共用采集场景，各自独立结束。原始预览使用 D3D11 共享纹理。

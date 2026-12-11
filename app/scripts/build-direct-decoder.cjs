@@ -11,6 +11,7 @@ const headers = path.join(sdk, `ffmpeg-${version}`);
 const obs = path.join(app, '../obs-studio-node');
 const output = path.join(app, 'res', 'screensh-direct-decoder.exe');
 const source = path.join(app, 'native', 'direct-decoder.cpp');
+const toneMapSource = path.join(app, 'native', 'hdr-tone-map.hpp');
 const textureSource = path.join(app, 'native', 'shared-texture-handle.cpp');
 const textureAddon = path.join(app, 'res', 'screensh-shared-texture.node');
 const libraries = ['avcodec-61.dll', 'avutil-59.dll'].map(name => path.join(obs, name));
@@ -18,7 +19,7 @@ const digest = '733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
 
 async function build() {
   if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('Windows x64 required');
-  const inputs = [source, textureSource, __filename, ...libraries];
+  const inputs = [source, toneMapSource, textureSource, __filename, ...libraries];
   if ([output,textureAddon].every(binary=>fs.existsSync(binary) &&
     inputs.every(file=>fs.statSync(file).mtimeMs<=fs.statSync(binary).mtimeMs))) return;
   fs.mkdirSync(sdk, { recursive:true });
@@ -38,7 +39,7 @@ async function build() {
   const compiler = candidates.find(exe => spawnSync(exe, ['--version'], { stdio:'ignore', windowsHide:true }).status === 0);
   if (!compiler) throw Error('Install MinGW-w64 to build the direct decoder');
   const pending = output + '.tmp';
-  const result = spawnSync(compiler, ['-std=c++17', '-O2', '-static', '-I', headers, source, ...libraries, '-ldxguid', '-o', pending], { stdio:'inherit' });
+  const result = spawnSync(compiler, ['-std=c++17', '-O2', '-static', '-D_WIN32_WINNT=0x0A00', '-I', headers, source, ...libraries, '-ldxguid', '-o', pending], { stdio:'inherit' });
   if (result.status !== 0) throw result.error || Error('Direct decoder build failed');
   fs.renameSync(pending, output);
   const addon = spawnSync(compiler, ['-std=c++17','-O2','-shared','-static','-DNAPI_VERSION=6',

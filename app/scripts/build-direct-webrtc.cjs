@@ -61,6 +61,7 @@ function build() {
     ['direct-webrtc-publisher.cpp', 'direct-webrtc-publisher.cpp'],
     ['direct-udp-fec.hpp', 'direct-udp-fec.hpp'],
     ['direct-decoder.cpp', 'direct-decoder.cpp'],
+    ['hdr-tone-map.hpp', 'hdr-tone-map.hpp'],
   ]) fs.copyFileSync(path.join(app, 'native', input), path.join(target, output));
   for (const name of ['libavcodec', 'libavutil']) {
     fs.cpSync(path.join(ffmpeg, name), path.join(target, 'ffmpeg', name), { recursive:true,

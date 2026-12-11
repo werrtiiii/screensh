@@ -22,6 +22,8 @@ extern "C" {
 #include <libavutil/imgutils.h>
 }
 
+#include "hdr-tone-map.hpp"
+
 struct PacketHeader {
     int64_t timestamp;
     uint32_t size;
@@ -138,6 +140,10 @@ public:
 
     bool decode(AVPacket* packet, uint32_t generation) {
         const auto started = std::chrono::steady_clock::now();
+        const auto codec = id == AV_CODEC_ID_HEVC ? screensh_hdr::Codec::hevc
+            : id == AV_CODEC_ID_AV1 ? screensh_hdr::Codec::av1 : screensh_hdr::Codec::none;
+        // Low-delay decoding returns this packet's picture below, so the level applies to it right away.
+        screensh_hdr::findReferenceWhite(codec, packet->data, packet->size, referenceWhite);
         if (avcodec_send_packet(context, packet) < 0) return false;
         for (;;) {
             const int result = avcodec_receive_frame(context, frame);
@@ -222,6 +228,8 @@ private:
     UINT hdrWidth = 0, hdrHeight = 0;
     bool hdrShaderFailed = false;
     bool hdrLumaVerified = false;
+    float referenceWhite = 0.0f; // Sharer's SDR white in nits, 0 until the stream provides it.
+    screensh_hdr::CpuToneMapper cpuToneMapper;
     uint64_t texturePoolDrops = 0;
     uint64_t decodedFramesCount = 0;
     uint64_t totalDecodeTimeUs = 0;
@@ -319,8 +327,8 @@ SamplerState sampLinear : register(s0);
 cbuffer Params : register(b0) {
   uint mode;      // 0 = PQ (ST 2084), 1 = HLG
   uint fullRange; // 0 = Studio (16-235), 1 = Full
-  uint pad0;
-  uint pad1;
+  float referenceWhite; // nits shown as SDR white
+  float knee;
 };
 
 struct VSOut {
@@ -345,7 +353,7 @@ float3 pqToLinear(float3 N) {
   float3 np = pow(saturate(N), 1.0 / m2);
   float3 num = max(np - c1, 0.0);
   float3 den = max(c2 - c3 * np, 1e-6);
-  return pow(num / den, 1.0 / m1) * (10000.0 / 203.0);
+  return pow(num / den, 1.0 / m1) * (10000.0 / referenceWhite);
 }
 
 float hlgInvOetf(float v) {
@@ -358,8 +366,11 @@ float hlgInvOetf(float v) {
 float3 hdrToSdr709(float2 uvCoord) {
   float yRaw = texY.SampleLevel(sampLinear, uvCoord, 0);
   float2 uvRaw = texUV.SampleLevel(sampLinear, uvCoord, 0);
-  float y = fullRange ? yRaw : saturate((yRaw - (16.0 / 255.0)) / (219.0 / 255.0));
-  float2 cbcr = fullRange ? (uvRaw - 0.5) : ((uvRaw - (128.0 / 255.0)) / (224.0 / 255.0));
+  // P010 stores ten bits in the high end of each 16-bit word: recover the 0..1023 code values.
+  yRaw *= 65535.0 / 64.0;
+  uvRaw *= 65535.0 / 64.0;
+  float y = fullRange ? (yRaw / 1023.0) : saturate((yRaw - 64.0) / 876.0);
+  float2 cbcr = (uvRaw - 512.0) / (fullRange ? 1023.0 : 896.0);
   // BT.2020 NCL YCbCr -> R'G'B'
   float rPrime = y + 1.4746 * cbcr.y;
   float bPrime = y + 1.8814 * cbcr.x;
@@ -368,7 +379,7 @@ float3 hdrToSdr709(float2 uvCoord) {
   if (mode == 1) {
     float3 lin = float3(hlgInvOetf(saturate(rPrime)), hlgInvOetf(saturate(gPrime)), hlgInvOetf(saturate(bPrime)));
     float Ys = dot(lin, float3(0.2627, 0.6780, 0.0593));
-    rgb2020 = lin * pow(max(Ys, 1e-6), 0.2) * (1000.0 / 203.0);
+    rgb2020 = lin * pow(max(Ys, 1e-6), 0.2) * (1000.0 / referenceWhite);
   } else {
     rgb2020 = pqToLinear(float3(rPrime, gPrime, bPrime));
   }
@@ -378,11 +389,13 @@ float3 hdrToSdr709(float2 uvCoord) {
   rgb709.g = -0.1245505 * rgb2020.r + 1.1328999 * rgb2020.g - 0.0083494 * rgb2020.b;
   rgb709.b = -0.0181508 * rgb2020.r - 0.1005789 * rgb2020.g + 1.1187297 * rgb2020.b;
   rgb709 = max(rgb709, 0.0);
-  // Soft-shoulder tone map preserving <=0.75 SDR luminance 1:1
+  // Soft-shoulder tone map preserving SDR luminance 1:1 below the knee
   float L = dot(rgb709, float3(0.2126, 0.7152, 0.0722));
-  float Lout = (L <= 0.75) ? L : (0.75 + 0.25 * (L - 0.75) / ((L - 0.75) + 0.25));
+  float shoulder = 1.0 - knee;
+  float Lout = (L <= knee) ? L : (knee + shoulder * (L - knee) / ((L - knee) + shoulder));
   float3 mapped = saturate(rgb709 * (Lout / max(L, 1e-6)));
-  return pow(mapped, 1.0 / 2.2);
+  // Chromium presents BT.709-tagged video code values as sRGB, so encode with the sRGB curve.
+  return lerp(mapped * 12.92, 1.055 * pow(max(mapped, 1e-6), 1.0 / 2.4) - 0.055, step(0.0031308, mapped));
 }
 
 float PSY(VSOut i) : SV_Target0 {
@@ -434,7 +447,7 @@ float2 PSUV(VSOut i) : SV_Target0 {
 
     bool runHdrToneMap(ID3D11Device* device, ID3D11DeviceContext* devCtx,
                        ID3D11Texture2D* source, UINT subresource, TextureSlot* slot,
-                       UINT width, UINT height, bool isHlg, bool fullRange) {
+                       UINT width, UINT height, const screensh_hdr::ToneMapParams& params) {
         if (!ensureHdrToneMapper(device, width, height)) return false;
         if (!slot->rtvY) {
             D3D11_RENDER_TARGET_VIEW_DESC ry{};
@@ -449,8 +462,9 @@ float2 PSUV(VSOut i) : SV_Target0 {
             if (FAILED(device->CreateRenderTargetView(slot->texture, &ruv, &slot->rtvUV))) return false;
         }
         devCtx->CopySubresourceRegion(hdrStageTex, 0, 0, 0, 0, source, subresource, nullptr);
-        const UINT cbData[4]{isHlg ? 1u : 0u, fullRange ? 1u : 0u, 0u, 0u};
-        devCtx->UpdateSubresource(hdrCb, 0, nullptr, cbData, 0, 0);
+        const struct { UINT mode, fullRange; float referenceWhite, knee; } cbData{
+            params.hlg ? 1u : 0u, params.fullRange ? 1u : 0u, params.referenceWhite, params.knee};
+        devCtx->UpdateSubresource(hdrCb, 0, nullptr, &cbData, 0, 0);
 
         ID3D11ShaderResourceView* srvs[2]{hdrSrvY, hdrSrvUV};
         ID3D11ShaderResourceView* nullSrvs[2]{nullptr, nullptr};
@@ -502,8 +516,8 @@ float2 PSUV(VSOut i) : SV_Target0 {
                     }
                     uint64_t acc = 0; uint8_t p95 = 0;
                     for (int k = 0; k < 256; ++k) { acc += hist[k]; if (acc >= cnt * 95 / 100) { p95 = static_cast<uint8_t>(k); break; } }
-                    std::fprintf(stderr, "[HDR ToneMap Verify] out_NV12 avgY=%.1f min=%u max=%u p95=%u\n",
-                        cnt ? (sum / cnt) : 0.0, mn, mx, p95);
+                    std::fprintf(stderr, "[HDR ToneMap Verify] reference_white=%.1f out_NV12 avgY=%.1f min=%u max=%u p95=%u\n",
+                        params.referenceWhite, cnt ? (sum / cnt) : 0.0, mn, mx, p95);
                     devCtx->Unmap(stTex, 0);
                 }
                 stTex->Release();
@@ -625,16 +639,16 @@ float2 PSUV(VSOut i) : SV_Target0 {
         bool converted = true;
         if (isP010) {
             converted = false;
-            const bool isPq = (decodedFrame->color_trc == AVCOL_TRC_SMPTE2084);
             const bool isHlg = (decodedFrame->color_trc == AVCOL_TRC_ARIB_STD_B67);
+            const bool isHdr = isHlg || decodedFrame->color_trc == AVCOL_TRC_SMPTE2084;
             const bool fullRange = (decodedFrame->color_range == AVCOL_RANGE_JPEG);
-            if ((isPq || isHlg) &&
-                runHdrToneMap(hw->device, hw->device_context, source, subresource, slot,
-                              desc.Width, desc.Height, isHlg, fullRange)) {
-                converted = true;
-                header.flags = (header.flags & ~2u) | 4u;
-            }
-            if (!converted && ensureVideoProcessor(hw->device, hw->device_context, desc.Width, desc.Height)) {
+            if (isHdr) {
+                converted = runHdrToneMap(hw->device, hw->device_context, source, subresource, slot,
+                    desc.Width, desc.Height, screensh_hdr::toneMapParams(isHlg, fullRange, referenceWhite));
+                if (converted) header.flags = (header.flags & ~2u) | 4u;
+                // Otherwise the CPU tone mapper takes over: the video processor's own HDR conversion
+                // is driver-specific and knows nothing about the sharer's white level.
+            } else if (ensureVideoProcessor(hw->device, hw->device_context, desc.Width, desc.Height)) {
                 if (!slot->outView) {
                     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ovd{};
                     ovd.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
@@ -654,11 +668,7 @@ float2 PSUV(VSOut i) : SV_Target0 {
                         const bool isBt2020 = (decodedFrame->color_primaries == AVCOL_PRI_BT2020 ||
                             decodedFrame->colorspace == AVCOL_SPC_BT2020_NCL ||
                             decodedFrame->colorspace == AVCOL_SPC_BT2020_CL);
-                        const DXGI_COLOR_SPACE_TYPE inCs = isPq
-                            ? DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020
-                            : isHlg
-                            ? (fullRange ? DXGI_COLOR_SPACE_YCBCR_FULL_GHLG_TOPLEFT_P2020 : DXGI_COLOR_SPACE_YCBCR_STUDIO_GHLG_TOPLEFT_P2020)
-                            : isBt2020
+                        const DXGI_COLOR_SPACE_TYPE inCs = isBt2020
                             ? (fullRange ? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P2020 : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P2020)
                             : (fullRange ? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709 : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
                         videoContext1->VideoProcessorSetStreamColorSpace1(videoProcessor, 0, inCs);
@@ -745,7 +755,21 @@ float2 PSUV(VSOut i) : SV_Target0 {
                 source = pixels;
             }
             const auto format = static_cast<AVPixelFormat>(source->format);
-            if (format == AV_PIX_FMT_P010LE) {
+            const bool isHlg = frame->color_trc == AVCOL_TRC_ARIB_STD_B67;
+            if ((isHlg || frame->color_trc == AVCOL_TRC_SMPTE2084) &&
+                (format == AV_PIX_FMT_P010LE || format == AV_PIX_FMT_YUV420P10LE)) {
+                header.format = 2;
+                header.flags = (header.flags & ~2u) | 4u;
+                const size_t ySize = static_cast<size_t>(frame->width) * frame->height;
+                output.resize(ySize + 2 * static_cast<size_t>((frame->width + 1) / 2) * ((frame->height + 1) / 2));
+                const bool planar = format == AV_PIX_FMT_YUV420P10LE;
+                cpuToneMapper.convert(
+                    {{source->data[0], source->data[1], planar ? source->data[2] : nullptr},
+                     {source->linesize[0], source->linesize[1], planar ? source->linesize[2] : 0},
+                     frame->width, frame->height},
+                    screensh_hdr::toneMapParams(isHlg, frame->color_range == AVCOL_RANGE_JPEG, referenceWhite),
+                    output.data(), output.data() + ySize);
+            } else if (format == AV_PIX_FMT_P010LE) {
                 header.format = 2;
                 const int w = frame->width, h = frame->height;
                 const int cw = (w + 1) / 2, ch = (h + 1) / 2;

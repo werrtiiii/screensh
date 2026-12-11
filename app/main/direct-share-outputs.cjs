@@ -162,6 +162,9 @@ function createDirectShareOutputs(engine, notify, forwarder) {
         throw error;
       }
     },
+    setObsHdrReference(reference) {
+      if (externalObsPrepared) nativePub?.setObsHdrReference(reference);
+    },
     accept(payload){
       const output = outputs.get(payload.id);
       if (output?.native && nativePub) void nativePub.acceptPeer(payload);
