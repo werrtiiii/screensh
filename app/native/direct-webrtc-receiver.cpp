@@ -2676,17 +2676,6 @@ static int runUdpFecSelfTest() {
         uint16_t k = 0, m = 0;
         size_t shardSize = 0;
         if (!computeVideoFecLayout(20, 5, k, m, shardSize) || k != 1 || m != 1) return 31;
-        int congested = 0;
-        clean = 0;
-        VideoFeedback weak{};
-        weak.hasSamples = true;
-        weak.lossPermille = 30;
-        int rate = udpSuggestedKbps(4000, 4000, weak, congested, clean);
-        if (rate != 4000 || udpSuggestedKbps(rate, 4000, weak, congested, clean) != 3400) return 32;
-        weak.lossPermille = 0;
-        weak.rttMs = 25;
-        rate = udpSuggestedKbps(3400, 4000, weak, congested, clean);
-        if (rate != 3400 || udpSuggestedKbps(rate, 4000, weak, congested, clean) <= rate) return 33;
     }
     // Parity completes a frame while its data shards are still in flight: late is not lost.
     {
@@ -2727,6 +2716,67 @@ static int runUdpFecSelfTest() {
         push(reordered, 1, 3, 1201); // Too late: the verdict stands.
         reordered.expire(3000);
         if (reordered.stats().rawPacketsLost != 1 || reordered.stats().rawPacketsExpected != 2 * k) return 39;
+    }
+    // Congestion control against a simulated bottleneck: 200 ms queue, 30 ms base RTT, smoothed RTT samples.
+    {
+        using namespace screensh_udpfec;
+        struct Link {
+            UdpCongestionControl control;
+            double capacityKbps = 0, queueKbit = 0, rttMs = 30;
+            double delivered = 0, dropped = 0;
+            int64_t nowMs = 1000;
+            int noise = 7;
+            // The encoder wants demandKbps on the wire; the controller may hold it below that.
+            void run(int ms, double demandKbps, int lossPermille = 0, int jitterMs = 0) {
+                delivered = dropped = 0;
+                for (int t = 0; t < ms; t += 200, nowMs += 200) {
+                    const int cap = control.capKbps();
+                    const double sent = cap ? std::min<double>(demandKbps, cap) : demandKbps;
+                    queueKbit += sent * 0.2;
+                    const double out = capacityKbps ? std::min(queueKbit, capacityKbps * 0.2) : queueKbit;
+                    queueKbit -= out;
+                    const double room = capacityKbps * 0.2;
+                    const double over = capacityKbps ? std::max(0.0, queueKbit - room) : 0;
+                    queueKbit -= over;
+                    const double queueMs = capacityKbps ? queueKbit / capacityKbps * 1000 : 0;
+                    rttMs += (30 + queueMs + (noise = noise * 31 % 101) * jitterMs / 100.0 - rttMs) / 4;
+                    VideoFeedback feedback{};
+                    feedback.hasSamples = 1;
+                    feedback.lossPermille = static_cast<uint16_t>(std::min(1000.0, over / (sent * 0.2) * 1000 + lossPermille));
+                    feedback.framesDropped = over > 0 ? 3 : 0;
+                    feedback.rttMs = static_cast<uint16_t>(rttMs);
+                    control.update(nowMs, feedback, static_cast<int>(sent), 3500);
+                    delivered += out; dropped += over;
+                }
+                delivered *= 1000.0 / ms;
+            }
+        };
+        for (const double capacity : {1400.0, 2450.0, 3850.0}) {
+            Link link;
+            link.run(4000, 4800);
+            if (link.control.capKbps()) return 40; // Clear network: no limit.
+            link.capacityKbps = capacity;
+            link.run(2000, 4800); // Time to notice and drain.
+            link.run(20000, 4800);
+            if (link.dropped > 0) return 41;
+            if (link.delivered < capacity * 0.8) return 42;
+            link.capacityKbps = 0;
+            link.run(8000, 4800);
+            if (link.control.capKbps()) return 43; // Bandwidth is back: limit lifted.
+        }
+        // Random loss and jitter are not congestion.
+        Link lossy;
+        lossy.run(10000, 4800, 80);
+        lossy.run(10000, 4800, 0, 120);
+        lossy.run(10000, 4800, 80, 60);
+        if (lossy.control.capKbps()) return 44;
+        // An idle picture says nothing about the link, so the limit must not grow meanwhile.
+        Link idle;
+        idle.capacityKbps = 1400;
+        idle.run(6000, 4800);
+        const int held = idle.control.capKbps();
+        idle.run(20000, 200);
+        if (!held || idle.control.capKbps() > held) return 45;
     }
     {
         screensh_udpfec::AudioJitterFecQueue aq;

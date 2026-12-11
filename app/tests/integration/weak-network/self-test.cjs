@@ -1,7 +1,7 @@
 // Fast checks of the measuring tools themselves. No media processes are started.
 const assert = require('node:assert/strict');
 const { Shaper } = require('./proxy.cjs');
-const { stalls, compareLuma, fecLevel, replaySuggestion } = require('./metrics.cjs');
+const { stalls, compareLuma, fecLevel } = require('./metrics.cjs');
 const { barBits, readBar, encode, decoder, BAR } = require('./wire.cjs');
 
 function play(options, { seconds = 20, kbps = 4000, seed = 7 } = {}) {
@@ -31,8 +31,6 @@ assert.ok(!ordered(play({ jitterMs:30, reorder:true }).out), '乱序抖动');
 
 assert.deepEqual(stalls([10, 20, 250, 260], 0, 300), { count:1, longestMs:230, totalMs:230 });
 assert.deepEqual([3500, 3220, 2730, 2275, 1750, 1400].map(k => fecLevel(k, 3500)), [20, 25, 35, 45, 60, 80]);
-const feedback = { congested:1, framesDropped:0, lossPermille:0, jitterMs:0, rttMs:30, hasSamples:1, t:0 };
-assert.deepEqual(replaySuggestion([feedback, feedback], 1000).map(s => s.kbps), [1000, 850]);
 const plane = Buffer.alloc(1280 * 720, 100), other = Buffer.alloc(1280 * 720, 110);
 assert.equal(compareLuma(plane, plane, 1280, 720).ssim, 1);
 assert.ok(Math.abs(compareLuma(plane, other, 1280, 720).psnr - 28.13) < .01);

@@ -9,7 +9,7 @@ const watching = [
 ];
 const rates = [
   ['videoKbps', '视频码率'], ['encoderTargetKbps', '编码目标'], ['wireKbps', '发出总码率'], ['deliveredKbps', '送达总码率'],
-  ['fecLevelPct', 'FEC 档位 %'], ['fecActualPct', '实际冗余 %'], ['discardedSuggestionKbps', '被忽略的建议码率'],
+  ['fecActualPct', '实际冗余 %'],
 ];
 const losses = [
   ['proxyLossPct', '注入丢包 %'], ['proxyQueueDropPct', '排队丢包 %'], ['reportedLossPct', '接收端上报丢包 %'], ['framesDamaged', '受损帧'],
@@ -42,7 +42,7 @@ function summarize(report) {
     ...rows.map(row => `| ${row.scenario} | ${row.label} | ${fields.map(([key]) => text(row[key])).join(' | ')} |`)].join('\n');
   const flagged = rows.filter(row => row.problems.length || row.runs < c.runs), loads = report.results.filter(r => r.load);
   const steps = report.results.filter(r => r.scenario === 'cap-drop' && !r.discarded && r.viewers.length);
-  const fields = [['fps', '帧率'], ['latencyMs', '延迟 ms'], ['wireKbps', '发出 kbps'], ['videoKbps', '视频 kbps'], ['fecLevel', 'FEC 档位 %'], ['dropPct', '丢包 %'], ['keyframes', '关键帧']];
+  const fields = [['fps', '帧率'], ['latencyMs', '延迟 ms'], ['wireKbps', '发出 kbps'], ['videoKbps', '视频 kbps'], ['dropPct', '丢包 %'], ['keyframes', '关键帧']];
   const timeline = steps.length ? `\n## 中途降速的逐秒变化（各次中位数）\n\n| 秒 | ${fields.map(([, title]) => title).join(' | ')} |\n|${'---:|'.repeat(fields.length + 1)}\n` +
     steps[0].viewers[0].timeline.map(({ second }) => `| ${second} | ${fields.map(([key]) => {
       const values = steps.map(r => r.viewers[0].timeline[second]?.[key]).filter(Number.isFinite);
