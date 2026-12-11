@@ -314,8 +314,10 @@ function initSettings() {
     const allOpts = [...encoderSelect.options];
     const byVal = new Map(allOpts.map(o => [o.value, o]));
     for (const opt of allOpts) {
-      opt.textContent = opt.textContent.replace(/（推荐）$/, '');
-      if (opt.value === rec.recommended) opt.textContent += '（推荐）';
+      const base = opt.textContent.replace(/，推荐）$/, '）').replace(/（推荐）$/, '');
+      opt.textContent = opt.value === rec.recommended
+        ? (base.endsWith('）') ? base.slice(0, -1) + '，推荐）' : base + '（推荐）')
+        : base;
     }
     encoderSelect.replaceChildren(...rec.available.map(v => byVal.get(v)).filter(Boolean));
     if (!savedEncoder || !availSet.has(state.videoEncoder)) {

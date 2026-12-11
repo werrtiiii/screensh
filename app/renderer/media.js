@@ -480,7 +480,7 @@ export function stopSharing({ reportErrors = true } = {}) {
     return true;
   }, error => {
     state.shareCleanupFailed = true;
-    if (reportErrors) toast(`共享未能完全停止，请再点一次“停止共享”：${error.message}`, 'error');
+    if (reportErrors) toast(`共享未能完全停止，请点“重试停止”：${error.message}`, 'error');
     return false;
   }).finally(() => {
     // Let OBS finish its WHIP DELETE before the server revokes the publisher.
