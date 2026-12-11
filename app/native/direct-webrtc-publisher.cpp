@@ -65,6 +65,7 @@ extern "C" {
 }
 
 #include "direct-udp-fec.hpp"
+#include "hdr-tone-map.hpp"
 #include "third_party/opus/src/include/opus.h"
 
 #include "api/audio_codecs/audio_decoder_factory_template.h"
@@ -1215,6 +1216,7 @@ private:
 struct MonitorHdrInfo {
     bool isHdr = false;
     float sdrWhiteScale = 1.0f;
+    bool sdrWhiteKnown = false; // false when sdrWhiteScale is only the fallback below
 };
 
 MonitorHdrInfo queryMonitorHdrInfo(HMONITOR monitor) {
@@ -1273,11 +1275,109 @@ MonitorHdrInfo queryMonitorHdrInfo(HMONITOR monitor) {
         whiteLevel.header.id = paths[i].targetInfo.id;
         if (DisplayConfigGetDeviceInfo(&whiteLevel.header) == ERROR_SUCCESS && whiteLevel.SDRWhiteLevel > 0) {
             result.sdrWhiteScale = std::clamp(static_cast<float>(whiteLevel.SDRWhiteLevel) / 1000.0f, 1.0f, 10.0f);
+            result.sdrWhiteKnown = true;
         }
         break;
     }
     return result;
 }
+
+// --- Reference white of an external OBS HDR share ---
+// OBS keeps captured HDR desktops at their absolute luminance, so SDR content sits at the white
+// level of whichever display OBS captures. The client tells us which display that is; we follow
+// its Windows setting and stamp the level into the bitstream (see hdr-tone-map.hpp).
+class ObsReferenceWhite {
+public:
+    ~ObsReferenceWhite() { stop(); }
+
+    // monitorId: OBS "monitor_id" (display device interface path). obsSdrWhite: the level OBS
+    // gives to SDR content, which applies when the captured display is not in HDR mode.
+    void setSource(std::string monitorId, int obsSdrWhite) {
+        {
+            std::lock_guard lock(mu_);
+            monitorId_ = std::move(monitorId);
+            obsSdrWhite_ = screensh_hdr::isValidReferenceWhite(static_cast<float>(obsSdrWhite))
+                ? static_cast<float>(obsSdrWhite) : 0.0f;
+            changed_ = true;
+        }
+        if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
+        else cv_.notify_one();
+    }
+
+    void stop() {
+        {
+            std::lock_guard lock(mu_);
+            stopping_ = true;
+        }
+        cv_.notify_one();
+        if (thread_.joinable()) thread_.join();
+    }
+
+    // Returns the access unit to send: the original, or buffer_ with the level added. It goes
+    // out with every key frame, right after a change, and once a second to heal lost frames.
+    std::pair<const uint8_t*, size_t> stamp(VideoCodecType codec, const uint8_t* data, size_t size, bool isKey, int64_t nowMs) {
+        const float nits = nits_.load(std::memory_order_relaxed);
+        if (nits < 0.0f || (!isKey && nits == stampedNits_ && nowMs - stampedAtMs_ < 1000)) return {data, size};
+        const auto kind = codec == kVideoCodecH265 ? screensh_hdr::Codec::hevc
+            : codec == kVideoCodecAV1 ? screensh_hdr::Codec::av1 : screensh_hdr::Codec::none;
+        if (!screensh_hdr::insertReferenceWhite(kind, data, size, nits, buffer_)) return {data, size};
+        stampedNits_ = nits;
+        stampedAtMs_ = nowMs;
+        return {buffer_.data(), buffer_.size()};
+    }
+
+private:
+    static float query(const std::string& monitorId, float obsSdrWhite) {
+        if (monitorId.empty()) return obsSdrWhite;
+        struct Search { std::wstring id; HMONITOR monitor = nullptr; } search{utf8ToWide(monitorId)};
+        EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR monitor, HDC, LPRECT, LPARAM param) -> BOOL {
+            auto& search = *reinterpret_cast<Search*>(param);
+            MONITORINFOEXW info{};
+            info.cbSize = sizeof(info);
+            if (!GetMonitorInfoW(monitor, &info)) return TRUE;
+            DISPLAY_DEVICEW device{};
+            device.cb = sizeof(device);
+            for (DWORD i = 0; EnumDisplayDevicesW(info.szDevice, i, &device, EDD_GET_DEVICE_INTERFACE_NAME); ++i) {
+                if (_wcsicmp(device.DeviceID, search.id.c_str()) != 0) continue;
+                search.monitor = monitor;
+                return FALSE;
+            }
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&search));
+        if (!search.monitor) return 0.0f;
+        const MonitorHdrInfo info = queryMonitorHdrInfo(search.monitor);
+        if (!info.isHdr) return obsSdrWhite;
+        return info.sdrWhiteKnown ? info.sdrWhiteScale * 80.0f : 0.0f;
+    }
+
+    void run() {
+        std::unique_lock lock(mu_);
+        while (!stopping_) {
+            changed_ = false;
+            const std::string monitorId = monitorId_;
+            const float obsSdrWhite = obsSdrWhite_;
+            lock.unlock();
+            const float nits = query(monitorId, obsSdrWhite);
+            if (nits_.exchange(nits, std::memory_order_relaxed) != nits)
+                std::fprintf(stderr, "[NativePub] obs_reference_white=%.1f\n", nits);
+            lock.lock();
+            // The Windows SDR brightness slider may move while sharing.
+            cv_.wait_for(lock, std::chrono::seconds(1), [&] { return stopping_ || changed_; });
+        }
+    }
+
+    std::mutex mu_;
+    std::condition_variable cv_;
+    std::thread thread_;
+    std::string monitorId_;
+    float obsSdrWhite_ = 0.0f;
+    bool changed_ = false, stopping_ = false;
+    std::atomic<float> nits_{-1.0f}; // -1: nothing to announce, 0: unknown
+    // Only the decode thread touches these.
+    std::vector<uint8_t> buffer_;
+    float stampedNits_ = -1.0f;
+    int64_t stampedAtMs_ = 0;
+};
 
 // --- Capture interface ---
 enum class CaptureStatus { ok, timeout, hdrFallback, error };
@@ -3842,11 +3942,12 @@ public:
                             std::string codecLabel,
                             scoped_refptr<PublisherVideoTrackSource> videoSource,
                             const std::atomic<int>& activeWebrtcPeers,
-                            const std::atomic<uint64_t>& webrtcInitEpoch)
+                            const std::atomic<uint64_t>& webrtcInitEpoch,
+                            ObsReferenceWhite& referenceWhite)
         : keyHub_(keyHub), udpServer_(udpServer), encodedFrames_(encodedFrames),
           obsWidth_(obsWidth), obsHeight_(obsHeight), codecLabel_(std::move(codecLabel)),
           videoSource_(std::move(videoSource)), activeWebrtcPeers_(activeWebrtcPeers),
-          webrtcInitEpoch_(webrtcInitEpoch) {}
+          webrtcInitEpoch_(webrtcInitEpoch), referenceWhite_(referenceWhite) {}
 
     bool Configure(const Settings& settings) override {
         const auto res = settings.max_render_resolution();
@@ -3922,9 +4023,11 @@ public:
             webrtcWaitStartMs_ = 0;
         }
 
-        udpServer_.sendVideoFrame(input_image.data(), input_image.size(), static_cast<uint64_t>(tsUs), isKey);
+        const auto [data, size] = referenceWhite_.stamp(
+            udpServer_.codecType(), input_image.data(), input_image.size(), isKey, nowMs);
+        udpServer_.sendVideoFrame(data, size, static_cast<uint64_t>(tsUs), isKey);
         if (hasWebrtcPeers) {
-            pushFrameToWebrtc(input_image.data(), input_image.size(), tsUs, isKey);
+            pushFrameToWebrtc(data, size, tsUs, isKey);
         }
         encodedFrames_.fetch_add(1, std::memory_order_relaxed);
 
@@ -3995,6 +4098,7 @@ private:
     scoped_refptr<PublisherVideoTrackSource> videoSource_;
     const std::atomic<int>& activeWebrtcPeers_;
     const std::atomic<uint64_t>& webrtcInitEpoch_;
+    ObsReferenceWhite& referenceWhite_;
     DecodedImageCallback* callback_ = nullptr;
     bool hasRtpAnchor_ = false;
     uint32_t lastRtpTs_ = 0;
@@ -4017,10 +4121,12 @@ public:
                                    std::atomic<uint32_t>& obsWidth, std::atomic<uint32_t>& obsHeight,
                                    scoped_refptr<PublisherVideoTrackSource> videoSource,
                                    const std::atomic<int>& activeWebrtcPeers,
-                                   const std::atomic<uint64_t>& webrtcInitEpoch)
+                                   const std::atomic<uint64_t>& webrtcInitEpoch,
+                                   ObsReferenceWhite& referenceWhite)
         : keyHub_(keyHub), udpServer_(udpServer), encodedFrames_(encodedFrames),
           obsWidth_(obsWidth), obsHeight_(obsHeight), videoSource_(std::move(videoSource)),
-          activeWebrtcPeers_(activeWebrtcPeers), webrtcInitEpoch_(webrtcInitEpoch) {}
+          activeWebrtcPeers_(activeWebrtcPeers), webrtcInitEpoch_(webrtcInitEpoch),
+          referenceWhite_(referenceWhite) {}
 
     std::vector<SdpVideoFormat> GetSupportedFormats() const override {
         std::vector<SdpVideoFormat> result{
@@ -4046,7 +4152,7 @@ public:
     std::unique_ptr<VideoDecoder> Create(const Environment& /*env*/, const SdpVideoFormat& format) override {
         return std::make_unique<PassthroughVideoDecoder>(
             keyHub_, udpServer_, encodedFrames_, obsWidth_, obsHeight_, format.name,
-            videoSource_, activeWebrtcPeers_, webrtcInitEpoch_);
+            videoSource_, activeWebrtcPeers_, webrtcInitEpoch_, referenceWhite_);
     }
 
 private:
@@ -4058,6 +4164,7 @@ private:
     scoped_refptr<PublisherVideoTrackSource> videoSource_;
     const std::atomic<int>& activeWebrtcPeers_;
     const std::atomic<uint64_t>& webrtcInitEpoch_;
+    ObsReferenceWhite& referenceWhite_;
 };
 
 class PassthroughAudioTransformer : public FrameTransformerInterface {
@@ -4910,6 +5017,29 @@ static int runPublisherSelfTest() {
     ring.pop(out.data(), out.size());
     if (out[0] != 2000) return 12;
 
+    // The SDR white level must survive a round trip next to parameter sets and picture data.
+    const std::vector<uint8_t> hevcUnit{0, 0, 0, 1, 0x40, 1, 9, 0, 0, 1, 0x26, 1, 0x80, 7};
+    const std::vector<uint8_t> av1Unit{0x0a, 2, 5, 6, 0x32, 3, 1, 2, 3};
+    for (const auto codec : {kVideoCodecH265, kVideoCodecAV1}) {
+        const bool hevc = codec == kVideoCodecH265;
+        const auto kind = hevc ? screensh_hdr::Codec::hevc : screensh_hdr::Codec::av1;
+        const auto& unit = hevc ? hevcUnit : av1Unit;
+        std::vector<uint8_t> tagged;
+        float nits = -1.0f;
+        if (!screensh_hdr::insertReferenceWhite(kind, unit.data(), unit.size(), 140.0f, tagged) ||
+            !screensh_hdr::findReferenceWhite(kind, tagged.data(), tagged.size(), nits) || nits != 140.0f ||
+            !detectBitstreamKeyframe(codec, tagged.data(), tagged.size())) return 20;
+        // Out-of-range values are neither written nor accepted.
+        std::vector<uint8_t> rejected;
+        if (screensh_hdr::insertReferenceWhite(kind, unit.data(), unit.size(), 20.0f, rejected)) return 21;
+        const uint8_t level[]{static_cast<uint8_t>(1400 >> 8), static_cast<uint8_t>(1400 & 0xff), 0x80};
+        auto at = std::search(tagged.begin(), tagged.end(), std::begin(level), std::end(level));
+        if (at == tagged.end()) return 22;
+        at[0] = at[1] = 0xff;
+        nits = -1.0f;
+        if (screensh_hdr::findReferenceWhite(kind, tagged.data(), tagged.size(), nits) || nits != -1.0f) return 23;
+    }
+
     WinsockInitializer winsock;
     if (winsock.error()) return 13;
     GpuEncoder encoder;
@@ -5162,6 +5292,7 @@ int main(int argc, char** argv) {
     std::atomic<uint32_t> obsHeight{static_cast<uint32_t>(reqH > 0 ? reqH : 1080)};
     std::atomic<int> activeWebrtcPeers{0};
     std::atomic<uint64_t> webrtcInitEpoch{0};
+    ObsReferenceWhite obsReferenceWhite;
     auto videoSource = make_ref_counted<PublisherVideoTrackSource>();
 
     class LowLatencyFieldTrials final : public FieldTrialsView {
@@ -5199,7 +5330,7 @@ int main(int argc, char** argv) {
     if (obsMode) {
         deps.video_decoder_factory = std::make_unique<PassthroughVideoDecoderFactory>(
             keyHub, udpServer, encodedFrames, obsWidth, obsHeight,
-            videoSource, activeWebrtcPeers, webrtcInitEpoch);
+            videoSource, activeWebrtcPeers, webrtcInitEpoch, obsReferenceWhite);
     }
     EnableMedia(deps);
 
@@ -5764,6 +5895,9 @@ int main(int argc, char** argv) {
         } else if (type == "stats") {
             out.send("{\"type\":\"stats\",\"encodedFrames\":" + std::to_string(encodedFrames.load()) +
                 ",\"configuredBitrate\":" + std::to_string(obsMode ? bitrate : encoder.bitrateKbps()) + "}");
+        } else if (type == "obsReference" && obsMode) {
+            obsReferenceWhite.setSource(jsonGetString(*msg, "monitorId").value_or(""),
+                static_cast<int>(std::clamp<int64_t>(jsonGetInt(*msg, "sdrWhite").value_or(0), 0, 10000)));
         } else if (type == "requestKeyframe") {
             keyHub.requestImmediate();
         } else if (type == "openPeer") {

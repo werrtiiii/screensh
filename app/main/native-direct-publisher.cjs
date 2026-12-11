@@ -309,6 +309,10 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
       sendJson({ type: 'requestKeyframe' });
       return true;
     },
+    // Tells the publisher which display an external OBS captures, so it can follow its SDR white level.
+    setObsHdrReference({ monitorId, sdrWhite }) {
+      sendJson({ type: 'obsReference', monitorId, sdrWhite });
+    },
     updateBitrate(kbps) {
       if (!child || closed) return false;
       sendJson({ type: 'updateBitrate', bitrate: kbps });

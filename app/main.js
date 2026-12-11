@@ -531,7 +531,7 @@ ipcMain.handle('start-sharing', async (event, config) => {
       try {
         const result = await getDirectOutputs().prepareExternalObs(config, url => {
           if (current !== generation) throw Error('共享启动已取消');
-          return externalObs.start(url);
+          return externalObs.start(url, { onHdrReference: reference => directOutputs?.setObsHdrReference(reference) });
         });
         if (current !== generation) throw Error('共享启动已取消');
         return result;
