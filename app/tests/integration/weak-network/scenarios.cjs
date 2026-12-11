@@ -23,4 +23,7 @@ const scenarios = {
   'two-cap': { title:'双观众，无损 + 限速 40%', viewers:[clean, capped(40)] },
 };
 
-module.exports = { scenarios };
+// The default run, within half a minute. Jitter is lossless, so it also catches false loss reports.
+const quick = ['jitter', 'loss-3', 'cap-70'];
+
+module.exports = { scenarios, quick };

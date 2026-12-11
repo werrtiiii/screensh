@@ -1,5 +1,6 @@
 // 内置原生直连共享的弱网测试。只启动仓库内的真实发送端和接收端，全部流量留在本机回环地址。
-//   npm run test:weak-network                                          全部场景各 1 次，约两分钟
+//   npm run test:weak-network                                          3 个关键场景各 1 次，半分钟内
+//   npm run test:weak-network -- --scenario all                        全部场景各 1 次，约 110 秒
 //   npm run test:weak-network -- --scenario loss-3,two-loss --runs 3   只跑指定场景，多次取波动
 //   npm run test:weak-network -- --data-first                          假设修复：每帧先发数据片再发冗余片（由代理重排）
 //   npm run test:weak-network -- --direct                              对照：不经过代理直接连接，只看两端自己的统计
@@ -15,7 +16,7 @@ const { parseArgs } = require('node:util');
 const { setTimeout:sleep } = require('node:timers/promises');
 const { once } = require('node:events');
 const { createDirectWebrtc } = require('../../../main/direct-decoder.cjs');
-const { scenarios } = require('./scenarios.cjs');
+const { scenarios, quick } = require('./scenarios.cjs');
 const { encode, decoder, readBar } = require('./wire.cjs');
 const { analyzeViewer, compareLuma } = require('./metrics.cjs');
 const { summarize } = require('./report.cjs');
@@ -23,7 +24,7 @@ const { summarize } = require('./report.cjs');
 const app = path.resolve(__dirname, '../../..');
 const WIDTH = 1280, HEIGHT = 720, SETTLE_MS = 1000;
 const { values:options } = parseArgs({ options:{
-  scenario:{ type:'string', default:'all' }, runs:{ type:'string', default:'1' }, duration:{ type:'string', default:'4' },
+  scenario:{ type:'string', default:quick.join(',') }, runs:{ type:'string', default:'1' }, duration:{ type:'string', default:'4' },
   path:{ type:'string', default:'tun' }, encoder:{ type:'string', default:'nvenc' }, bitrate:{ type:'string' },
   delay:{ type:'string', default:'15' }, 'queue-ms':{ type:'string', default:'200' }, seed:{ type:'string', default:'20261212' },
   out:{ type:'string' }, 'data-first':{ type:'boolean', default:false }, direct:{ type:'boolean' }, list:{ type:'boolean' }, 'self-test':{ type:'boolean' }, help:{ type:'boolean' },
@@ -262,7 +263,7 @@ async function direct(source, bitrate) {
 async function main() {
   if (options['self-test']) return require('./self-test.cjs');
   if (options.help || options.list) {
-    console.log(fs.readFileSync(__filename, 'utf8').split('\n').slice(0, 7).map(line => line.slice(2)).join('\n') + '\n');
+    console.log(fs.readFileSync(__filename, 'utf8').split('\n').slice(0, 8).map(line => line.slice(2)).join('\n') + '\n');
     for (const [name, { title }] of Object.entries(scenarios)) console.log(name.padEnd(16), title);
     return;
   }
