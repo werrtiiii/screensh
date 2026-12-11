@@ -1,0 +1,123 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>ScreenSh weak network source</title>
+<style>html,body{margin:0;overflow:hidden;background:#000}canvas{display:block}</style>
+<canvas id="view" width="1280" height="720"></canvas>
+<script>
+// Every pixel is a function of the tick number, so any received frame can be
+// redrawn later and compared with the original. Ticks run at 120 Hz, which keeps
+// successive 60 FPS captures distinct on any display.
+const net = require('node:net');
+const { encode, decoder, TICKS_PER_SECOND, BAR, barBits } = require('./wire.cjs');
+const W = 1280, H = 720, BODY = H - BAR.height;
+let seed = 20261212;
+const random = () => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 4294967296;
+function layer(width, height, paint) {
+  const canvas = new OffscreenCanvas(width, height);
+  paint(canvas.getContext('2d', { willReadFrequently:true }), width, height);
+  return canvas;
+}
+const code = layer(640, 2816, (g, w, h) => {
+  g.fillStyle = '#1b1d23'; g.fillRect(0, 0, w, h);
+  g.font = '15px Consolas, monospace'; g.textBaseline = 'top';
+  const words = ['const', 'frame', 'await', 'return', 'packet', '0x3F', 'if (loss > 8)', 'bitrate', '=>', 'queue.push(id)', '观众', '码率', '// 弱网'];
+  const colors = ['#7fb4ff', '#e6e6e6', '#e8b06c', '#8fd18f', '#c79bf2'];
+  for (let y = 0; y < h; y += 22) {
+    let x = 12 + Math.floor(random() * 4) * 18;
+    while (x < w - 130) {
+      const word = words[Math.floor(random() * words.length)];
+      g.fillStyle = colors[Math.floor(random() * colors.length)];
+      g.fillText(word, x, y + 3);
+      x += Math.ceil(g.measureText(word).width) + 9;
+    }
+  }
+});
+const scene = layer(1024, 400, (g, w, h) => {
+  const sky = g.createLinearGradient(0, 0, 0, h);
+  sky.addColorStop(0, '#5a86b8'); sky.addColorStop(.6, '#b9c3a0'); sky.addColorStop(1, '#4a5a38');
+  g.fillStyle = sky; g.fillRect(0, 0, w, h);
+  for (let i = 0; i < 900; i++) {
+    const x = random() * w, y = h * .35 + random() * h * .65, rx = 3 + random() * 22, ry = rx * (.4 + random() * .6);
+    g.fillStyle = `hsl(${60 + random() * 70} ${20 + random() * 35}% ${18 + random() * 40}%)`;
+    for (const dx of [-w, 0, w]) { g.beginPath(); g.ellipse(x + dx, y, rx, ry, 0, 0, 7); g.fill(); }
+  }
+  // Fine grain, as in game textures.
+  const image = g.getImageData(0, 0, w, h);
+  for (let i = 0; i < image.data.length; i += 4) {
+    const n = (random() - .5) * 18;
+    for (let c = 0; c < 3; c++) image.data[i + c] += n;
+  }
+  g.putImageData(image, 0, 0);
+});
+// Many independently moving textured pieces keep a hardware encoder at its bitrate
+// limit, as gameplay does. Plain scrolling costs about a third of that.
+const debris = Array.from({ length:90 }, () => {
+  const size = 18 + Math.floor(random() * 40);
+  return { size, sx:Math.floor(random() * (1024 - size)), sy:140 + Math.floor(random() * (260 - size)),
+    x:Math.floor(random() * 1200), y:Math.floor(random() * 700), vx:1 + Math.floor(random() * 5), vy:1 + Math.floor(random() * 4) };
+});
+const page = layer(640, 288, (g, w, h) => {
+  g.fillStyle = '#f4f5f7'; g.fillRect(0, 0, w, h);
+  g.fillStyle = '#20242c'; g.textBaseline = 'top';
+  g.font = '600 20px "Microsoft YaHei"'; g.fillText('弱网测试画面：静态文字区', 20, 16);
+  g.font = '14px "Microsoft YaHei"';
+  for (let i = 0; i < 8; i++) g.fillText(`${i + 1}. 屏幕共享需要同时保证文字清晰和画面流畅，The quick brown fox ${1024 + i * 37}`, 20, 56 + i * 24);
+});
+const sprite = layer(96, 96, (g, w) => {
+  g.fillStyle = '#d2452f'; g.beginPath(); g.arc(w / 2, w / 2, 46, 0, 7); g.fill();
+  g.fillStyle = '#ffffff'; g.font = '700 26px Consolas'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('60FPS', w / 2, w / 2);
+});
+const bounce = (n, range) => { const m = n % (2 * range); return m < range ? m : 2 * range - m; };
+function draw(g, tick) {
+  // Scroll through wrapping layers without painting outside the target areas.
+  const codeY = tick % code.height, codeH = Math.min(BODY, code.height - codeY);
+  g.drawImage(code, 0, codeY, 640, codeH, 0, BAR.height, 640, codeH);
+  if (codeH < BODY) g.drawImage(code, 0, 0, 640, BODY - codeH, 0, BAR.height + codeH, 640, BODY - codeH);
+  const sceneX = tick * 3 % scene.width, sceneW = Math.min(640, scene.width - sceneX);
+  g.drawImage(scene, sceneX, 0, sceneW, 400, 640, BAR.height, sceneW, 400);
+  if (sceneW < 640) g.drawImage(scene, 0, 0, 640 - sceneW, 400, 640 + sceneW, BAR.height, 640 - sceneW, 400);
+  for (const d of debris)
+    g.drawImage(scene, d.sx, d.sy, d.size, d.size, 640 + bounce(d.x + tick * d.vx, 640 - d.size), BAR.height + bounce(d.y + tick * d.vy, 400 - d.size), d.size, d.size);
+  g.drawImage(sprite, 640 + bounce(tick * 2, 544), BAR.height + bounce(tick * 3, 304));
+  g.drawImage(page, 640, 432);
+  g.fillStyle = '#2f6fdd'; g.fillRect(660 + bounce(tick * 2, 560), 690, 40, 14);
+  barBits(tick).forEach((bit, i) => {
+    g.fillStyle = bit ? '#ffffff' : '#000000';
+    g.fillRect(i * BAR.width, 0, BAR.width, BAR.height);
+  });
+}
+let reference;
+function luma(tick) {
+  reference ||= new OffscreenCanvas(W, H).getContext('2d', { willReadFrequently:true });
+  draw(reference, tick);
+  const rgba = reference.getImageData(0, 0, W, H).data, out = Buffer.allocUnsafe(W * H);
+  for (let i = 0, p = 0; i < out.length; i++, p += 4)
+    out[i] = Math.round(16 + (0.2126 * rgba[p] + 0.7152 * rgba[p + 1] + 0.0722 * rgba[p + 2]) * 219 / 255);
+  return out;
+}
+const view = document.querySelector('#view').getContext('2d', { alpha:false });
+const start = performance.now(), drawn = [];
+let last = -1;
+function loop() {
+  const tick = Math.floor((performance.now() - start) * TICKS_PER_SECOND / 1000);
+  if (tick !== last) {
+    last = tick;
+    draw(view, tick);
+    drawn.push([tick, performance.timeOrigin + performance.now()]);
+    if (drawn.length > 30000) drawn.splice(0, 10000);
+  }
+  requestAnimationFrame(loop);
+}
+const query = new URLSearchParams(location.search);
+const socket = net.connect(Number(query.get('port')), '127.0.0.1', () => {
+  requestAnimationFrame(loop);
+  setTimeout(() => socket.write(encode({ ready:true, hwnd:query.get('hwnd'), dpr:devicePixelRatio, width:innerWidth, height:innerHeight })), 1000);
+});
+socket.on('data', decoder(message => {
+  // performance.timeOrigin drifts from the system clock that the receiver stamps frames with.
+  if (message.type === 'drawn') socket.write(encode({ id:message.id, drawn, clock:Date.now() - performance.timeOrigin - performance.now() }));
+  else if (message.type === 'reference') socket.write(encode({ id:message.id }, luma(message.tick)));
+}));
+socket.on('close', () => window.close());
+socket.on('error', () => window.close());
+</script>
