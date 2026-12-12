@@ -57,12 +57,12 @@ function build() {
   fs.mkdirSync(target, { recursive:true });
   for (const [input, output] of [
     ['direct-webrtc.BUILD.gn', 'BUILD.gn'],
-    ['direct-webrtc-receiver.cpp', 'direct-webrtc-receiver.cpp'],
-    ['direct-webrtc-publisher.cpp', 'direct-webrtc-publisher.cpp'],
-    ['direct-udp-fec.hpp', 'direct-udp-fec.hpp'],
-    ['direct-decoder.cpp', 'direct-decoder.cpp'],
-    ['hdr-tone-map.hpp', 'hdr-tone-map.hpp'],
   ]) fs.copyFileSync(path.join(app, 'native', input), path.join(target, output));
+  // Source folders keep their layout so the relative #include paths resolve.
+  for (const folder of ['common', 'publisher', 'receiver']) {
+    fs.rmSync(path.join(target, folder), { recursive:true, force:true });
+    fs.cpSync(path.join(app, 'native', folder), path.join(target, folder), { recursive:true });
+  }
   for (const name of ['libavcodec', 'libavutil']) {
     fs.cpSync(path.join(ffmpeg, name), path.join(target, 'ffmpeg', name), { recursive:true,
       filter: file => fs.statSync(file).isDirectory() || file.endsWith('.h') });

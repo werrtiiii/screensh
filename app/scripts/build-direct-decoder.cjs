@@ -10,8 +10,9 @@ const archive = path.join(sdk, `ffmpeg-${version}.tar.xz`);
 const headers = path.join(sdk, `ffmpeg-${version}`);
 const obs = path.join(app, '../obs-studio-node');
 const output = path.join(app, 'res', 'screensh-direct-decoder.exe');
-const source = path.join(app, 'native', 'direct-decoder.cpp');
-const toneMapSource = path.join(app, 'native', 'hdr-tone-map.hpp');
+const source = path.join(app, 'native', 'receiver', 'direct-decoder-main.cpp');
+const toneMapSource = path.join(app, 'native', 'common', 'hdr-tone-map.hpp');
+const decoderHeaders = ['decoder-protocol.hpp', 'direct-decoder.hpp'].map(name => path.join(app, 'native', 'receiver', name));
 const textureSource = path.join(app, 'native', 'shared-texture-handle.cpp');
 const textureAddon = path.join(app, 'res', 'screensh-shared-texture.node');
 const libraries = ['avcodec-61.dll', 'avutil-59.dll'].map(name => path.join(obs, name));
@@ -19,7 +20,7 @@ const digest = '733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
 
 async function build() {
   if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('Windows x64 required');
-  const inputs = [source, toneMapSource, textureSource, __filename, ...libraries];
+  const inputs = [source, toneMapSource, ...decoderHeaders, textureSource, __filename, ...libraries];
   if ([output,textureAddon].every(binary=>fs.existsSync(binary) &&
     inputs.every(file=>fs.statSync(file).mtimeMs<=fs.statSync(binary).mtimeMs))) return;
   fs.mkdirSync(sdk, { recursive:true });

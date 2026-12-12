@@ -3,7 +3,7 @@
 #define main direct_decoder_main
 #include SCREENSH_DECODER_SOURCE
 #undef main
-#include "../../native/hdr-tone-map.hpp"
+#include "../../native/common/hdr-tone-map.hpp"
 extern "C" {
 #include <libavformat/avformat.h>
 }

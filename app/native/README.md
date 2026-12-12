@@ -34,10 +34,21 @@ rtc_enable_protobuf = false
 
 ## 外部 OBS 的 HDR 亮度
 
-OBS 按绝对亮度采集 HDR 桌面，接收端需要知道主播的 SDR 白点才能还原亮度。客户端通过 OBS WebSocket 只读查询当前场景中面积最大的显示器采集，`screensh-direct-publisher.exe` 每秒读取该显示器的 Windows SDR 白点，再写入码流（HEVC user data SEI、AV1 T.35 元数据，格式见 `hdr-tone-map.hpp`）。旧版接收端会忽略该元数据。码流中没有白点时，接收端使用 203 尼特。
+OBS 按绝对亮度采集 HDR 桌面，接收端需要知道主播的 SDR 白点才能还原亮度。客户端通过 OBS WebSocket 只读查询当前场景中面积最大的显示器采集，`screensh-direct-publisher.exe` 每秒读取该显示器的 Windows SDR 白点，再写入码流（HEVC user data SEI、AV1 T.35 元数据，格式见 `common/hdr-tone-map.hpp`）。旧版接收端会忽略该元数据。码流中没有白点时，接收端使用 203 尼特。
 
-修改色调映射后，从 `app` 运行 `node tests/integration/check-hdr-tone-map.cjs`。脚本用 10-bit PQ 和 HLG 色块码流检查 GPU、读回和软件解码三条路径，`--decoder` 可指定旧版 `direct-decoder.cpp` 输出对照数据。`SCREENSH_VERIFY_HDR_LUMA=1` 会输出接收端实际使用的白点和亮度统计。
+修改色调映射后，从 `app` 运行 `node tests/integration/check-hdr-tone-map.cjs`。脚本用 10-bit PQ 和 HLG 色块码流检查 GPU、读回和软件解码三条路径，`--decoder` 可指定旧版解码器源码（单文件） 输出对照数据。`SCREENSH_VERIFY_HDR_LUMA=1` 会输出接收端实际使用的白点和亮度统计。
 
 ## 本机原始画面
 
 `npm run build:obs-scene-preview` 将插件编译到随包 OBS 的插件目录。观看自己的内置共享时，开启「原始画面」会订阅 OBS 已渲染的场景纹理，经 Electron 共享纹理桥送入同一个视频轨道播放器。本机订阅与远端编码输出共用采集场景，各自独立结束。原始预览使用 D3D11 共享纹理。
+
+## 源码布局
+
+`native/` 下按模块拆分，每个头文件只负责一件事，入口 `main.cpp` 按顺序包含它们并编成一个可执行文件。
+
+- `common/`：两端共用，`udp-fec.hpp`（UDP + Reed-Solomon FEC 与拥塞控制）、`hdr-tone-map.hpp`（HDR 色调映射与白点元数据）、`sdp-util.hpp`（`filterLoopbackSdp`）。
+- `publisher/`：`screensh-direct-publisher.exe`。采集（`capture-dxgi.hpp`、`capture-wgc.hpp`）、HDR（`hdr-info.hpp`、`hdr-tone-mapper.hpp`）、编码（`gpu-encoder.hpp`、`video-encoder.hpp`、`bitrate-hub.hpp`）、声音采集（`audio-capture.hpp`）、UDP-FEC 服务端（`udp-fec-server.hpp`）、OBS WHIP 入口（`obs-whip-ingress.hpp`）、观众连接（`viewer-peer.hpp`）、自测和 `main.cpp`。
+- `receiver/`：`screensh-direct-webrtc.exe`。解码（`direct-decoder.hpp`、`native-decoder.hpp`、`native-presenter.hpp`）、分流转发（`relay-bridge.hpp`、`relay-peer.hpp`）、声音（`audio-ring-buffer.hpp`、`wasapi-renderer.hpp`）、统计、自测和 `main.cpp`。
+- `receiver/direct-decoder-main.cpp` 与同目录的 `decoder-protocol.hpp`、`direct-decoder.hpp` 同时编成独立的 `screensh-direct-decoder.exe`（`npm run build:direct-decoder`）。
+
+`scripts/build-direct-webrtc.cjs` 把 `common`、`publisher`、`receiver` 三个目录原样复制进 WebRTC 源码树的 `screensh/`，GN 目标见 `direct-webrtc.BUILD.gn`。
