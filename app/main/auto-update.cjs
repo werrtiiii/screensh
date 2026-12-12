@@ -103,7 +103,7 @@ function createAutoUpdate({file, packaged, currentVersion, currentBuild, getUpda
       const info=await check(token);cancelled(token);if(!info.available)return {enter:true};
       const restored=await pendingUpdates.restore(updater(),installed);cancelled(token);
       ready=restored?.version===target;
-      if(ready&&!retry&&pendingUpdates.wasInstallAttempted?.(updater())){publish({status:'error',installFailed:true});throw Error('上次安装未完成');}
+      if(ready&&!retry&&pendingUpdates.wasInstallAttempted?.(updater())){publish({status:'error',installFailed:true});throw Error('上次更新没有装完，请点“重试”');}
       if(!ready)await download(token);cancelled(token);
       publish({status:'ready',...showTarget(target),installFailed:false});return {install:true};
     })().finally(()=>{preparing=null;preparationToken=null;});
@@ -135,7 +135,7 @@ function createAutoUpdate({file, packaged, currentVersion, currentBuild, getUpda
         client.quitAndInstall(isSilent,isForceRunAfter);
         if(!client.quitAndInstallCalled)throw Error('无法启动更新安装器，请手动覆盖安装');
         return true;
-      }catch(error){installLog({stage:'launch-rejected',code:String(error.code||'unknown')});publish({status:'error',installFailed:true,message:'无法启动安装，请重试或手动安装。'});return false;}
+      }catch(error){installLog({stage:'launch-rejected',code:String(error.code||'unknown')});publish({status:'error',installFailed:true,message:'无法启动安装程序，请点“重试”，或下载安装包手动安装'});return false;}
     },
     set(value) {
       if (typeof value !== 'boolean') throw Error('无效的自动更新设置');
@@ -163,7 +163,7 @@ function createAutoUpdate({file, packaged, currentVersion, currentBuild, getUpda
           publish({status:'error',...showTarget(target),installFailed:true,message:'上次自动更新未完成，已恢复打开当前版本。请在系统设置中重试更新，或下载安装包覆盖安装。'});return false;
         }
         ready = true; publish({status:'ready',...showTarget(target)});return true;
-      } catch(error) { publish({status:'error',message:error.message});return false; }
+      } catch(error) { console.warn('[Updater restore]',error?.message);publish({status:'error',message:'已下载的更新无法使用，请重新检查更新'});return false; }
     },
   };
 }
