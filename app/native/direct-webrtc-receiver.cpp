@@ -1248,6 +1248,13 @@ public:
     static constexpr size_t kFadeFrames = 96;       // 2ms @ 48kHz
     static constexpr size_t kMaxAheadFrames = 3840; // 80ms @ 48kHz
     static constexpr size_t kTrimKeepFrames = 1680; // 35ms @ 48kHz
+    // The playout target grows after each underrun and shrinks back once playback has been steady.
+    // Latency matters more than the last glitch, so it never exceeds 80ms.
+    static constexpr size_t kMaxPrimeFrames = 3840;   // 80ms @ 48kHz
+    static constexpr size_t kPrimeGrowFrames = 480;   // 10ms per underrun
+    static constexpr size_t kPrimeShrinkFrames = 240; // 5ms per step
+    static constexpr int64_t kSteadyBeforeShrinkMs = 10000;
+    static constexpr int64_t kShrinkIntervalMs = 2000;
 
     AudioRingBuffer() : buf_(kCapacityFrames * kChannels, 0.0f) {}
 
@@ -1262,6 +1269,9 @@ public:
         writePos_ = 0;
         countFrames_ = 0;
         priming_ = true;
+        primeFrames_ = kPrimeFrames;
+        lastUnderrunMs_ = 0;
+        lastShrinkMs_ = 0;
         fadeInRemaining_ = 0;
         crossfadeRemaining_ = 0;
         crossfadeOffset_ = 0;
@@ -1275,6 +1285,11 @@ public:
     size_t queuedFrames() const {
         std::lock_guard lock(mu_);
         return countFrames_;
+    }
+
+    size_t targetFrames() const {
+        std::lock_guard lock(mu_);
+        return primeFrames_;
     }
 
     void push(const float* interleaved, size_t frames, int64_t nowMs) {
@@ -1302,8 +1317,8 @@ public:
         }
         countFrames_ += frames;
 
-        if (countFrames_ > kMaxAheadFrames) {
-            const size_t drop = countFrames_ - kTrimKeepFrames;
+        if (countFrames_ > primeFrames_ + (kMaxAheadFrames - kPrimeFrames)) {
+            const size_t drop = countFrames_ - (primeFrames_ + (kTrimKeepFrames - kPrimeFrames));
             const size_t oldCount = std::min(kFadeFrames, drop);
             for (size_t i = 0; i < oldCount; ++i) {
                 const size_t pos = ((readPos_ + i) % kCapacityFrames) * kChannels;
@@ -1326,7 +1341,7 @@ public:
         constexpr float kGainStep = 1.0f / static_cast<float>(kFadeFrames);
 
         if (priming_) {
-            if (countFrames_ < kPrimeFrames) {
+            if (countFrames_ < primeFrames_) {
                 std::fill_n(outInterleaved, frames * kChannels, 0.0f);
                 currentGain_ = target;
                 return 0;
@@ -1380,6 +1395,14 @@ public:
             priming_ = true;
             crossfadeRemaining_ = 0;
             underruns_.fetch_add(1, std::memory_order_relaxed);
+            primeFrames_ = std::min(kMaxPrimeFrames, primeFrames_ + kPrimeGrowFrames);
+            lastUnderrunMs_ = TimeMillis();
+        } else if (primeFrames_ > kPrimeFrames) {
+            const int64_t nowMs = TimeMillis();
+            if (nowMs - lastUnderrunMs_ >= kSteadyBeforeShrinkMs && nowMs - lastShrinkMs_ >= kShrinkIntervalMs) {
+                primeFrames_ = std::max(kPrimeFrames, primeFrames_ - kPrimeShrinkFrames);
+                lastShrinkMs_ = nowMs;
+            }
         }
         return avail;
     }
@@ -1391,6 +1414,9 @@ public:
 private:
     std::atomic<uint64_t> underruns_{0};
     std::atomic<uint64_t> discardedFrames_{0};
+    size_t primeFrames_ = kPrimeFrames;
+    int64_t lastUnderrunMs_ = 0;
+    int64_t lastShrinkMs_ = 0;
     mutable std::mutex mu_;
     std::vector<float> buf_;
     size_t readPos_ = 0;
@@ -1487,6 +1513,7 @@ public:
     uint64_t underruns() const { return ring_.underruns(); }
     uint64_t discardedFrames() const { return ring_.discardedFrames(); }
     size_t queuedFrames() const { return ring_.queuedFrames(); }
+    size_t targetFrames() const { return ring_.targetFrames(); }
     float takePeak() {
         uint32_t bits = peakBits_.exchange(0, std::memory_order_relaxed);
         float peak;
@@ -2485,6 +2512,7 @@ int runUdpFecReceiver(const screensh_udpfec::SdpUdpFecInfo& info,
                 msg += "\"nativeAudioUnderruns\":" + std::to_string(wasapiAudio.underruns()) + ",";
                 msg += "\"nativeAudioDiscardedFrames\":" + std::to_string(wasapiAudio.discardedFrames()) + ",";
                 msg += "\"nativeAudioQueuedMs\":" + std::to_string(wasapiAudio.queuedFrames() / 48) + ",";
+                msg += "\"nativeAudioTargetMs\":" + std::to_string(wasapiAudio.targetFrames() / 48) + ",";
             }
             if (curRttUs >= 0) {
                 msg += "\"rttMs\":" + std::to_string(curRttUs / 1000.0) + ",";
