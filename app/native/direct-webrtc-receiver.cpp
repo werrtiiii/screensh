@@ -8,6 +8,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <condition_variable>
 #include <cstdlib>
 #include <cstdio>
@@ -1472,7 +1473,30 @@ public:
         ring_.setGain(gain);
     }
 
+    // Frames of decoded audio written to the device, and the loudest output sample since the last call.
+    uint64_t renderedFrames() const { return renderedFrames_.load(std::memory_order_relaxed); }
+    float takePeak() {
+        uint32_t bits = peakBits_.exchange(0, std::memory_order_relaxed);
+        float peak;
+        std::memcpy(&peak, &bits, sizeof(peak));
+        return peak;
+    }
+
 private:
+    std::atomic<uint64_t> renderedFrames_{0};
+    std::atomic<uint32_t> peakBits_{0};
+    void recordOutput(const float* samples, size_t frames) {
+        if (!frames) return;
+        renderedFrames_.fetch_add(frames, std::memory_order_relaxed);
+        float peak = 0.0f;
+        for (size_t i = 0; i < frames * 2; ++i) peak = std::max(peak, std::fabs(samples[i]));
+        uint32_t bits;
+        std::memcpy(&bits, &peak, sizeof(bits));
+        uint32_t previous = peakBits_.load(std::memory_order_relaxed);
+        // Non-negative floats order the same as their bit patterns.
+        while (bits > previous && !peakBits_.compare_exchange_weak(previous, bits, std::memory_order_relaxed)) {}
+    }
+
     template <typename T>
     static void safeRelease(T*& ptr) {
         if (ptr) {
@@ -1685,11 +1709,13 @@ private:
                 }
 
                 if (isFloat) {
-                    ring_.pop(reinterpret_cast<float*>(data), framesAvail);
+                    const size_t played = ring_.pop(reinterpret_cast<float*>(data), framesAvail);
+                    recordOutput(reinterpret_cast<const float*>(data), played);
                 } else {
                     const size_t samples = static_cast<size_t>(framesAvail) * 2;
                     if (scratch.size() < samples) scratch.resize(samples);
-                    ring_.pop(scratch.data(), framesAvail);
+                    const size_t played = ring_.pop(scratch.data(), framesAvail);
+                    recordOutput(scratch.data(), played);
                     auto* pcm = reinterpret_cast<int16_t*>(data);
                     for (size_t i = 0; i < samples; ++i) {
                         const float clamped = std::clamp(scratch[i], -1.0f, 1.0f);
@@ -2441,6 +2467,10 @@ int runUdpFecReceiver(const screensh_udpfec::SdpUdpFecInfo& info,
             msg += "\"videoBytesReceived\":" + std::to_string(videoBytes.load(std::memory_order_relaxed)) + ",";
             msg += "\"audioPacketsReceived\":" + std::to_string(audioPackets.load(std::memory_order_relaxed)) + ",";
             msg += "\"audioSamplesReceived\":" + std::to_string(audioSamples.load(std::memory_order_relaxed)) + ",";
+            if (useNativeAudio) {
+                msg += "\"nativeAudioFramesPlayed\":" + std::to_string(wasapiAudio.renderedFrames()) + ",";
+                msg += "\"nativeAudioPeak\":" + std::to_string(wasapiAudio.takePeak()) + ",";
+            }
             if (curRttUs >= 0) {
                 msg += "\"rttMs\":" + std::to_string(curRttUs / 1000.0) + ",";
                 if (hasRttVarCopy) msg += "\"rttVarianceMs\":" + std::to_string(rttVarCopy) + ",";
