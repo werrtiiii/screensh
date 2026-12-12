@@ -17,8 +17,6 @@ const {ScreenObsRuntime}=require('../../main/screen-obs-runtime.cjs');
 const root=path.resolve(__dirname,'../..'),store=path.join(root,'.runtime-probe','peer-relay-'+Date.now());
 const obsProfile=path.join(store,'obs');
 const audio=process.env.SCREENSH_TEST_SHARE_AUDIO==='true';
-// The native receiver plays audio through WASAPI by default, which renderer stats cannot see; route it to the renderer so the test can hear it.
-if(audio)process.env.SCREENSH_DISABLE_NATIVE_AUDIO='1';
 const migrate=process.env.SCREENSH_TEST_RELAY_MIGRATION==='true';
 const resume=process.env.SCREENSH_TEST_DIRECT_RESUME==='true';
 const withoutAddon=process.env.SCREENSH_TEST_WITHOUT_RELAY_ADDON==='true';
@@ -175,6 +173,8 @@ async function run(){
       await request('join-server',member);
       if (!allowRelay) await new Promise(resolve=>setTimeout(resolve,2200));
       const video=document.querySelector('video');
+      // Native playout applies the page volume, so a muted test page would always measure silence.
+      if(audio)video.muted=false;
       socket.onAny((event,value)=>{if(event.startsWith('direct-share-'))console.log('[Direct test]',event,value?.id,value?.from);});
       const player=window.relayPlayer=new DirectWatchSession({socket,request,target,host,video,allowRelay,relayVersion:1,audioEnabled:audio,
         onFailure:error=>{window.relayFailure=error.message;}});
@@ -197,7 +197,7 @@ async function run(){
     })()`,true);
     return {read:()=>win.webContents.executeJavaScript(`(()=>{
       const state=relayPlayer.native?.stats();
-      return {frames:state?.displayed,codec:state?.codec,transport:state?.transport,rttMs:state?.rttMs,peak:state?.audio?.peak,played:state?.audio?.played,relayed:relayPlayer.relayed,distributing:relayPlayer.distributing,
+      return {frames:state?.displayed,codec:state?.codec,transport:state?.transport,rttMs:state?.rttMs,peak:state?.nativeAudioPeak??state?.audio?.peak,played:state?.nativeAudioFramesPlayed??state?.audio?.played,relayed:relayPlayer.relayed,distributing:relayPlayer.distributing,
         active:relayPlayer.active?.id, failure:window.relayFailure};
     })()`),exec:source=>win.webContents.executeJavaScript(source,true)};
   }
@@ -266,7 +266,7 @@ async function run(){
   const beforeLoss=await c.read();
   const started=Date.now();
   await b.exec('void relaySocket.disconnect()');
-  const fallback=await frames(c,'C recovered from A',s=>s.active&&s.active!==relayed.active&&!s.relayed&&['libwebrtc','udp-fec'].includes(s.transport)&&s.frames>beforeLoss.frames+12&&(!audio||s.played>beforeLoss.played+2400));
+  const fallback=await frames(c,'C recovered from A',s=>s.active&&s.active!==relayed.active&&!s.relayed&&['libwebrtc','udp-fec'].includes(s.transport)&&s.frames>beforeLoss.frames+12&&heard(s));
   assert.deepEqual(requests,[nodes[1].ip,nodes[2].ip]);
   console.log('DIRECT_PEER_RELAY_OK',JSON.stringify({codec,audio,first,relayed,fallback,recoveryAnd12FramesMs:Date.now()-started,originOutputsBeforeFallback:1}));
 }
