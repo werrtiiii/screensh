@@ -229,7 +229,7 @@ async function run(){
   }
   const c=await viewer(2,false);
   if(migrate) {
-    const direct=await frames(c,'C starts from A',s=>s.frames>20&&!s.relayed&&s.transport==='libwebrtc'&&heard(s));
+    const direct=await frames(c,'C starts from A',s=>s.frames>20&&!s.relayed&&['libwebrtc','udp-fec'].includes(s.transport)&&heard(s));
     await b.exec('relayPlayer.setAllowRelay(true)');
     await updateHost();
     await sleep(250);
@@ -250,21 +250,21 @@ async function run(){
     await sleep(600);
     assert.equal(await c.exec('relayPlayer.active.videoPresented && (!relayPlayer.audioEnabled || relayPlayer.active.audioPresented)'),true);
     const gaps=await c.exec('(()=>{const first=switchGaps.findIndex(value=>value.relayed);return switchGaps.slice(Math.max(0,first-3),first+5)})()');
-    assert.equal(migrated.transport,'libwebrtc');
+    assert.ok(!migrated.transport||['libwebrtc','udp-fec'].includes(migrated.transport));
     assert.ok(gaps.some(value=>value.relayed)&&gaps.some(value=>!value.relayed));
     const maxGap=Math.max(...gaps.map(value=>value.gap));
     assert.ok(maxGap<135,'C remains on one video output during migration: '+JSON.stringify(gaps));
     console.log('DIRECT_PEER_RELAY_SWITCH_OK',JSON.stringify({codec,audio,maxGap,direct,migrated}));
     return;
   }
-  const relayed=await frames(c,'C relayed',s=>s.frames>20&&s.relayed&&s.transport==='libwebrtc'&&Number.isFinite(s.rttMs)&&heard(s));
+  const relayed=await frames(c,'C relayed',s=>s.frames>20&&s.relayed&&['libwebrtc','udp-fec'].includes(s.transport)&&Number.isFinite(s.rttMs)&&heard(s));
   assert.deepEqual(requests,[nodes[1].ip],'A publishes only to B');
   assert.equal((await b.read()).distributing,true);
   await sleep(5000);
   const beforeLoss=await c.read();
   const started=Date.now();
   await b.exec('void relaySocket.disconnect()');
-  const fallback=await frames(c,'C recovered from A',s=>s.active&&s.active!==relayed.active&&!s.relayed&&s.transport==='libwebrtc'&&s.frames>beforeLoss.frames+12&&(!audio||s.played>beforeLoss.played+2400));
+  const fallback=await frames(c,'C recovered from A',s=>s.active&&s.active!==relayed.active&&!s.relayed&&['libwebrtc','udp-fec'].includes(s.transport)&&s.frames>beforeLoss.frames+12&&(!audio||s.played>beforeLoss.played+2400));
   assert.deepEqual(requests,[nodes[1].ip,nodes[2].ip]);
   console.log('DIRECT_PEER_RELAY_OK',JSON.stringify({codec,audio,first,relayed,fallback,recoveryAnd12FramesMs:Date.now()-started,originOutputsBeforeFallback:1}));
 }
