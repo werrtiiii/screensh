@@ -565,8 +565,12 @@ input[type="range"] { accent-color: var(--primary); cursor: pointer; }
 .screen-share-settings[data-share-kind="obs"] #settings-panel-audio,
 .screen-share-settings[data-share-kind="obs"] .form-group:has(#videoEncoderSelect, #captureMethodSelect, #bitrateInput, #audioBitrateSelect) { display: none; }
 @media (max-width: 760px) {
-  .source-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
-  .share-quick-panel { max-height: 40vh; }
+  /* Stacked: sources keep a usable height, basic options become one compact row below them. */
+  .source-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(200px, 1fr) auto; overflow-y: auto; }
+  .share-quick-panel { max-height: none; overflow: visible; gap: 12px; padding: 12px 4px 4px; border-left: 0; border-top: 1px solid var(--border); }
+  #pickerBasics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: end; }
+  #pickerBasics .form-group { margin: 0; }
+  #pickerBasics .form-group:has(#shareAudioCheckbox) { grid-column: 1 / -1; }
 }
 
 

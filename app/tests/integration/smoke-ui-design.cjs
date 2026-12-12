@@ -81,6 +81,9 @@ app.whenReady().then(async () => {
     await wait(`document.querySelector('#pickerBasics #resolutionSelect')===window.originalResolution`);
     assert.ok(await run(`document.querySelector('#btnConfirmShare').disabled && document.querySelector('#btnConfirmShare').offsetWidth>0`));
     await shot('ui-picker-light');
+    win.setSize(720,760);await new Promise(resolve=>setTimeout(resolve,300));
+    assert.equal(await win.webContents.executeJavaScript(`(()=>{const list=document.querySelector('.source-dialog .screen-list').getBoundingClientRect(),panel=document.querySelector('#shareQuickPanel');return list.height>=180&&getComputedStyle(panel).borderLeftWidth==='0px'})()`),true,'narrow picker keeps the source list usable');
+    await shot('ui-picker-narrow');win.setSize(960,640);await new Promise(resolve=>setTimeout(resolve,300));
     await run(`document.querySelector('.screen-item').click();document.querySelector('#btnPickerAdvanced').click()`);
     assert.ok(await run(`!document.querySelector('#btnConfirmShare').disabled && !!document.querySelector('#screenShareSettings #allowPeerRelayCheckbox')`));
     await shot('ui-advanced-light');
