@@ -154,6 +154,11 @@ public:
             }
             if (result < 0) return false;
             decodedFramesCount++;
+            // AMF's 64X16_1080P_CODED_1082 mode pads 1080p without a crop.
+            // Limit the visible rows before CPU copies, texture export and stats.
+            // Keep the backing surface, plane offsets and strides intact.
+            if (id == AV_CODEC_ID_AV1 && frame->width == 1920 && frame->height == 1082)
+                frame->height = 1080;
             const bool written = writeFrame(generation);
             av_frame_unref(frame);
             av_frame_unref(pixels);
