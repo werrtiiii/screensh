@@ -17,6 +17,8 @@ const {ScreenObsRuntime}=require('../../main/screen-obs-runtime.cjs');
 const root=path.resolve(__dirname,'../..'),store=path.join(root,'.runtime-probe','peer-relay-'+Date.now());
 const obsProfile=path.join(store,'obs');
 const audio=process.env.SCREENSH_TEST_SHARE_AUDIO==='true';
+// The native receiver plays audio through WASAPI by default, which renderer stats cannot see; route it to the renderer so the test can hear it.
+if(audio)process.env.SCREENSH_DISABLE_NATIVE_AUDIO='1';
 const migrate=process.env.SCREENSH_TEST_RELAY_MIGRATION==='true';
 const resume=process.env.SCREENSH_TEST_DIRECT_RESUME==='true';
 const withoutAddon=process.env.SCREENSH_TEST_WITHOUT_RELAY_ADDON==='true';
@@ -88,7 +90,7 @@ async function run(){
   await request(host,'join-server',member(0));
   const engine=new ScreenObsRuntime(obsProfile,(message,id)=>outputs.fail(id,message));
   if (audio) {
-    const tone=new BrowserWindow({show:false,width:400,height:240,title:'ScreenSh relay test tone',webPreferences:{backgroundThrottling:false}});
+    const tone=new BrowserWindow({show:false,x:-3000,y:-3000,width:400,height:240,title:'ScreenSh relay test tone',webPreferences:{backgroundThrottling:false}});
     cleanup.push(()=>tone.destroy());
     await tone.loadURL('data:text/html,<title>ScreenSh relay test tone</title>');
     tone.showInactive();
