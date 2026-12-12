@@ -192,7 +192,7 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
       rawPacketsLost:nativeStats?.rawPacketsLost, rawPacketsExpected:nativeStats?.rawPacketsExpected,
       framesRecoveredByFec:nativeStats?.framesRecoveredByFec,
       audioPacketsReceived:nativeStats?.audioPacketsReceived, audioSamplesReceived:nativeStats?.audioSamplesReceived,
-      nativeAudioFramesPlayed:nativeStats?.nativeAudioFramesPlayed, nativeAudioPeak:nativeStats?.nativeAudioPeak,
+      nativeAudioFramesPlayed:nativeStats?.nativeAudioFramesPlayed, nativeAudioPeak:nativeStats?.nativeAudioPeak, nativeAudioUnderruns:nativeStats?.nativeAudioUnderruns, nativeAudioDiscardedFrames:nativeStats?.nativeAudioDiscardedFrames, nativeAudioQueuedMs:nativeStats?.nativeAudioQueuedMs,
       nackCount:nativeStats?.nackCount, jitterMs:nativeStats?.jitterMs,
       webrtcFramesReceived:nativeStats?.webrtcFramesReceived,
       webrtcFramesDecoded:nativeStats?.webrtcFramesDecoded,
