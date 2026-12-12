@@ -110,6 +110,7 @@ export function applyServerState(data, restoring = false) {
   state.suspendedDirectShares = data.suspendedDirectShares;
   state.directShareSupported = data.directShareSupported === true;
   state.directHevcSupported = data.directHevcSupported === true;
+  state.webShareResume = data.webShareSupported === 2;
   document.dispatchEvent(new Event('video-relay-state'));
   if(state.pendingShareRelay&&!state.videoRelay?.ready||state.isSharing&&state.activeShareRelay&&!state.startingShare&&(!state.videoRelay?.ready||!me.isSharing))void stopSharing();
   state.serverUsers = data.users;
@@ -145,6 +146,7 @@ export function connectServer(url = (state.roomId && connectedServerEndpoint) ||
   socket.on('voice-activity', data => window.channelVoice?.activity(data));
   socket.on('interaction', receiveInteraction);
   socket.on('web-share-viewers', detail => document.dispatchEvent(new CustomEvent('screensh-web-share-viewers', { detail })));
+  socket.on('web-share-viewer-stats', detail => document.dispatchEvent(new CustomEvent('screensh-web-share-viewer-stats', { detail })));
   socket.on('web-share-updated', detail => document.dispatchEvent(new CustomEvent('screensh-web-share-updated', { detail })));
   socket.on('web-share-keyframe-requested', detail => document.dispatchEvent(new CustomEvent('screensh-web-share-keyframe', { detail })));
   socket.on('channel-deleted', () => {

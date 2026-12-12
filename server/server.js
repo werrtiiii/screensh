@@ -14,7 +14,7 @@ const { createDirectShareSignaling } = require('./direct-share.cjs');
 const { createWebShare } = require('./web-share.cjs');
 const {normalizeNetwork,externalRelayStatus,privateIp,relayEndpoint}=require('./network-settings.cjs');
 
-function createSignalingServer({ stateFile = null, initialPeers = process.env.SCREENSH_EASYTIER_PEERS, trustedProxies = process.env.SCREENSH_TRUST_PROXY || 'loopback', disconnectGraceMs = 6000, presenceTtlMs = 45000, presenceSweepMs = 5000, temporaryChannelIdleMs = 300000, mediaMtxEndpoints = null } = {}) {
+function createSignalingServer({ stateFile = null, initialPeers = process.env.SCREENSH_EASYTIER_PEERS, trustedProxies = process.env.SCREENSH_TRUST_PROXY || 'loopback', disconnectGraceMs = 6000, presenceTtlMs = 45000, presenceSweepMs = 5000, temporaryChannelIdleMs = 300000, mediaMtxEndpoints = null, webShareResumeMs = 300000, webShareMaxViewers = 10 } = {}) {
   const uptimeStart = performance.now();
   const dataDir = stateFile ? path.dirname(stateFile) : null;
   const mediaDir = dataDir ? path.join(dataDir, 'media') : null;
@@ -159,7 +159,7 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
   const disconnectedMembers = new Map();
   const forgetDisconnected = key => {
     const record = disconnectedMembers.get(key);
-    if (record) { clearTimeout(record.timer); directSharing.expire(record.socketId); webShare?.cleanupForMember(record.socketId); }
+    if (record) { clearTimeout(record.timer); directSharing.expire(record.socketId); }
     disconnectedMembers.delete(key);
   };
   server.on('close', () => { for (const key of disconnectedMembers.keys()) forgetDisconnected(key); webShare?.closeAll(); });
@@ -272,7 +272,7 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
     });
   }
   const snapshot = () => ({ serverId: saved.serverId, serverName: saved.serverName, videoRelay:relayStatus(),networkSettings:{name:saved.networkSettings.name,dhcp:saved.networkSettings.dhcp,relayHost:saved.networkSettings.relayHost,relayPort:saved.networkSettings.relayPort,revision:saved.networkRevision}, lolping: 'easytier-udp-v1', channels: saved.channels.map(publicChannel), easytierPeers: saved.easytierPeers, passwordRequired: !!saved.password, serverIcon: imageRef(saved.serverIcon),
-    directShareSupported: true, directRelayVersion:1, directResumeSupported:true, directHevcSupported:true, webShareSupported: true,
+    directShareSupported: true, directRelayVersion:1, directResumeSupported:true, directHevcSupported:true, webShareSupported: 2,
     suspendedDirectShares: [...disconnectedMembers.values()].filter(({user})=>user.isSharing&&user.directShare&&user.directResume).map(({socketId,user})=>({socketId,channelId:user.channelId,directShareId:user.directShare})),
     serverStats: { users: members.size, maxUsers: 100, channels: saved.channels.length, uptimeMs: Math.max(0, performance.now() - uptimeStart), createdAt: saved.createdAt, serverTime: Date.now() },
     soundMembers: [...members.values(), ...[...disconnectedMembers.values()].map(record => record.user)].map(u => ({ memberId: u.memberId, channelId: u.channelId })),
@@ -302,6 +302,8 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
   syncTemporaryChannels();
   webShare = createWebShare({
     app,
+    resumeWindowMs: webShareResumeMs,
+    maxViewers: webShareMaxViewers,
     members,
     io,
     getChannelName: id => saved.channels.find(c => c.id === id)?.name || '',
@@ -336,7 +338,7 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
       u.lolpingEndpoint = endpoint; publish();
       return {};
     });
-    handle('server-info', () => ({ protocol: 2, channelFeatures: 1, chatVersion: 1, serverId: saved.serverId, serverName: saved.serverName, passwordRequired: !!saved.password, appPresence: true, directRelayVersion:1, webShareSupported: true, publicUrl: saved.networkSettings.publicUrl || '' }));
+    handle('server-info', () => ({ protocol: 2, channelFeatures: 1, chatVersion: 1, serverId: saved.serverId, serverName: saved.serverName, passwordRequired: !!saved.password, appPresence: true, directRelayVersion:1, webShareSupported: true, webShareResumeSupported: true, publicUrl: saved.networkSettings.publicUrl || '' }));
     handle('get-network-settings',()=>{
       if(role(requireMember().key)!=='host')throw Error('只有服主可以查看组网密码');
       return {network:{...saved.networkSettings},enabled:saved.videoRelayEnabled};
@@ -370,6 +372,14 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
       if(!saved.videoRelayEnabled||!status.ready||!target?.isSharing||!target.relaySession||!user.channelId||user.channelId!==target.channelId)throw Error('当前频道没有可观看的服务器转发流');
       return {...target.relaySession,...relayEndpoint(status),token:relayToken(socket.id,user.channelId,target.relaySession.path,'read')};
     });
+    const withWebShareInfo = session => {
+      const publicUrl = saved.networkSettings.publicUrl || '';
+      const warnings = [];
+      if (!publicUrl) warnings.push({ code: 'public-url-missing', message: '外网观众可能打不开，请服主在服务器设置里填写公开地址。' });
+      else if (!mediaMtxEndpoints && !process.env.MTX_WEBRTCADDITIONALHOSTS && !/^(localhost|127\.|10\.|192\.168\.)/i.test(new URL(publicUrl).hostname))
+        warnings.push({ code: 'media-port-unconfigured', message: '服务器的媒体端口（MediaMTX WebRTC）可能未对外配置，外网观众可能看不到画面，请服主检查端口和防火墙。' });
+      return { ...session, publicUrl, warnings };
+    };
     handle('create-web-share', async payload => {
       const user = requireMember();
       const session = await webShare.createOrGetForMember({
@@ -378,12 +388,12 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
         password: payload?.password,
         regenerate: payload?.regenerate === true,
       });
-      return { ...session, publicUrl: saved.networkSettings.publicUrl || '' };
+      return withWebShareInfo(session);
     });
     handle('update-web-share', async payload => {
       requireMember();
       const session = await webShare.updatePasswordForMember(socket.id, payload?.password ?? '');
-      return { ...session, publicUrl: saved.networkSettings.publicUrl || '' };
+      return withWebShareInfo(session);
     });
     handle('revoke-web-share', () => {
       requireMember();
@@ -393,7 +403,13 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
     handle('get-web-share', () => {
       requireMember();
       const session = webShare.getForMember(socket.id);
-      return { session: session ? { ...session, publicUrl: saved.networkSettings.publicUrl || '' } : null };
+      return { session: session ? withWebShareInfo(session) : null };
+    });
+    handle('resume-web-share', () => {
+      const user = requireMember();
+      if (!user.isSharing) return { session: null, pending: true };
+      const session = webShare.resumeForMember({ socketId: socket.id, user });
+      return { session: session ? withWebShareInfo(session) : null };
     });
     let chatTokens=5,chatRefill=Date.now();
     const chatAvatar=message=>message.avatar||imageRef(saved.userProfiles[Object.keys(saved.memberHistory).find(key=>saved.memberHistory[key].id===message.authorId)]?.avatar);
@@ -514,6 +530,7 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
       }
       forgetDisconnected(key);
       members.set(socket.id,user);
+      if (user.isSharing) webShare.resumeForMember({ socketId: socket.id, user });
       socket.join('members'); if (channelId) socket.join(group(channelId)); publish();
       return {...snapshot(),directResume};
     });
@@ -738,7 +755,7 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
     });
     for (const sharing of [true, false]) handle(sharing ? 'start-sharing' : 'stop-sharing', payload => {
       const u = requireMember(); if (sharing && !u.channelId) throw new Error('请先加入频道');
-      if (!sharing) webShare.cleanupForMember(socket.id);
+      if (!sharing) webShare.suspendForMember(socket.id);
       if(sharing&&payload?.relayPath){if(!saved.videoRelayEnabled||!relay.status().ready||u.relaySession?.path!==payload.relayPath)throw Error('服务器转发会话已失效');}
       else delete u.relaySession;
       u.shareAudio = sharing && typeof payload?.shareAudio === 'boolean' ? payload.shareAudio : null;
@@ -762,9 +779,9 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
           forgetDisconnected(u.key); publish();
         }, disconnectGraceMs);
         record.timer.unref?.(); disconnectedMembers.set(u.key, record);
-      } else {
-        webShare.cleanupForMember(socket.id);
       }
+      if (unexpected) webShare.suspendForMember(socket.id);
+      else webShare.cleanupForMember(socket.id);
       publish();
     }
     handle('leave-server', () => { leave(); return {}; });

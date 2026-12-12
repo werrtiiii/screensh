@@ -507,6 +507,7 @@ export function updateSharingUI(sharing) {
   $('#btnStopShare').classList.toggle('hidden', !showStop);
   $('#btnStopShare').disabled = state.stoppingShare || state.leaving;
   $('#btnWebShare')?.classList.toggle('hidden', !(sharing && !state.stoppingShare && !state.shareCleanupFailed));
+  document.dispatchEvent(new CustomEvent('screensh-sharing-ui', { detail: { sharing: !!sharing && !state.stoppingShare } }));
   updateTransportBadge();
   $('#btnStopShare').textContent = state.stoppingShare ? '正在停止…' : state.shareCleanupFailed ? '重试停止' : '停止共享';
 }
