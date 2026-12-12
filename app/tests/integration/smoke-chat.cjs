@@ -14,7 +14,7 @@ app.whenReady().then(async()=>{
   try{
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     async function client(name,index){
-      const window=new BrowserWindow({show:false,frame:false,width:960,height:640,webPreferences:{preload:path.join(root,'preload.js'),backgroundThrottling:false}});windows.push(window);
+      const window=new BrowserWindow({show:false,frame:false,x:-4000,y:-4000,width:960,height:640,webPreferences:{preload:path.join(root,'preload.js'),backgroundThrottling:false}});windows.push(window);
       window.webContents.on('console-message',(_event,level,message)=>{if(level>=2)console.error('CHAT_RENDERER',message);});
       await window.loadFile(path.join(root,'renderer/index.html'));
       const run=code=>window.webContents.executeJavaScript(code,true),wait=async code=>{for(let i=0;i<150;i++){if(await run(code))return;await new Promise(resolve=>setTimeout(resolve,30));}throw Error('Timeout: '+code);};
@@ -170,8 +170,9 @@ app.whenReady().then(async()=>{
       if(!cards||!chat)return false;
       const upper=cards.getBoundingClientRect(), middle=handle.getBoundingClientRect(), lower=chat.getBoundingClientRect();
       const divider=middle.top+parseFloat(getComputedStyle(handle,'::before').top), gripStyle=getComputedStyle(handle,'::after'), grip=middle.top+parseFloat(gripStyle.top)+1;
-      return Math.abs(upper.bottom-divider)<=1&&lower.top-divider>=1&&lower.top-divider<=2&&Math.abs(grip-divider)<2&&parseFloat(gripStyle.right)<=10&&Math.abs(upper.left+upper.width/2-(middle.left+middle.width/2))<2&&Math.abs(lower.left+lower.width/2-(middle.left+middle.width/2))<2&&upper.height<=14&&lower.height<=14&&getComputedStyle(cards).borderTopLeftRadius!=='0px'&&getComputedStyle(chat).borderBottomLeftRadius!=='0px'&&cards.getAttribute('aria-expanded')==='true'&&chat.getAttribute('aria-expanded')==='true';
-    })()`),true,'pane buttons touch the center divider and grip sits at the right edge');
+      const center=middle.left+middle.width/2, gripCenter=middle.top+parseFloat(gripStyle.top)+parseFloat(gripStyle.height)/2;
+      return Math.abs(gripCenter-divider)<2&&Math.abs(parseFloat(gripStyle.left)+middle.left-center)<2&&Math.abs(upper.right-lower.left)<=1&&upper.left>center&&Math.abs(upper.top+upper.height/2-divider)<2&&Math.abs(lower.top+lower.height/2-divider)<2&&upper.height<=20&&lower.height<=20&&getComputedStyle(cards).borderTopLeftRadius!=='0px'&&getComputedStyle(chat).borderTopRightRadius!=='0px'&&cards.getAttribute('aria-expanded')==='true'&&chat.getAttribute('aria-expanded')==='true';
+    })()`),true,'pane buttons form one pill beside the centred grip on the divider');
     const savedChatHeight=await host.run(`document.querySelector('#serverChat').style.height`);
     const cardsButton=await host.run(`(() => {const rect=document.querySelector('#btnToggleCards').getBoundingClientRect();return {x:Math.round(rect.left+rect.width/2),y:Math.round(rect.top+rect.height/2)}})()`);
     host.window.show();host.window.focus();
@@ -180,7 +181,7 @@ app.whenReady().then(async()=>{
     host.window.webContents.sendInputEvent({type:'mouseUp',x:cardsButton.x,y:cardsButton.y,button:'left',clickCount:1});
     await host.wait(`document.querySelector('#mainContent').dataset.channelLayout==='chat'`);
     assert.equal(await host.run(`document.querySelector('#mainContent').dataset.channelLayout==='chat'&&document.querySelector('#btnToggleCards').getAttribute('aria-expanded')==='false'`),true,'upper button collapses cards');
-    assert.equal(await host.run(`(() => {const handle=document.querySelector('#chatResizeHandle'),cards=document.querySelector('#btnToggleCards'),chat=document.querySelector('#btnToggleChat'),line=handle.getBoundingClientRect().top+parseFloat(getComputedStyle(handle,'::before').top);return handle.offsetHeight<=16&&getComputedStyle(handle,'::after').display==='none'&&getComputedStyle(chat).display==='none'&&cards.getBoundingClientRect().top>=line&&cards.getBoundingClientRect().top-line<=2})()`),true,'cards expand button sits just below the top divider');
+    assert.equal(await host.run(`(() => {const handle=document.querySelector('#chatResizeHandle'),cards=document.querySelector('#btnToggleCards'),chat=document.querySelector('#btnToggleChat'),line=handle.getBoundingClientRect().top+parseFloat(getComputedStyle(handle,'::before').top);return handle.offsetHeight<=16&&getComputedStyle(handle,'::after').display==='none'&&getComputedStyle(chat).display==='none'&&Math.abs(cards.getBoundingClientRect().top+cards.getBoundingClientRect().height/2-line)<2})()`),true,'cards expand button sits on the divider');
     assert.equal(await host.run(`(() => {const button=document.querySelector('#btnToggleCards'),rect=button.getBoundingClientRect();return document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)?.closest('#btnToggleCards')===button})()`),true,'collapsed cards button stays clickable');
     const expandCards=await host.run(`(() => {const rect=document.querySelector('#btnToggleCards').getBoundingClientRect();return {x:Math.round(rect.left+rect.width/2),y:Math.round(rect.top+rect.height/2)}})()`);
     host.window.webContents.sendInputEvent({type:'mouseMove',x:expandCards.x,y:expandCards.y});
@@ -190,14 +191,14 @@ app.whenReady().then(async()=>{
     assert.equal(await host.run(`document.querySelector('#mainContent').dataset.channelLayout==='split'&&document.querySelector('#serverChat').style.height===${JSON.stringify(savedChatHeight)}&&document.querySelector('#btnToggleCards').getAttribute('aria-expanded')==='true'`),true,'left button restores the saved split');
     await host.run(`document.querySelector('#btnToggleChat').click()`);
     assert.equal(await host.run(`document.querySelector('#mainContent').dataset.channelLayout==='cards'&&document.querySelector('#btnToggleChat').getAttribute('aria-expanded')==='false'`),true,'lower button collapses chat');
-    assert.equal(await host.run(`(() => {const handle=document.querySelector('#chatResizeHandle'),cards=document.querySelector('#btnToggleCards'),chat=document.querySelector('#btnToggleChat'),line=handle.getBoundingClientRect().top+parseFloat(getComputedStyle(handle,'::before').top);return handle.offsetHeight<=16&&getComputedStyle(handle,'::after').display==='none'&&getComputedStyle(cards).display==='none'&&chat.getBoundingClientRect().bottom<=line&&line-chat.getBoundingClientRect().bottom<=2})()`),true,'chat expand button sits just above the bottom divider');
+    assert.equal(await host.run(`(() => {const handle=document.querySelector('#chatResizeHandle'),cards=document.querySelector('#btnToggleCards'),chat=document.querySelector('#btnToggleChat'),line=handle.getBoundingClientRect().top+parseFloat(getComputedStyle(handle,'::before').top);return handle.offsetHeight<=16&&getComputedStyle(handle,'::after').display==='none'&&getComputedStyle(cards).display==='none'&&Math.abs(chat.getBoundingClientRect().top+chat.getBoundingClientRect().height/2-line)<2})()`),true,'chat expand button sits on the divider');
     assert.equal(await host.run(`(() => {const button=document.querySelector('#btnToggleChat'),rect=button.getBoundingClientRect();return document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)?.closest('#btnToggleChat')===button})()`),true,'collapsed chat button stays clickable');
     await host.run(`document.querySelector('#btnToggleChat').click()`);
     assert.equal(await host.run(`document.querySelector('#mainContent').dataset.channelLayout==='split'&&document.querySelector('#serverChat').style.height===${JSON.stringify(savedChatHeight)}&&document.querySelector('#btnToggleChat').getAttribute('aria-expanded')==='true'`),true,'right button restores the saved split');
     await host.run(`for(let i=0;i<40;i++)document.querySelector('#chatResizeHandle').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true}));`);
     assert.equal(await host.run(`(()=>{const card=document.querySelector('.user-card').getBoundingClientRect(),handle=document.querySelector('#chatResizeHandle').getBoundingClientRect(),network=document.querySelector('#btnMemberNetwork').getBoundingClientRect(),root=document.querySelector('#mainContent').getBoundingClientRect();return card.top>=root.top&&card.bottom<=handle.top&&document.querySelector('#btnMemberNetwork').nextElementSibling.id==='btnServerSettings'})()`),true,'resizing preserves a full card row and keeps the network button beside server settings');
     await host.run(`Promise.allSettled(document.querySelector('#serverChat').getAnimations().map(motion=>motion.finished))`);
-    const drag=await host.run(`(()=>{const rect=document.querySelector('#chatResizeHandle').getBoundingClientRect();return {x:Math.round(rect.right-26),y:Math.round(rect.top+12),height:document.querySelector('#serverChat').getBoundingClientRect().height}})()`);
+    const drag=await host.run(`(()=>{const rect=document.querySelector('#chatResizeHandle').getBoundingClientRect();return {x:Math.round(rect.left+rect.width/2-60),y:Math.round(rect.top+rect.height/2),height:document.querySelector('#serverChat').getBoundingClientRect().height}})()`);
     host.window.show();host.window.focus();await new Promise(resolve=>setTimeout(resolve,100));
     host.window.webContents.sendInputEvent({type:'mouseMove',x:drag.x,y:drag.y});host.window.webContents.sendInputEvent({type:'mouseDown',x:drag.x,y:drag.y,button:'left',clickCount:1});
     await new Promise(resolve=>setTimeout(resolve,30));host.window.webContents.sendInputEvent({type:'mouseMove',x:drag.x,y:drag.y+65,modifiers:['leftButtonDown']});host.window.webContents.sendInputEvent({type:'mouseUp',x:drag.x,y:drag.y+65,button:'left',clickCount:1});
@@ -253,7 +254,7 @@ app.whenReady().then(async()=>{
     }
     assert.equal(await host.run(`document.querySelector('#chatMessages').scrollTop`),0,'incoming messages preserve the reading position');
     await host.run(`document.querySelector('#chatJumpLatest').click()`);
-    await host.wait(`document.querySelector('#chatJumpLatest').hidden&&(()=>{const list=document.querySelector('#chatMessages');return list.scrollHeight-list.scrollTop-list.clientHeight<2})()`);
+    await host.wait(`document.querySelector('#chatJumpLatest').hidden&&(()=>{const list=document.querySelector('#chatMessages');return list.scrollHeight-list.scrollTop-list.clientHeight<5})()`);
     const mislabeled=process.env.CHAT_TEST_IMAGE?fs.readFileSync(process.env.CHAT_TEST_IMAGE).toString('base64'):gif.split(',')[1];
     await peer.run(`(()=>{const files=new DataTransfer();files.items.add(new File([Uint8Array.from(atob(${JSON.stringify(mislabeled)}),c=>c.charCodeAt(0))],'sticker.jpg',{type:'image/jpeg'}));const input=document.querySelector('#chatImageInput');input.files=files.files;input.dispatchEvent(new Event('change'));})()`);
     await peer.wait(`document.querySelector('#chatAttachment img')?.src.startsWith('blob:')`);

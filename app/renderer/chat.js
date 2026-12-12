@@ -159,6 +159,10 @@ export function initChat({state,getSocket,requestServer}) {
     list.scrollTop = list.scrollHeight;
     list.focus({ preventScroll: true });
     syncJumpLatest();
+    // Lazy images near the end load after the jump and grow the list; stay at the latest message.
+    const keepLatest = () => { if (atBottom()) list.scrollTop = list.scrollHeight; };
+    list.addEventListener('load', keepLatest, true);
+    setTimeout(() => list.removeEventListener('load', keepLatest, true), 2000);
   };
   const cache=promise=>promise.catch(error=>{console.error('Chat cache:',error);if(!cacheFailed){cacheFailed=true;toast('本地聊天记录保存失败，可在设置中清理缓存','error');}});
   const videos=createChatVideos({getContext:()=>context,getGeneration:()=>generation,getSocket,requestServer,readChatImage,saveChatImage,cache});
