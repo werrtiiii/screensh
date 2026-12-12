@@ -119,7 +119,7 @@
 .chat-resize-handle:hover::after,.chat-resize-handle:focus-visible::after,.channel-panel-dragging > .chat-resize-handle::after { background:var(--primary); width:40px; }
 .chat-resize-handle:focus-visible { outline:none; }
 .chat-pane-toggle { position:absolute; z-index:1; top:50%; width:26px; height:18px; padding:0; display:grid; place-items:center; transform:translateY(-50%); border:1px solid var(--border); background:var(--surface2); color:var(--text2); cursor:pointer; opacity:0; pointer-events:none; transition:opacity var(--motion-fast),background-color var(--motion-fast),color var(--motion-fast); }
-.chat-resize-handle:hover .chat-pane-toggle,.chat-resize-handle:focus-within .chat-pane-toggle,.channel-panel-dragging > .chat-resize-handle .chat-pane-toggle { opacity:1; pointer-events:auto; }
+.chat-resize-handle:hover .chat-pane-toggle,.chat-resize-handle:focus-visible .chat-pane-toggle,.chat-resize-handle:has(:focus-visible) .chat-pane-toggle,.channel-panel-dragging > .chat-resize-handle .chat-pane-toggle { opacity:1; pointer-events:auto; }
 .chat-pane-toggle:hover { background:var(--hover); color:var(--text); }
 .chat-pane-toggle:focus-visible { outline:2px solid var(--primary); outline-offset:-2px; }
 .chat-pane-toggle svg { width:12px; height:12px; }
