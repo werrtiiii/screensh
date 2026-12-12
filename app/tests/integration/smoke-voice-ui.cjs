@@ -217,7 +217,7 @@ ipcMain.handle('start-easytier', event => addresses.get(event.sender.id));
     assert.equal(await run(guest, `document.querySelector('#btnLeaveChannel').disabled`),false,'card exit stays usable after channel changes and microphone replacement');
     await run(guest, `document.querySelector('#btnLeaveChannel').click()`);
     await wait(guest, `(async()=>{const {state}=await import('./shared.js');return state.channelId===null && !window.channelVoice.isEnabled();})()`);
-    assert.equal(await run(guest, `document.querySelector('#room').classList.contains('active') && document.querySelector('#btnShare').classList.contains('hidden') && document.querySelector('#btnRoomSettingsToolbar').classList.contains('hidden') && document.querySelectorAll('.user-card').length===0 && document.querySelectorAll('#userList li').length===2`),true);
+    assert.equal(await run(guest, `document.querySelector('#room').classList.contains('active') && document.querySelector('#btnShare').classList.contains('hidden') && document.querySelectorAll('.user-card').length===0 && document.querySelectorAll('#userList li').length===2`),true);
     await wait(guest, `voicePCs.every(pc=>pc.connectionState==='closed') && capturedMicrophones.every(stream=>stream.getTracks().every(track=>track.readyState==='ended'))`);
     await wait(host, `document.querySelectorAll('.user-card').length===1 && document.querySelectorAll('#userList li').length===2`);
     await run(guest, `document.querySelector('.channel-button').click()`);

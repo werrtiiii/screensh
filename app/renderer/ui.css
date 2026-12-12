@@ -283,7 +283,7 @@ input[type="text"], input[type="password"], input[type="number"], .form-control 
 input[type="text"]:focus, input[type="password"]:focus, .form-control:focus { box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 13%, transparent); }
 select.form-control { cursor: pointer; }
 .form-control, input[type="password"], input[type="number"], textarea { font-size: 14px; line-height: 1.5; }
-input[type="number"], output, time, .update-status, .update-acceleration-result, .member-network-table, .server-info, .transport-badge, .picker-params-pill { font-variant-numeric: tabular-nums; }
+input[type="number"], output, time, .update-status, .update-acceleration-result, .member-network-table, .server-info, .transport-badge { font-variant-numeric: tabular-nums; }
 input::placeholder, textarea::placeholder { color: var(--text2); opacity: 1; }
 input[type="checkbox"] { background: color-mix(in srgb, var(--text2) 30%, var(--surface)); border-color: color-mix(in srgb, var(--text2) 55%, var(--surface)); transition: background-color 140ms, border-color 140ms; }
 input[type="checkbox"]::before { transition: transform 180ms var(--ease-out); }
@@ -332,7 +332,6 @@ input[type="range"] { accent-color: var(--primary); cursor: pointer; }
 #settingsModal .modal-body > .settings-panel:not([hidden]) { animation: ui-tab var(--motion-enter) var(--ease-out); }
 .settings-panel-title { font-family: var(--font-heading); font-size: 17px; font-weight: 500; line-height: 1.5; margin: 0 0 6px; color: var(--text); }
 .update-acceleration-details { margin-top: 10px; }
-.update-acceleration-details summary { cursor: pointer; color: var(--text2); font-size: 12px; padding: 6px 0; }
 #settingsModal .form-group { margin: 0; padding: 18px 0; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; scroll-margin-top: 2px; }
 #settingsModal .form-group:last-child { border-bottom: 0; }
 #settingsModal .form-group > label { color: var(--text); font-size: 13px; font-weight: 400; line-height: 1.7; }
@@ -361,7 +360,7 @@ input[type="range"] { accent-color: var(--primary); cursor: pointer; }
 .accompaniment-menu, .accompaniment-more-list { animation: ui-menu var(--motion-enter) var(--ease-out); }
 .context-menu, .microphone-popover, .speaker-control .speaker-popover, .interaction-picker, .accompaniment-menu, .accompaniment-more-list, .toast { background: linear-gradient(135deg, var(--glass-shine), transparent 65%), var(--glass-fill); border-color: var(--glass-edge); box-shadow: inset 0 1px 0 var(--glass-shine), var(--shadow); backdrop-filter: blur(12px) saturate(1.15); -webkit-backdrop-filter: blur(12px) saturate(1.15); }
 #screenPicker > .source-dialog { transform-origin: center; animation: ui-share-expand 150ms var(--ease-out); background: var(--bg); backdrop-filter: none; -webkit-backdrop-filter: none; }
-.source-dialog .source-surface { background: var(--surface); }
+.source-dialog .source-surface { background: transparent; border-radius: 0; }
 .source-dialog .modal-header { background: transparent; }
 .share-picker-footer { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
 .share-source-summary { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; }
@@ -378,14 +377,12 @@ input[type="range"] { accent-color: var(--primary); cursor: pointer; }
 .screen-share-settings .form-group:last-child { border-bottom: 0; }
 .screen-share-settings .form-group > label { font-size: 13px; font-weight: 400; color: var(--text); }
 .source-tabs { gap: 20px; }
-.source-surface { border: 1px solid var(--border); border-radius: 10px; }
 .source-tab::after { background: var(--primary); opacity: 0; transform: translateY(2px); transition: opacity var(--motion-fast), transform var(--motion-fast) var(--ease-out); }
 .source-tab.active::after { opacity: 1; transform: none; }
 .source-surface > :is([role="tabpanel"], #screenShareSettings):not(.hidden) { animation: ui-tab var(--motion-enter) var(--ease-out); }
 /* Program and screen reuse the same panel, so give screen a distinct animation. */
 .source-surface:has([data-source-tab="screen"].active) > #screenList { animation-name: ui-tab-back; }
 .screen-loading-item { position: relative; display: block; width: 100%; min-width: 0; text-align: center; color: var(--text2); }
-.screen-preview.screen-preview-loading { background:var(--surface2); }
 .screen-preview-loading img { opacity:0; }
 .screen-preview-ready { animation:screen-preview-in var(--motion-enter) var(--ease-out); }
 @keyframes screen-preview-in { from { opacity:0; } to { opacity:1; } }
@@ -557,36 +554,11 @@ input[type="range"] { accent-color: var(--primary); cursor: pointer; }
 .source-layout { display: grid; grid-template-columns: minmax(0, 1fr) 272px; gap: 12px; flex: 1; min-height: 0; }
 .share-quick-panel {
   display: flex; flex-direction: column; gap: 20px; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
-  padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface);
+  padding: 16px; border-left: 1px solid var(--border);
 }
-.quick-group h3 { margin: 0 0 10px; font-size: 14px; font-weight: 600; color: var(--text); }
-.quick-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.quick-option {
-  min-height: 36px; padding: 6px 4px; border: 1px solid transparent; border-radius: 8px;
-  background: var(--surface2); color: var(--text2); font-size: 14px; cursor: pointer;
-  font-variant-numeric: tabular-nums;
-  transition: background-color 140ms, color 140ms, border-color 140ms;
-}
-.quick-option:hover { background: var(--hover); color: var(--text); }
-.quick-option[aria-pressed="true"] { background: var(--primary); color: #fff; }
-.quick-option:focus-visible, .quick-advanced:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-.quick-audio { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--text); cursor: pointer; }
-.quick-audio input { width: 16px; height: 16px; margin: 0; accent-color: var(--primary); cursor: pointer; }
 .quick-obs-note { display: none; margin: 0; color: var(--text2); font-size: 12px; line-height: 1.6; }
-.share-quick-panel[data-share-kind="obs"] .quick-group { display: none; }
+.share-quick-panel[data-share-kind="obs"] #pickerBasics { display: none; }
 .share-quick-panel[data-share-kind="obs"] .quick-obs-note { display: block; }
-.quick-advanced {
-  display: flex; align-items: center; justify-content: space-between; margin-top: auto;
-  padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px;
-  background: transparent; color: var(--text); font-size: 13px; cursor: pointer;
-  transition: background-color 140ms, border-color 140ms, color 140ms;
-}
-.quick-advanced:hover { background: var(--hover); }
-.quick-advanced[aria-expanded="true"] { background: var(--accent-soft); border-color: var(--accent-text); color: var(--accent-text); }
-.quick-advanced-caret { font-size: 16px; transition: transform 160ms var(--ease-out); }
-.quick-advanced[aria-expanded="true"] .quick-advanced-caret { transform: rotate(180deg); }
-/* Basic options live in the right panel, so the advanced view skips them. */
-.screen-share-settings .form-group:has(#resolutionSelect, #frameRateSelect, #shareAudioCheckbox, #sharePresets) { display: none; }
 .screen-share-settings .share-advanced-settings { border: 0; background: transparent; padding: 0; margin: 0; }
 .screen-share-settings .share-advanced-settings > summary { display: none; }
 .screen-share-settings[data-share-kind="obs"] .share-advanced-settings,
@@ -597,36 +569,33 @@ input[type="range"] { accent-color: var(--primary); cursor: pointer; }
   .share-quick-panel { max-height: 40vh; }
 }
 
-/* ===== Share presets & collapsible advanced settings ===== */
-.share-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 6px; }
-.share-preset-btn {
-  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
-  padding: 9px 11px; border: 1px solid var(--border); border-radius: 10px;
-  background: var(--control-bg); color: var(--text); text-align: left; cursor: pointer;
-  transition: background-color 140ms, border-color 140ms, box-shadow 140ms;
+
+/* Keep the lobby action from bleeding through the settings glass. */
+body:has(#settingsModal:not(.hidden)) #btnConnect { background: var(--surface2); box-shadow: none; color: var(--text2); }
+.update-acceleration { padding: 0; border: 0; }
+.update-row .update-status { flex: 1; }
+.update-row button { flex: none; }
+#settings-panel-sharing > section + section { margin-top: 20px; }
+#pickerBasics .form-group { margin: 0 0 18px; }
+#pickerBasics .form-group:last-child { margin-bottom: 0; }
+.source-dialog .screen-preview-loading { background: color-mix(in srgb, var(--text) 10%, var(--bg)); }
+#btnConfirmShare:disabled { background: var(--surface2); color: var(--text2); border-color: var(--border); cursor: default; pointer-events: none; }
+.quick-advanced, .share-advanced-settings > summary, .update-acceleration-details > summary {
+  display: flex; align-items: center; justify-content: space-between; width: 100%;
+  list-style: none; border: 0; background: transparent; padding: 10px 0;
+  font: inherit; font-size: 13px; color: var(--text2); cursor: pointer;
 }
-.share-preset-btn strong { font-size: 13px; font-weight: 600; line-height: 1.35; }
-.share-preset-btn span { font-size: 11px; color: var(--text2); font-variant-numeric: tabular-nums; }
-.share-preset-btn:hover { background: var(--hover); border-color: color-mix(in srgb, var(--accent-text) 38%, var(--border)); }
-.share-preset-btn.active {
-  background: var(--accent-soft); border-color: var(--primary); color: var(--accent-text);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 16%, transparent);
+.quick-advanced { border-top: 1px solid var(--border); }
+:is(.quick-advanced, .share-advanced-settings > summary, .update-acceleration-details > summary):hover { color: var(--accent-text); }
+:is(.quick-advanced, .share-advanced-settings > summary, .update-acceleration-details > summary)::after {
+  content: ''; width: 6px; height: 6px; margin-right: 6px;
+  border: solid currentColor; border-width: 1.5px 1.5px 0 0; transform: rotate(45deg);
+  transition: transform var(--motion-fast);
 }
-.share-preset-btn.active span { color: var(--accent-text); opacity: .9; }
-.share-advanced-settings {
-  margin-top: 12px; border: 1px solid var(--border); border-radius: 10px;
-  background: color-mix(in srgb, var(--surface2) 45%, transparent);
-  padding: 0 12px;
+.quick-advanced[aria-expanded=true]::after, :is(.share-advanced-settings, .update-acceleration-details)[open] > summary::after { transform: rotate(135deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .modal.hidden {
+    opacity: 0; pointer-events: none;
+    transition: opacity 140ms ease-out, display 140ms allow-discrete;
+  }
 }
-.share-advanced-settings > summary {
-  padding: 10px 0; cursor: pointer; font-size: 13px; font-weight: 500; color: var(--text2);
-  list-style: none; display: flex; align-items: center; justify-content: space-between;
-}
-.share-advanced-settings > summary::-webkit-details-marker { display: none; }
-.share-advanced-settings > summary::after {
-  content: '▾'; font-size: 12px; transition: transform 160ms var(--ease-out);
-}
-.share-advanced-settings[open] > summary::after { transform: rotate(180deg); }
-.share-advanced-settings[open] > summary { color: var(--text); border-bottom: 1px solid var(--border); }
-.share-advanced-settings .form-group:last-child { border-bottom: 0; }
-.quick-options-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }

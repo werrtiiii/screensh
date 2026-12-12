@@ -53,9 +53,9 @@ app.whenReady().then(async()=>{
     await wait(`document.querySelector('.external-obs-status').textContent.includes('无法连接')`);
     await run(`document.querySelector('[name="obsPort"]').value='${endpoint.port}';document.querySelector('[name="obsPassword"]').value='wrong';document.querySelector('.external-obs-form').requestSubmit();`);
     await wait(`document.querySelector('.external-obs-status').textContent.includes('密码错误')`);
-    assert.equal(await run(`document.querySelector('#btnConfirmShare').classList.contains('hidden')`),true);
+    assert.equal(await run(`document.querySelector('#btnConfirmShare').disabled`),true);
     await run(`document.querySelector('[name="obsPassword"]').value='fixture-password';document.querySelector('.external-obs-form').requestSubmit();`);
-    await wait(`!document.querySelector('#btnConfirmShare').classList.contains('hidden')`);
+    await wait(`!document.querySelector('#btnConfirmShare').disabled`);
     assert.equal(await run(`document.querySelector('[name="obsPassword"]').value`),'');
     assert.equal(await run(`document.querySelector('.external-obs-scene').textContent`),'已配置的 OBS 场景');
     assert.equal(await run(`!document.querySelector('#screenPicker').classList.contains('hidden')`),true);
@@ -64,7 +64,7 @@ app.whenReady().then(async()=>{
     fs.mkdirSync(data,{recursive:true});fs.writeFileSync(path.join(data,'external-obs-picker.png'),(await win.webContents.capturePage()).toPNG());
     // Selecting other tabs and returning must not leave a stale selection.
     await run(`document.querySelector('[data-source-tab="screen"]').click();`);await wait(`document.querySelector('.screen-item')?.textContent.includes('测试屏幕')`);
-    await run(`document.querySelector('[data-source-tab="obs"]').click();`);await wait(`!document.querySelector('#btnConfirmShare').classList.contains('hidden')`);
+    await run(`document.querySelector('[data-source-tab="obs"]').click();`);await wait(`!document.querySelector('#btnConfirmShare').disabled`);
     assert.equal(await run(`(async()=>{document.querySelector('#preferDirectShare').click();const {state}=await import('./shared.js');state.useServerRelay=true;return state.preferDirectShare;})()`),true);
     await run(`document.querySelector('#btnConfirmShare').click()`);
     await wait(`(async()=>{const {state}=await import('./shared.js');return state.isSharing;})()`);
@@ -74,7 +74,7 @@ app.whenReady().then(async()=>{
     await run(`document.querySelector('#btnStopShare').click();`);await wait(`(async()=>!(await import('./shared.js')).state.stoppingShare)()`);
     assert.equal(endpoint.state.active,false);assert.deepEqual(endpoint.state.service,original);
     await run(`(async()=>{document.querySelector('#preferDirectShare').click();(await import('./shared.js')).state.useServerRelay=false;})()`);
-    await run(`document.querySelector('#btnShare').click();`);await wait(`!document.querySelector('#btnConfirmShare').classList.contains('hidden')`);await run(`document.querySelector('#btnConfirmShare').click()`);await wait(`(async()=> (await import('./shared.js')).state.isSharing)()`);
+    await run(`document.querySelector('#btnShare').click();`);await wait(`!document.querySelector('#btnConfirmShare').disabled`);await run(`document.querySelector('#btnConfirmShare').click()`);await wait(`(async()=> (await import('./shared.js')).state.isSharing)()`);
     engine.stop();engine.shutdown();engine=null;endpoint.state.active=false;endpoint.event('StreamStateChanged',{outputActive:false,outputState:'OBS_WEBSOCKET_OUTPUT_STOPPED'});
     await wait(`(async()=>{const {state}=await import('./shared.js');return !state.isSharing&&!state.stoppingShare;})()`);assert.deepEqual(endpoint.state.service,original);
     assert.equal(await run(`document.querySelector('#room').classList.contains('active')`),true,'OBS stop must not disconnect voice or leave the server');

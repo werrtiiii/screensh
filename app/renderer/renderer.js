@@ -282,21 +282,6 @@ function initSettings() {
     state.autoPreview = e.target.checked;
     localStorage.setItem('autoPreview', state.autoPreview);
   });
-  const presets = {
-    smooth: { resolution: '1280x720', frameRate: 30 },
-    balanced: { resolution: '1920x1080', frameRate: 60 },
-    ultra: { resolution: 'auto', frameRate: 120 },
-  };
-  function updatePickerParamsPill() {
-    for (const btn of $$('[data-quick-resolution]')) btn.setAttribute('aria-pressed', String(btn.dataset.quickResolution === state.resolution));
-    for (const btn of $$('[data-quick-fps]')) btn.setAttribute('aria-pressed', String(Number(btn.dataset.quickFps) === state.frameRate));
-    const pickerAudio = $('#pickerShareAudio');
-    if (pickerAudio) pickerAudio.checked = state.shareAudio;
-    for (const btn of $$('.share-preset-btn')) {
-      const p = presets[btn.dataset.preset];
-      btn.classList.toggle('active', !!p && state.resolution === p.resolution && state.frameRate === p.frameRate);
-    }
-  }
 
   const savedEncoder = localStorage.getItem('videoEncoder');
   state.videoEncoder = ['x264', 'nvenc', 'amf', 'qsv', 'nvenc-hevc', 'amf-hevc', 'qsv-hevc', 'nvenc-av1', 'qsv-av1', 'amf-av1'].includes(savedEncoder) ? savedEncoder : 'x264';
@@ -305,7 +290,6 @@ function initSettings() {
   encoderSelect.addEventListener('change', e => {
     state.videoEncoder = e.target.value;
     localStorage.setItem('videoEncoder', state.videoEncoder);
-    updatePickerParamsPill();
   });
   // Auto-detect GPUs: order primary GPU first, mark recommended, hide GPUs not present on this machine.
   void window.electronAPI?.getEncoderRecommendations?.().then(rec => {
@@ -326,7 +310,6 @@ function initSettings() {
     }
     encoderSelect.value = state.videoEncoder;
     encoderSelect.dispatchEvent(new Event('styled-select-sync'));
-    updatePickerParamsPill();
   }).catch(() => {});
   state.resolution = localStorage.getItem('resolution') || state.resolution;
   const savedCaptureMethod = localStorage.getItem('captureMethod');
@@ -410,14 +393,12 @@ function initSettings() {
     state.resolution = e.target.value;
     localStorage.setItem('resolution', state.resolution);
     applyRecommendedBitrate();
-    updatePickerParamsPill();
   });
 
   $('#frameRateSelect').addEventListener('change', (e) => {
     state.frameRate = parseInt(e.target.value);
     localStorage.setItem('frameRate', state.frameRate);
     applyRecommendedBitrate();
-    updatePickerParamsPill();
   });
 
   $('#audioBitrateSelect').value = state.audioBitrate;
@@ -426,54 +407,21 @@ function initSettings() {
   $('#shareAudioCheckbox').addEventListener('change', (e) => {
     state.shareAudio = e.target.checked;
     localStorage.setItem('shareAudio', state.shareAudio);
-    updatePickerParamsPill();
-  });
-
-  $('#pickerShareAudio')?.addEventListener('change', (e) => {
-    state.shareAudio = e.target.checked;
-    $('#shareAudioCheckbox').checked = state.shareAudio;
-    localStorage.setItem('shareAudio', state.shareAudio);
   });
 
   $('#btnPickerAdvanced').addEventListener('click', () => toggleShareSettings());
-  const chooseQuick = (id, value) => {
-    const select = $(id);
-    select.value = value;
-    select.dispatchEvent(new Event('change', { bubbles: true }));
-  };
-  for (const btn of $$('[data-quick-resolution]')) btn.addEventListener('click', () => chooseQuick('#resolutionSelect', btn.dataset.quickResolution));
-  for (const btn of $$('[data-quick-fps]')) btn.addEventListener('click', () => chooseQuick('#frameRateSelect', btn.dataset.quickFps));
-
-  for (const btn of $$('.share-preset-btn')) {
-    btn.addEventListener('click', () => {
-      const p = presets[btn.dataset.preset];
-      if (!p) return;
-      state.resolution = p.resolution;
-      state.frameRate = p.frameRate;
-      localStorage.setItem('resolution', state.resolution);
-      localStorage.setItem('frameRate', state.frameRate);
-      $('#resolutionSelect').value = state.resolution;
-      $('#frameRateSelect').value = String(state.frameRate);
-      $('#resolutionSelect').dispatchEvent(new Event('change'));
-      $('#frameRateSelect').dispatchEvent(new Event('change'));
-      applyRecommendedBitrate();
-      updatePickerParamsPill();
-    });
-  }
 
   $('#audioBitrateSelect').addEventListener('change', (e) => {
     state.audioBitrate = parseInt(e.target.value);
     localStorage.setItem('audioBitrate', state.audioBitrate);
   });
-
-  updatePickerParamsPill();
 }
 
 initSettings();
 initVideoFloatingChrome();
 void initUpdateAcceleration({notify:toast});
 initAccompaniment();
-initVoice({ openVoiceSettings: () => showSettings('system', 'voice') });
+initVoice({ openVoiceSettings: () => showSettings('voice') });
 initStyledSelects();
 
 // Manual updates use the same dedicated window as the startup update gate.
@@ -572,16 +520,14 @@ if (btnCloseWindow) {
   });
 }
 const btnSettings = $('#btnSettings');          // 大厅设置按钮
-const btnRoomSettings = $('#btnRoomSettingsToolbar');  // 房间内共享设置按钮
 const btnRoomSystemSettings = $('#btnRoomSettings');
 const settingsModal = $('#settingsModal');      // 弹窗本体
 const btnCloseSettings = $('#btnCloseSettings');// 关闭按钮
-function showSettings(mode = 'system', initialCategory) {
+function showSettings(initialCategory) {
   $('#profileName').value = $('#userName').value;
   updateProfileAvatarControls();
   settingsNavigation.restoreSharing();
-  $('#settingsHeading').textContent = mode === 'sharing' ? '屏幕共享设置' : '系统设置';
-  settingsNavigation.open(mode, initialCategory);
+  settingsNavigation.open(initialCategory);
   settingsModal.classList.remove('hidden');
   settingsModal.querySelector('.modal-body').scrollTo({ top: 0, behavior: 'instant' });
 }
@@ -592,11 +538,6 @@ if (settingsModal && btnCloseSettings) {
   if (btnSettings) {
     btnSettings.addEventListener('click', () => {
       showSettings();
-    });
-  }
-  if (btnRoomSettings) {
-    btnRoomSettings.addEventListener('click', () => {
-      showSettings('sharing');
     });
   }
   if (btnRoomSystemSettings) btnRoomSystemSettings.addEventListener('click', () => showSettings());
