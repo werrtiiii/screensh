@@ -1,5 +1,5 @@
 // Measures the receiver's HDR -> SDR output with synthetic 10-bit patch streams.
-//   node tests/integration/check-hdr-tone-map.cjs [--decoder <old direct-decoder.cpp>] [--json <file>]
+//   node tests/integration/check-hdr-tone-map.cjs [--decoder <old direct-decoder source>] [--json <file>]
 // Without --decoder it asserts the expected result for the current source. With an older source it
 // prints that version's numbers and asserts that it ignores the new metadata.
 const assert = require('node:assert/strict');
@@ -11,7 +11,7 @@ const app = path.resolve(__dirname, '../..');
 const obs = path.join(app, '../obs-studio-node');
 const work = path.join(app, '.runtime-probe', 'hdr-tone-map');
 const option = name => process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : undefined;
-const decoder = path.resolve(option('--decoder') || path.join(app, 'native/direct-decoder.cpp'));
+const decoder = path.resolve(option('--decoder') || path.join(app, 'native/receiver/direct-decoder-main.cpp'));
 const W = 1280, H = 704, COLUMNS = 8, ROWS = 4;
 
 const grays = [0, .5, 1, 2, 5, 10, 14, 20, 25.2, 30, 40, 50, 60, 70, 80, 100, 120, 140, 170, 203, 250, 300, 400, 600, 1000, 4000];

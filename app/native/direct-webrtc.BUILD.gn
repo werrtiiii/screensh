@@ -3,7 +3,7 @@ import("//webrtc.gni")
 rtc_executable("screensh-direct-webrtc") {
   check_includes = false
   cflags = [ "-mssse3" ]
-  sources = [ "direct-webrtc-receiver.cpp" ]
+  sources = [ "receiver/main.cpp" ]
   include_dirs = [ "ffmpeg" ]
   libs = [
     "d3d11.lib",
@@ -25,7 +25,7 @@ rtc_executable("screensh-direct-webrtc") {
 rtc_executable("screensh-direct-publisher") {
   check_includes = false
   cflags = [ "-mssse3" ]
-  sources = [ "direct-webrtc-publisher.cpp" ]
+  sources = [ "publisher/main.cpp" ]
   include_dirs = [ "ffmpeg" ]
   libs = [
     "d3d11.lib",
