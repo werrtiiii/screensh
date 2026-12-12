@@ -234,7 +234,9 @@ async function measure({ name, scenario, run, source, bitrate }) {
   const result = { scenario:name, run, seed, window:[from, to], clockOffsetMs:drawn.clock, load, publisher:publisher.info, viewers:[] };
   for (const [i, { pictures, samples }] of viewers.entries()) {
     const quality = [];
-    for (const s of samples) if (s.t >= from && s.t < to) quality.push(compareLuma(await source.reference(s.tick), s.luma, WIDTH, HEIGHT));
+    for (const s of samples) if (s.t >= from && s.t < to) {
+      quality.push({ t:s.t, ...compareLuma(await source.reference(s.tick), s.luma, WIDTH, HEIGHT) });
+    }
     result.viewers.push({ ...analyzeViewer({ profile:profiles[i], link:links[i], pictures, drawn:drawn.map, quality, statsBefore:before[i],
       statsAfter:after[i], senderStats:publisher.stats, window:[from, to], configuredKbps:bitrate,
       limited:profiles.some(p => p.capKbps || p.capSteps) }), senderDiag:after[i].senderDiag });
