@@ -1272,6 +1272,7 @@ public:
         primeFrames_ = kPrimeFrames;
         lastUnderrunMs_ = 0;
         lastShrinkMs_ = 0;
+        shrinkRemaining_ = shrinkPhase_ = 0;
         fadeInRemaining_ = 0;
         crossfadeRemaining_ = 0;
         crossfadeOffset_ = 0;
@@ -1328,13 +1329,14 @@ public:
             readPos_ = (readPos_ + drop) % kCapacityFrames;
             countFrames_ -= drop;
             discardedFrames_.fetch_add(drop, std::memory_order_relaxed);
+            shrinkRemaining_ = shrinkPhase_ = 0;
             crossfadeTotal_ = oldCount;
             crossfadeRemaining_ = oldCount;
             crossfadeOffset_ = 0;
         }
     }
 
-    size_t pop(float* outInterleaved, size_t frames) {
+    size_t pop(float* outInterleaved, size_t frames, int64_t nowMs = TimeMillis()) {
         if (!outInterleaved || frames == 0) return 0;
         std::lock_guard lock(mu_);
         const float target = targetGain_.load(std::memory_order_relaxed);
@@ -1351,11 +1353,28 @@ public:
         }
 
         const size_t avail = std::min(frames, countFrames_);
+        // Consume one extra stereo frame per 200 outputs (+0.5%), paying
+        // back a 5ms target reduction in one second. Pause on low supply.
+        constexpr size_t kPeriod = 200;
+        size_t extra = countFrames_ > std::max(frames, primeFrames_)
+            ? std::min(shrinkRemaining_, countFrames_ - std::max(frames, primeFrames_)) : 0;
         for (size_t i = 0; i < avail; ++i) {
             const size_t pos = readPos_ * kChannels;
             float l = buf_[pos];
             float r = buf_[pos + 1];
             readPos_ = (readPos_ + 1) % kCapacityFrames;
+            if (extra || (shrinkPhase_ && i + 1 < countFrames_)) {
+                const float alpha = static_cast<float>(shrinkPhase_) / kPeriod;
+                l += (buf_[readPos_ * kChannels] - l) * alpha;
+                r += (buf_[readPos_ * kChannels + 1] - r) * alpha;
+                if (extra && ++shrinkPhase_ == kPeriod) {
+                    shrinkPhase_ = 0;
+                    readPos_ = (readPos_ + 1) % kCapacityFrames;
+                    --countFrames_;
+                    --shrinkRemaining_;
+                    --extra;
+                }
+            }
 
             if (crossfadeRemaining_ > 0) {
                 const float alpha = static_cast<float>(crossfadeOffset_ + 1) / static_cast<float>(crossfadeTotal_ + 1);
@@ -1396,10 +1415,11 @@ public:
             crossfadeRemaining_ = 0;
             underruns_.fetch_add(1, std::memory_order_relaxed);
             primeFrames_ = std::min(kMaxPrimeFrames, primeFrames_ + kPrimeGrowFrames);
-            lastUnderrunMs_ = TimeMillis();
+            shrinkRemaining_ = shrinkPhase_ = 0;
+            lastUnderrunMs_ = nowMs;
         } else if (primeFrames_ > kPrimeFrames) {
-            const int64_t nowMs = TimeMillis();
             if (nowMs - lastUnderrunMs_ >= kSteadyBeforeShrinkMs && nowMs - lastShrinkMs_ >= kShrinkIntervalMs) {
+                shrinkRemaining_ += kPrimeShrinkFrames;
                 primeFrames_ = std::max(kPrimeFrames, primeFrames_ - kPrimeShrinkFrames);
                 lastShrinkMs_ = nowMs;
             }
@@ -1417,6 +1437,8 @@ private:
     size_t primeFrames_ = kPrimeFrames;
     int64_t lastUnderrunMs_ = 0;
     int64_t lastShrinkMs_ = 0;
+    size_t shrinkRemaining_ = 0;
+    size_t shrinkPhase_ = 0;
     mutable std::mutex mu_;
     std::vector<float> buf_;
     size_t readPos_ = 0;
@@ -2999,6 +3021,22 @@ static int runUdpFecSelfTest() {
         opus_decoder_destroy(dec);
     }
     // 5. AudioRingBuffer startup drop, prime(30ms) + fade-in, >80ms crossfade trim(35ms), underrun fade-out & gain ramp
+    {
+        AudioRingBuffer ring;
+        std::vector<float> input(3840 * 2, 0.5f), out(3841 * 2);
+        for (int i = 0; i < 5; ++i) {
+            ring.push(input.data(), ring.targetFrames(), 1000);
+            ring.pop(out.data(), 3841, 1000);
+        }
+        ring.push(input.data(), 3840, 1001);
+        for (int i = 0; i <= 2900; ++i) {
+            if (ring.pop(out.data(), 480, 1001 + i * 10) != 480) return 101;
+            ring.push(input.data(), 480, 1001 + i * 10);
+            if (i >= 1100 && (i - 1100) % 200 == 0 &&
+                ring.queuedFrames() != ring.targetFrames()) return 102;
+        }
+        if (ring.queuedFrames() != 1440 || ring.underruns() != 5 || ring.discardedFrames()) return 103;
+    }
     {
         AudioRingBuffer ring;
         ring.setStartupDropUntilMs(1000);
