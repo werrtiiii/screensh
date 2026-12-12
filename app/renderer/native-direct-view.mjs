@@ -95,7 +95,7 @@ export class NativeDirectView {
       videoBytesReceived:transport?.videoBytesReceived, rttMs:transport?.rttMs, rttVarianceMs:transport?.rttVarianceMs,
       packetsReceived:transport?.packetsReceived, packetsLost:transport?.packetsLost,
       audioPacketsReceived:transport?.audioPacketsReceived, audioSamplesReceived:transport?.audioSamplesReceived,
-      nativeAudioFramesPlayed:transport?.nativeAudioFramesPlayed, nativeAudioPeak:transport?.nativeAudioPeak,
+      nativeAudioFramesPlayed:transport?.nativeAudioFramesPlayed, nativeAudioPeak:transport?.nativeAudioPeak, nativeAudioUnderruns:transport?.nativeAudioUnderruns, nativeAudioDiscardedFrames:transport?.nativeAudioDiscardedFrames, nativeAudioQueuedMs:transport?.nativeAudioQueuedMs,
       nackCount:transport?.nackCount, jitterMs:transport?.jitterMs,
       framesRecoveredByFec:transport?.framesRecoveredByFec,
       webrtcFramesReceived:transport?.webrtcFramesReceived,

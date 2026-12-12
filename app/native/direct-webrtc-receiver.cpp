@@ -1292,6 +1292,7 @@ public:
             const size_t overflow = (countFrames_ + frames) - kCapacityFrames;
             readPos_ = (readPos_ + overflow) % kCapacityFrames;
             countFrames_ -= overflow;
+            discardedFrames_.fetch_add(overflow, std::memory_order_relaxed);
         }
         for (size_t i = 0; i < frames; ++i) {
             const size_t idx = writePos_ * kChannels;
@@ -1311,6 +1312,7 @@ public:
             }
             readPos_ = (readPos_ + drop) % kCapacityFrames;
             countFrames_ -= drop;
+            discardedFrames_.fetch_add(drop, std::memory_order_relaxed);
             crossfadeTotal_ = oldCount;
             crossfadeRemaining_ = oldCount;
             crossfadeOffset_ = 0;
@@ -1377,11 +1379,18 @@ public:
             std::fill_n(outInterleaved + avail * kChannels, (frames - avail) * kChannels, 0.0f);
             priming_ = true;
             crossfadeRemaining_ = 0;
+            underruns_.fetch_add(1, std::memory_order_relaxed);
         }
         return avail;
     }
 
+    // Audible glitches: the device ran dry, or queued audio was discarded to bound latency.
+    uint64_t underruns() const { return underruns_.load(std::memory_order_relaxed); }
+    uint64_t discardedFrames() const { return discardedFrames_.load(std::memory_order_relaxed); }
+
 private:
+    std::atomic<uint64_t> underruns_{0};
+    std::atomic<uint64_t> discardedFrames_{0};
     mutable std::mutex mu_;
     std::vector<float> buf_;
     size_t readPos_ = 0;
@@ -1475,6 +1484,9 @@ public:
 
     // Frames of decoded audio written to the device, and the loudest output sample since the last call.
     uint64_t renderedFrames() const { return renderedFrames_.load(std::memory_order_relaxed); }
+    uint64_t underruns() const { return ring_.underruns(); }
+    uint64_t discardedFrames() const { return ring_.discardedFrames(); }
+    size_t queuedFrames() const { return ring_.queuedFrames(); }
     float takePeak() {
         uint32_t bits = peakBits_.exchange(0, std::memory_order_relaxed);
         float peak;
@@ -2470,6 +2482,9 @@ int runUdpFecReceiver(const screensh_udpfec::SdpUdpFecInfo& info,
             if (useNativeAudio) {
                 msg += "\"nativeAudioFramesPlayed\":" + std::to_string(wasapiAudio.renderedFrames()) + ",";
                 msg += "\"nativeAudioPeak\":" + std::to_string(wasapiAudio.takePeak()) + ",";
+                msg += "\"nativeAudioUnderruns\":" + std::to_string(wasapiAudio.underruns()) + ",";
+                msg += "\"nativeAudioDiscardedFrames\":" + std::to_string(wasapiAudio.discardedFrames()) + ",";
+                msg += "\"nativeAudioQueuedMs\":" + std::to_string(wasapiAudio.queuedFrames() / 48) + ",";
             }
             if (curRttUs >= 0) {
                 msg += "\"rttMs\":" + std::to_string(curRttUs / 1000.0) + ",";

@@ -197,7 +197,7 @@ async function run(){
     })()`,true);
     return {read:()=>win.webContents.executeJavaScript(`(()=>{
       const state=relayPlayer.native?.stats();
-      return {frames:state?.displayed,codec:state?.codec,transport:state?.transport,rttMs:state?.rttMs,peak:state?.nativeAudioPeak??state?.audio?.peak,played:state?.nativeAudioFramesPlayed??state?.audio?.played,relayed:relayPlayer.relayed,distributing:relayPlayer.distributing,
+      return {frames:state?.displayed,codec:state?.codec,transport:state?.transport,rttMs:state?.rttMs,peak:state?.nativeAudioPeak??state?.audio?.peak,played:state?.nativeAudioFramesPlayed??state?.audio?.played,underruns:state?.nativeAudioUnderruns,relayed:relayPlayer.relayed,distributing:relayPlayer.distributing,
         active:relayPlayer.active?.id, failure:window.relayFailure};
     })()`),exec:source=>win.webContents.executeJavaScript(source,true)};
   }
@@ -262,8 +262,14 @@ async function run(){
   const relayed=await frames(c,'C relayed',s=>s.frames>20&&s.relayed&&['libwebrtc','udp-fec'].includes(s.transport)&&Number.isFinite(s.rttMs)&&heard(s));
   assert.deepEqual(requests,[nodes[1].ip],'A publishes only to B');
   assert.equal((await b.read()).distributing,true);
+  const steady=await c.read(),steadyAt=Date.now();
   await sleep(5000);
   const beforeLoss=await c.read();
+  if(audio&&beforeLoss.underruns!=null){
+    // A relayed viewer on a clean link plays audio without gaps.
+    const coverage=(beforeLoss.played-steady.played)/48/(Date.now()-steadyAt);
+    assert.ok(coverage>0.95&&beforeLoss.underruns===steady.underruns,'relayed audio plays continuously: '+JSON.stringify({coverage,underruns:beforeLoss.underruns-steady.underruns}));
+  }
   const started=Date.now();
   await b.exec('void relaySocket.disconnect()');
   const fallback=await frames(c,'C recovered from A',s=>s.active&&s.active!==relayed.active&&!s.relayed&&['libwebrtc','udp-fec'].includes(s.transport)&&s.frames>beforeLoss.frames+12&&heard(s));
