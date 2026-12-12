@@ -394,21 +394,15 @@ public:
         apply_(effectiveKbps_);
     }
 
-    void setFecPercent(int fecPercent) {
+    // Apply redundancy and the video share of the wire budget together. Each
+    // encoder rate change costs a keyframe or an encoder restart.
+    void setNetworkLimits(int fecPercent, int videoKbps) {
         std::lock_guard lock(mutex_);
-        const int clamped = std::clamp(fecPercent, 20, 80);
-        if (clamped == fecPercent_) return;
-        fecPercent_ = clamped;
-        applyIfChangedLocked();
-    }
-
-    // Video share of the congested link's budget, 0 when no link is congested.
-    void setCongestionLimit(int videoKbps) {
-        std::lock_guard lock(mutex_);
-        // Every rate change costs a keyframe or an encoder restart, so small steps wait until they add up.
-        if (videoKbps && congestionKbps_ && videoKbps * 100 < congestionKbps_ * 110 &&
-            videoKbps * 100 > congestionKbps_ * 92) return;
-        congestionKbps_ = videoKbps;
+        fecPercent_ = std::clamp(fecPercent, 20, 80);
+        if (!videoKbps || !congestionKbps_ || videoKbps * 100 >= congestionKbps_ * 110 ||
+            videoKbps * 100 <= congestionKbps_ * 92) {
+            congestionKbps_ = videoKbps;
+        }
         applyIfChangedLocked();
     }
 
@@ -2844,6 +2838,7 @@ public:
         running_ = true;
         rxThread_ = std::thread([this] { rxLoop(); });
         txThread_ = std::thread([this] { txLoop(); });
+        pacedTxThread_ = std::thread([this] { pacedTxLoop(); });
         return true;
     }
 
@@ -2854,8 +2849,14 @@ public:
             videoQueue_.clear();
         }
         txCv_.notify_all();
+        {
+            std::lock_guard lock(pacedTxMu_);
+            pacedFrames_.clear();
+        }
+        pacedTxCv_.notify_one();
         if (txStopEvent_) SetEvent(txStopEvent_);
         if (txThread_.joinable()) txThread_.join();
+        if (pacedTxThread_.joinable()) pacedTxThread_.join();
         if (txStopEvent_) {
             CloseHandle(txStopEvent_);
             txStopEvent_ = nullptr;
@@ -3013,7 +3014,7 @@ public:
 
     // While a link is congested, skip frames before encoding them. Dropping encoded ones costs a keyframe.
     bool congestionBacklog() {
-        if (!congestionCapKbps_.load(std::memory_order_relaxed)) return false;
+        if (!encoderCongestionCap()) return false;
         std::lock_guard lock(txMu_);
         return videoQueue_.size() >= 2;
     }
@@ -3164,6 +3165,75 @@ private:
         std::vector<uint8_t> fallbackPkt;
     };
 
+    struct SendTarget {
+        uint32_t sid = 0;
+        sockaddr_in addr{};
+        uint32_t frameId = 0;
+        int capKbps = 0;
+        int64_t sendAtUs = 0;
+    };
+
+    struct PacedFrame {
+        SendTarget target;
+        std::vector<uint8_t> packets;
+        size_t packetSize = 0;
+        size_t offset = 0;
+    };
+
+    // Slow links share a timer, with their own deadlines. No wait for a slow link
+    // can hold up the broadcast queue or another paced viewer.
+    void pacedTxLoop() {
+        std::unique_lock lock(pacedTxMu_);
+        while (running_) {
+            if (pacedFrames_.empty()) {
+                pacedTxCv_.wait(lock);
+                continue;
+            }
+            auto next = pacedFrames_.begin();
+            const int64_t waitUs = next->first - TimeMicros();
+            if (waitUs > 0) {
+                pacedTxCv_.wait_for(lock, std::chrono::microseconds(waitUs));
+                continue;
+            }
+            auto frame = pacedFrames_.extract(next);
+            lock.unlock();
+            auto& job = frame.mapped();
+            const size_t bytes = std::min(job.packetSize * 2, job.packets.size() - job.offset);
+            const size_t wireBytes = bytes + bytes / job.packetSize * kIpUdpHeaderBytes;
+            const int64_t sentAtUs = TimeMicros();
+            int64_t nextShardUs = 0;
+            {
+                std::lock_guard peerLock(mu_);
+                for (auto& [_, peer] : peers_) {
+                    if (peer.sessionId != job.target.sid || !peer.active || !peer.addrReady) continue;
+                    // A late burst must complete before any newer frame starts.
+                    if (job.target.frameId != peer.firstPacedFrameId || sentAtUs < peer.nextPacedShardUs) {
+                        nextShardUs = std::max(sentAtUs + 1000, peer.nextPacedShardUs);
+                        break;
+                    }
+                    for (size_t end = job.offset + bytes; job.offset < end; job.offset += job.packetSize) {
+                        sendto(sock_, reinterpret_cast<const char*>(job.packets.data() + job.offset),
+                               static_cast<int>(job.packetSize), 0, reinterpret_cast<const sockaddr*>(&peer.addr),
+                               sizeof(peer.addr));
+                    }
+                    peer.sentWireBytes += wireBytes;
+                    nextShardUs = sentAtUs + static_cast<int64_t>(wireBytes) * 8000 / job.target.capKbps;
+                    peer.nextPacedShardUs = nextShardUs;
+                    if (job.offset == job.packets.size()) {
+                        --peer.pacedFrames;
+                        ++peer.firstPacedFrameId;
+                    }
+                    break;
+                }
+            }
+            lock.lock();
+            if (nextShardUs && job.offset < job.packets.size() && running_) {
+                frame.key() = nextShardUs;
+                pacedFrames_.insert(std::move(frame));
+            }
+        }
+    }
+
     void txLoop() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         const HANDLE timer = txStopEvent_ ? CreateWaitableTimerExW(nullptr, nullptr,
@@ -3187,15 +3257,24 @@ private:
 
     bool sendJob(VideoJob& job, int64_t& nextSendUs, HANDLE timer, TxScratch& scratch) {
         if (job.bytes.empty()) return true;
-        struct SendTarget {
-            uint32_t sid = 0;
-            sockaddr_in addr{};
-            uint32_t frameId = 0;
-        };
+        const size_t frameSize = job.bytes.size();
+        const uint32_t curFec = fecPercent_.load(std::memory_order_relaxed);
+        const uint32_t frameFec = (job.key && curFec > 20) ? std::max<uint32_t>(curFec, 100u) : curFec;
+        const uint16_t minParity = (curFec >= 60 || (job.key && curFec > 20))
+            ? 4
+            : (curFec >= 35 ? 3 : screensh_udpfec::kMinParityShards);
+        uint16_t k = 0, m = 0;
+        size_t shardSize = 0;
+        if (!screensh_udpfec::computeVideoFecLayout(frameSize, frameFec, k, m, shardSize, minParity)) return true;
+        const size_t pktSize = sizeof(screensh_udpfec::PacketHeader) + shardSize;
+        const uint64_t plannedWireBytes = static_cast<uint64_t>(k + m) * (pktSize + kIpUdpHeaderBytes);
         std::vector<SendTarget> targets;
+        std::vector<SendTarget> pacedTargets;
         bool allLoopback = true;
         {
             std::lock_guard lock(mu_);
+            const bool sharedEncoder = activeCount_.load(std::memory_order_relaxed) > 1;
+            const int64_t nowUs = TimeMicros();
             for (auto& [_, p] : peers_) {
                 if (!p.active || !p.addrReady) continue;
                 if (job.targetSessionId != 0) {
@@ -3203,24 +3282,36 @@ private:
                 } else if (job.seq != 0 && job.seq <= p.minBroadcastSeq) {
                     continue;
                 }
-                if (p.addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) allLoopback = false;
+                const int cap = sharedEncoder ? p.congestion.capKbps() : 0;
+                const int64_t sendAtUs = std::max(nowUs, p.pacedUntilUs);
+                const int64_t finishUs = cap ? sendAtUs + static_cast<int64_t>(plannedWireBytes) * 8000 / cap : 0;
+                // Keep a short prefix of a GOP when the keyframe itself consumes
+                // more than the normal queue budget.
+                const bool withinPrefix = !job.key && finishUs <= p.pacedPrefixUntilUs;
+                // Encoded deltas depend on earlier deltas. After omitting one,
+                // wait for a keyframe before admitting any more for this peer.
+                const bool backlog = cap ? p.pacedFrames >= 12 || (sendAtUs - nowUs > 20000 && !withinPrefix)
+                                         : p.pacedFrames != 0;
+                if (backlog || (p.needsPacedKey && !job.key)) {
+                    p.needsPacedKey = true;
+                    if (!backlog) requestPacedKey(nowUs / 1000);
+                    continue;
+                }
+                p.needsPacedKey = false;
                 const uint32_t peerFrameId = ++p.nextFrameId;
-                targets.push_back(SendTarget{p.sessionId, p.addr, peerFrameId});
+                if (cap) {
+                    if (!p.pacedFrames) p.firstPacedFrameId = peerFrameId;
+                    ++p.pacedFrames;
+                    p.pacedUntilUs = finishUs;
+                    if (job.key) p.pacedPrefixUntilUs = finishUs + 400000;
+                    pacedTargets.push_back(SendTarget{p.sessionId, p.addr, peerFrameId, cap, sendAtUs});
+                } else {
+                    if (p.addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) allLoopback = false;
+                    targets.push_back(SendTarget{p.sessionId, p.addr, peerFrameId});
+                }
             }
         }
-        if (targets.empty()) return true;
-
-        uint16_t k = 0, m = 0;
-        size_t shardSize = 0;
-        const size_t frameSize = job.bytes.size();
-        const uint32_t curFec = fecPercent_.load(std::memory_order_relaxed);
-        const uint32_t frameFec = (job.key && curFec > 20) ? std::max<uint32_t>(curFec, 100u) : curFec;
-        const uint16_t minParity = (curFec >= 60 || (job.key && curFec > 20))
-            ? 4
-            : (curFec >= 35 ? 3 : screensh_udpfec::kMinParityShards);
-        if (!screensh_udpfec::computeVideoFecLayout(frameSize, frameFec, k, m, shardSize, minParity)) {
-            return allLoopback;
-        }
+        if (targets.empty() && pacedTargets.empty()) return true;
         const uint8_t baseFlags = (job.key ? screensh_udpfec::kFlagKeyFrame : 0) |
             (isAv1() ? screensh_udpfec::kFlagAv1 : isHevc() ? screensh_udpfec::kFlagHevc : 0);
 
@@ -3266,7 +3357,6 @@ private:
             }
         }
 
-        const size_t pktSize = sizeof(screensh_udpfec::PacketHeader) + shardSize;
         const uint16_t total = static_cast<uint16_t>(k + m);
         const uint64_t wireBytes = static_cast<uint64_t>(total) * (pktSize + kIpUdpHeaderBytes);
         {
@@ -3314,7 +3404,7 @@ private:
 
         const int64_t targetKbps = static_cast<int64_t>(bitrateKbpsFn_ ? bitrateKbpsFn_() : 4000);
         const bool weakNetPacing = !allLoopback && curFec >= 35;
-        const int congestionCap = congestionCapKbps_.load(std::memory_order_relaxed);
+        const int congestionCap = encoderCongestionCap();
         const bool paced = !allLoopback || congestionCap;
         // Never burst much faster than a congested link drains, or its queue drops keyframes whole.
         const int64_t perPeerBps = congestionCap
@@ -3338,13 +3428,13 @@ private:
             }
         }
 
-        auto fillShardPacket = [&](uint8_t* dst, uint32_t sid, uint32_t frameId, uint16_t idx) {
+        auto fillShardPacket = [&](uint8_t* dst, uint32_t sid, uint32_t frameId, uint16_t idx, uint8_t flags = 0) {
             const bool isParity = idx >= k;
             auto* hdr = reinterpret_cast<screensh_udpfec::PacketHeader*>(dst);
             hdr->magic = screensh_udpfec::kMagic;
             hdr->sessionId = sid;
             hdr->type = screensh_udpfec::kPktVideoShard;
-            hdr->flags = baseFlags | (isParity ? screensh_udpfec::kFlagParity : 0);
+            hdr->flags = baseFlags | flags | (isParity ? screensh_udpfec::kFlagParity : 0);
             hdr->shardIdx = idx;
             hdr->dataShards = k;
             hdr->parityShards = m;
@@ -3356,6 +3446,18 @@ private:
                 : (scratch.dataFlat.data() + static_cast<size_t>(idx) * shardSize);
             std::memcpy(dst + sizeof(screensh_udpfec::PacketHeader), src, shardSize);
         };
+
+        for (const auto& target : pacedTargets) {
+            PacedFrame frame{target, std::vector<uint8_t>(total * pktSize), pktSize};
+            for (size_t i = 0; i < total; ++i) {
+                fillShardPacket(frame.packets.data() + i * pktSize, target.sid, target.frameId,
+                                scratch.sendOrder[i], screensh_udpfec::kFlagPaced);
+            }
+            std::lock_guard lock(pacedTxMu_);
+            if (running_) pacedFrames_.emplace(target.sendAtUs, std::move(frame));
+        }
+        if (!pacedTargets.empty()) pacedTxCv_.notify_one();
+        if (targets.empty()) return allLoopback;
 
         auto sendSingleShard = [&](uint32_t sid, const sockaddr_in& addr, uint32_t frameId, uint16_t idx, std::vector<uint8_t>& pkt) -> bool {
             if (!running_) return false;
@@ -3579,6 +3681,14 @@ private:
         screensh_udpfec::UdpCongestionControl congestion;
         uint64_t sentWireBytes = 0;
         uint64_t sentWireBytesAtFeedback = 0;
+        int64_t lastProbeAtUs = 0;
+        bool awaitingProbe = false;
+        int64_t pacedUntilUs = 0;
+        int64_t pacedPrefixUntilUs = 0;
+        int64_t nextPacedShardUs = 0;
+        uint32_t firstPacedFrameId = 0;
+        int pacedFrames = 0;
+        bool needsPacedKey = false;
         QOS_FLOWID qosFlowId = 0;
         uint32_t nextFrameId = 0;
         uint64_t minBroadcastSeq = 0;
@@ -3606,10 +3716,42 @@ private:
         return static_cast<int>(wireKbps / std::clamp(wireRatio_.load(std::memory_order_relaxed), 1.05, 3.0));
     }
 
-    // A keyframe needs a while to cross a congested link. Asking again sooner only refills its queue.
-    // Viewers keep asking until a keyframe arrives, so a skipped request is not lost.
+    int encoderCongestionCap() const {
+        return activeCount_.load(std::memory_order_relaxed) == 1
+            ? congestionCapKbps_.load(std::memory_order_relaxed) : 0;
+    }
+
     int64_t keyframeIntervalMs() const {
-        return congestionCapKbps_.load(std::memory_order_relaxed) ? 400 : 90;
+        return encoderCongestionCap() ? 400 : 90;
+    }
+
+    void requestPacedKey(int64_t nowMs) {
+        constexpr int64_t kPacedKeyIntervalMs = 4000;
+        int64_t prev = lastPacedKeyRequestMs_.load(std::memory_order_relaxed);
+        if (nowMs - prev >= kPacedKeyIntervalMs &&
+            lastPacedKeyRequestMs_.compare_exchange_strong(prev, nowMs, std::memory_order_relaxed)) {
+            keyHub_.requestImmediate();
+        }
+    }
+
+    void maybeSendBandwidthProbe(PeerEntry& peer, int64_t nowMs) {
+        using namespace screensh_udpfec;
+        const int64_t nowUs = TimeMicros();
+        if (!peer.congestion.canProbe(nowMs) || nowUs - peer.lastProbeAtUs < 500000) return;
+        peer.lastProbeAtUs = nowUs;
+        peer.awaitingProbe = true;
+        std::array<uint8_t, kBandwidthProbePacketBytes> packet{};
+        PacketHeader hdr{};
+        hdr.magic = kMagic;
+        hdr.type = kPktBandwidthProbe;
+        hdr.sessionId = peer.sessionId;
+        hdr.timestampUs = static_cast<uint64_t>(nowUs);
+        for (uint16_t i = 0; i < kBandwidthProbePackets; ++i) {
+            hdr.shardIdx = i;
+            std::memcpy(packet.data(), &hdr, sizeof(hdr));
+            sendto(sock_, reinterpret_cast<const char*>(packet.data()), static_cast<int>(packet.size()), 0,
+                   reinterpret_cast<const sockaddr*>(&peer.addr), sizeof(peer.addr));
+        }
     }
 
     void rxLoop() {
@@ -3621,16 +3763,19 @@ private:
             uint16_t worstLoss = 0;
             uint16_t worstDropped = 0;
             bool hasRecentFeedback = false;
+            bool isolatedCongestion = false;
             int congestionCap = 0;
             {
                 std::lock_guard lock(mu_);
-                for (const auto& [_, peer] : peers_) {
-                    const int cap = peer.active ? peer.congestion.capKbps() : 0;
-                    if (cap && (!congestionCap || cap < congestionCap)) congestionCap = cap;
-                }
+                const bool shared = activeCount_.load(std::memory_order_relaxed) > 1;
                 for (auto& [_, peer] : peers_) {
-                    if (!peer.active || !peer.feedbackAtMs) continue;
+                    if (!peer.active) continue;
+                    if (!shared) congestionCap = peer.congestion.capKbps();
+                    if (!peer.feedbackAtMs) continue;
+                    if (peer.addrReady && checkNowMs - peer.feedbackAtMs < 3000)
+                        maybeSendBandwidthProbe(peer, checkNowMs);
                     if (checkNowMs - peer.feedbackAtMs > 2000) {
+                        if (shared && peer.congestion.capKbps() && checkNowMs - peer.feedbackAtMs <= 3000) continue;
                         bweHub_.unregisterPeer(peer.bwePeerId);
                         peer.bwePeerId = bweHub_.registerPeer();
                         peer.feedbackAtMs = 0;
@@ -3640,27 +3785,29 @@ private:
                     }
                     hasRecentFeedback = true;
                     // Packets lost to a full queue need less traffic, not more parity.
+                    if (shared && (peer.congestion.capKbps() || peer.congestion.congestedSince(checkNowMs, 1500) ||
+                                   (peer.droppedFrames && peer.lossPermille >= 100))) {
+                        isolatedCongestion = true;
+                        continue;
+                    }
                     if (peer.congestion.congestedSince(checkNowMs, 1500)) continue;
                     worstLoss = std::max(worstLoss, peer.lossPermille);
                     worstDropped = std::max(worstDropped, peer.droppedFrames);
                 }
             }
             congestionCapKbps_.store(congestionCap, std::memory_order_relaxed);
-            if (congestionCap && worstLoss < 10 && !worstDropped) {
-                fecCleanWindows = 0;
-                fecPercent_.store(kCongestedFecPercent, std::memory_order_relaxed);
-                bweHub_.setFecPercent(kCongestedFecPercent);
-                bweHub_.setCongestionLimit(videoShareKbps(congestionCap));
-                return;
-            }
-            bweHub_.setCongestionLimit(congestionCap ? videoShareKbps(congestionCap) : 0);
             const int curFec = fecPercent_.load(std::memory_order_relaxed);
-            const int nextFec = screensh_udpfec::udpConstantBudgetFecPercent(
-                curFec, hasRecentFeedback ? worstLoss : 0, hasRecentFeedback ? worstDropped : 0, fecCleanWindows);
-            if (nextFec > curFec || (stepDownAllowed && nextFec < curFec)) {
-                fecPercent_.store(nextFec, std::memory_order_relaxed);
-                bweHub_.setFecPercent(nextFec);
+            int fec = curFec;
+            if ((congestionCap || isolatedCongestion) && worstLoss < 10 && !worstDropped) {
+                fecCleanWindows = 0;
+                fec = congestionCap ? kCongestedFecPercent : screensh_udpfec::kDefaultFecPercent;
+            } else {
+                const int nextFec = screensh_udpfec::udpConstantBudgetFecPercent(
+                    curFec, hasRecentFeedback ? worstLoss : 0, hasRecentFeedback ? worstDropped : 0, fecCleanWindows);
+                if (stepDownAllowed || nextFec > curFec) fec = nextFec;
             }
+            fecPercent_.store(fec, std::memory_order_relaxed);
+            bweHub_.setNetworkLimits(fec, congestionCap ? videoShareKbps(congestionCap) : 0);
         };
         while (running_) {
             const int64_t now = TimeMillis();
@@ -3687,11 +3834,34 @@ private:
                 bool newlyReady = false;
                 bool handledRfi = false;
                 bool urgentLossFeedback = false;
+                bool liftedLimit = false;
                 bool peerActive = false;
+                bool pacedPeer = false;
+                bool pacedRecoveryReady = false;
                 {
                     std::lock_guard lock(mu_);
                     for (auto& [_, p] : peers_) {
                         if (p.sessionId == hdr.sessionId) {
+                            pacedPeer = activeCount_.load(std::memory_order_relaxed) > 1 &&
+                                (p.congestion.capKbps() || (p.droppedFrames && p.lossPermille >= 100));
+                            pacedRecoveryReady = p.pacedFrames == 0;
+                            if (hdr.type == screensh_udpfec::kPktBandwidthProbeAck) {
+                                if (p.active && p.addrReady && p.addr.sin_addr.s_addr == from.sin_addr.s_addr &&
+                                    p.addr.sin_port == from.sin_port && p.awaitingProbe &&
+                                    hdr.timestampUs == static_cast<uint64_t>(p.lastProbeAtUs) &&
+                                    TimeMicros() - p.lastProbeAtUs <= 1000000 && n == sizeof(hdr) &&
+                                    hdr.frameSize > 0 && hdr.frameSize <= 200000) {
+                                    p.awaitingProbe = false;
+                                    constexpr int probeKbitsUs = static_cast<int>(
+                                        (screensh_udpfec::kBandwidthProbePackets - 1) *
+                                        (screensh_udpfec::kBandwidthProbePacketBytes + kIpUdpHeaderBytes) * 8000);
+                                    const int previousCap = p.congestion.capKbps();
+                                    p.congestion.reportProbe(TimeMillis(), probeKbitsUs / static_cast<int>(hdr.frameSize),
+                                                             bweHub_.userTarget());
+                                    liftedLimit = previousCap && !p.congestion.capKbps();
+                                }
+                                break;
+                            }
                             if (hdr.type == screensh_udpfec::kPktFeedback) {
                                 const int64_t receivedAt = TimeMillis();
                                 if (p.active && p.addrReady && p.addr.sin_addr.s_addr == from.sin_addr.s_addr &&
@@ -3710,10 +3880,12 @@ private:
                                             urgentLossFeedback = true;
                                         }
                                         // External OBS encodes by itself: its rate cannot follow the link.
-                                        if (elapsedMs < 1000 && !externalEncoder_.load(std::memory_order_relaxed)) {
+                                        const int maxSampleMs = pacedPeer ? 3000 : 1000;
+                                        if (elapsedMs < maxSampleMs && !externalEncoder_.load(std::memory_order_relaxed)) {
                                             const int sentKbps = static_cast<int>(
                                                 (p.sentWireBytes - p.sentWireBytesAtFeedback) * 8 / elapsedMs);
-                                            p.congestion.update(receivedAt, feedback, sentKbps, bweHub_.userTarget());
+                                            p.congestion.update(receivedAt, feedback, sentKbps, bweHub_.userTarget(),
+                                                                pacedPeer && p.congestion.capKbps());
                                         }
                                         p.sentWireBytesAtFeedback = p.sentWireBytes;
                                     }
@@ -3749,10 +3921,12 @@ private:
                     }
                     if (newlyReady) refreshAudioTargetsLocked();
                 }
-                if (urgentLossFeedback) updateDynamicFec(now, false);
+                if (urgentLossFeedback || liftedLimit) updateDynamicFec(TimeMillis(), false);
                 if (handledRfi) {
                     const int64_t requestMs = TimeMillis();
-                    if (requestMs - lastIdrReqMs >= keyframeIntervalMs()) {
+                    if (pacedPeer) {
+                        if (pacedRecoveryReady) requestPacedKey(requestMs);
+                    } else if (requestMs - lastIdrReqMs >= keyframeIntervalMs()) {
                         lastIdrReqMs = requestMs;
                         keyHub_.requestImmediate();
                     }
@@ -3785,7 +3959,9 @@ private:
                            reinterpret_cast<const sockaddr*>(&from), sizeof(from));
                 } else if (hdr.type == screensh_udpfec::kPktIdrReq) {
                     const int64_t requestMs = TimeMillis();
-                    if (requestMs - lastIdrReqMs >= keyframeIntervalMs()) {
+                    if (pacedPeer) {
+                        if (pacedRecoveryReady) requestPacedKey(requestMs);
+                    } else if (requestMs - lastIdrReqMs >= keyframeIntervalMs()) {
                         lastIdrReqMs = requestMs;
                         keyHub_.requestImmediate();
                     }
@@ -3891,6 +4067,11 @@ private:
     std::atomic<bool> running_{false};
     std::thread rxThread_;
     std::thread txThread_;
+    std::thread pacedTxThread_;
+    std::mutex pacedTxMu_;
+    std::condition_variable pacedTxCv_;
+    std::multimap<int64_t, PacedFrame> pacedFrames_;
+    std::atomic<int64_t> lastPacedKeyRequestMs_{0};
     HANDLE txStopEvent_ = nullptr;
     std::mutex txMu_;
     std::condition_variable txCv_;
@@ -3912,7 +4093,7 @@ private:
     std::atomic<int> fecPercent_{screensh_udpfec::kDefaultFecPercent};
     std::mutex diagMu_;
     std::string senderDiag_;
-    static constexpr size_t kIpUdpHeaderBytes = 28;
+    static constexpr size_t kIpUdpHeaderBytes = screensh_udpfec::kIpUdpHeaderBytes;
     static constexpr int kCongestedFecPercent = 10; // One parity shard for most frames.
     std::atomic<int> congestionCapKbps_{0};
     std::atomic<double> wireRatio_{1.4};

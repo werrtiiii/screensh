@@ -65,6 +65,8 @@ function analyzeViewer({ profile, link, pictures, drawn, quality, statsBefore, s
     return { second:i, fps:pics.length,
       latencyMs:round(quantile(pics.filter(p => drawn.has(p.tick)).map(p => p.t - drawn.get(p.tick)), .5)),
       wireKbps:Math.round(sum(part.map(f => f.bytes)) * 8 / 1000), videoKbps:Math.round(sum(part.map(f => f.size)) * 8 / 1000),
+      encoderTargetKbps:stat?.kbps ?? null,
+      psnrDb:round(mean(quality.filter(q => q.t >= a && q.t < b).map(q => q.psnr)), 2),
       fecLevel:stat ? fecLevel(stat.kbps, configuredKbps) : null,
       dropPct:round(100 * sum(part.map(f => f.loss + f.queue)) / Math.max(1, sum(part.map(f => f.packets)))),
       keyframes:part.filter(f => f.key).length };
@@ -99,6 +101,13 @@ function analyzeViewer({ profile, link, pictures, drawn, quality, statsBefore, s
   result.otherFramesUsablePct = usable(wire.filter(f => !f.key));
   // framesRecovered also counts frames finished early from parity while their data was still arriving.
   result.repairPct = result.framesDamaged ? round(100 * Math.max(0, 1 - result.framesLost / result.framesDamaged)) : null;
+  const recoveryStep = profile.capSteps?.find((s, i, steps) => i && !s.capKbps && steps[i - 1].capKbps);
+  if (recoveryStep) {
+    const restoredAt = from + recoveryStep.at * 1000;
+    const fullRate = sent.find((s, i) => s.t >= restoredAt && s.kbps === configuredKbps &&
+      sent.slice(i, i + 5).length === 5 && sent.slice(i, i + 5).every(p => p.kbps === configuredKbps));
+    result.fullRateAfterMs = fullRate ? Math.round(fullRate.t - restoredAt) : null;
+  }
   // Confirm that the proxy really produced the requested conditions.
   const problems = [], expected = (profile.loss ?? 0) * 100;
   const tolerance = Math.max(.3, 400 * Math.sqrt(expected / 100 * (1 - expected / 100) / Math.max(1, packets)));

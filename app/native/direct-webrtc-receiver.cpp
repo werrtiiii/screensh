@@ -2072,6 +2072,9 @@ int runUdpFecReceiver(const screensh_udpfec::SdpUdpFecInfo& info,
         sendCtrl(screensh_udpfec::kPktHello, static_cast<uint64_t>(TimeMicros()));
         sendCtrl(screensh_udpfec::kPktIdrReq, 0);
 
+        uint64_t probeId = 0;
+        int64_t probeFirstUs = 0;
+        uint16_t nextProbeShard = 0;
         while (running) {
             const int64_t nowMs = TimeMillis();
             if (!connected.load(std::memory_order_relaxed) && nowMs - lastHelloMs >= 100) {
@@ -2285,7 +2288,23 @@ int runUdpFecReceiver(const screensh_udpfec::SdpUdpFecInfo& info,
                     }
                 }
 
-                if (hdr.type == screensh_udpfec::kPktPong) {
+                if (hdr.type == screensh_udpfec::kPktBandwidthProbe && n == screensh_udpfec::kBandwidthProbePacketBytes) {
+                    const int64_t nowUs = TimeMicros();
+                    if (hdr.shardIdx == 0) {
+                        probeId = hdr.timestampUs;
+                        probeFirstUs = nowUs;
+                        nextProbeShard = 1;
+                    } else if (hdr.timestampUs == probeId && hdr.shardIdx == nextProbeShard &&
+                               ++nextProbeShard == screensh_udpfec::kBandwidthProbePackets) {
+                        const int64_t spanUs = nowUs - probeFirstUs;
+                        if (spanUs <= 200000) {
+                            hdr.type = screensh_udpfec::kPktBandwidthProbeAck;
+                            hdr.frameSize = static_cast<uint32_t>(std::max<int64_t>(spanUs, 1));
+                            sendto(sock, reinterpret_cast<const char*>(&hdr), sizeof(hdr), 0,
+                                   reinterpret_cast<const sockaddr*>(&from), sizeof(from));
+                        }
+                    }
+                } else if (hdr.type == screensh_udpfec::kPktPong) {
                     const int64_t nowUs = TimeMicros();
                     const int64_t sample = nowUs - static_cast<int64_t>(hdr.timestampUs);
                     if (sample >= 0 && sample < 5000000) {
@@ -2716,6 +2735,20 @@ static int runUdpFecSelfTest() {
         push(reordered, 1, 3, 1201); // Too late: the verdict stands.
         reordered.expire(3000);
         if (reordered.stats().rawPacketsLost != 1 || reordered.stats().rawPacketsExpected != 2 * k) return 39;
+
+        // A large frame can take longer than the default deadline at a weak peer's pace.
+        VideoFrameReassembler paced;
+        const std::array<uint8_t, 1000> shard{};
+        screensh_udpfec::PacketHeader h{kMagic, 1, kPktVideoShard, kFlagKeyFrame | kFlagPaced, 0, 24, 0, 1, 24000, 0};
+        for (uint16_t i = 0; i < h.dataShards; ++i) {
+            h.shardIdx = i;
+            const bool ready = paced.pushShard(h, shard.data(), shard.size(), 1000 + i * 14, out, needIdr);
+            if (needIdr || ready != (i + 1 == h.dataShards)) return 44;
+        }
+        h.frameId++;
+        h.shardIdx = 0;
+        paced.pushShard(h, shard.data(), shard.size(), 1500, out, needIdr);
+        if (!paced.expire(1621)) return 45;
     }
     // Congestion control against a simulated bottleneck: 200 ms queue, 30 ms base RTT, smoothed RTT samples.
     {
@@ -2760,8 +2793,18 @@ static int runUdpFecSelfTest() {
             link.run(20000, 4800);
             if (link.dropped > 0) return 41;
             if (link.delivered < capacity * 0.8) return 42;
+            // A pair of probes at the restricted rate cannot lift the limit.
+            link.control.reportProbe(link.nowMs, static_cast<int>(capacity), 3500);
+            link.control.reportProbe(link.nowMs + 500, static_cast<int>(capacity), 3500);
+            if (!link.control.capKbps()) return 43;
             link.capacityKbps = 0;
-            link.run(8000, 4800);
+            Link feedbackOnly = link;
+            feedbackOnly.run(8000, 4800);
+            if (feedbackOnly.control.capKbps()) return 43;
+            for (int i = 0; i < 5 && link.control.capKbps(); ++i) {
+                link.run(600, 4800);
+                link.control.reportProbe(link.nowMs, 6000, 3500);
+            }
             if (link.control.capKbps()) return 43; // Bandwidth is back: limit lifted.
         }
         // Random loss and jitter are not congestion.
