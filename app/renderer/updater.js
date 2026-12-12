@@ -27,7 +27,7 @@ function render(state){
   const canCancel=['idle','checking','available','downloading'].includes(state.status);
   const canEnter=canCancel||['error','current'].includes(state.status);
   $('enter').hidden=!canEnter;
-  $('enter').textContent=canCancel?'取消更新并进入':'进入软件';
+  $('enter').textContent=canCancel?'进入':'进入软件';
   $('retry').hidden=state.status!=='error';
 }
 window.updater.onState(render);window.updater.state().then(render);

@@ -281,7 +281,7 @@ function createWindow() {
 
 ipcMain.handle('start-easytier', async (_event, roomId, configuredPeers, network) => {
   if (runtimeLeave) await runtimeLeave;
-  if (typeof roomId !== 'string' || !/^[\p{L}\p{N}_-]{1,64}$/u.test(roomId)) throw new Error('房间号仅支持 1 至 64 位字母、数字、下划线和连字符');
+  if (typeof roomId !== 'string' || !/^[\p{L}\p{N}_-]{1,64}$/u.test(roomId)) throw new Error('服务器标识格式不正确，无法加入服务器网络，请联系服主检查服务器设置');
   const { normalizePeers } = await import('./renderer/easytier-peers.mjs');
   const peers = normalizePeers(configuredPeers);
   const networkConfig=require('./main/network-config.cjs').normalizeClientNetwork(roomId,network);

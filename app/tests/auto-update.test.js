@@ -97,7 +97,7 @@ test('development mode does not check or download automatically',async t=>{
 });
 test('invalid cached update reports an error and lets normal startup continue',async t=>{
   const {updates,counts}=fixture(t,{pendingUpdates:{remember(){},restore:async()=>{throw Error('缓存校验失败');}}});
-  assert.equal(await updates.restoreAtStartup(),false);assert.equal(updates.get().status,'error');assert.match(updates.get().message,/校验失败/);
+  assert.equal(await updates.restoreAtStartup(),false);assert.equal(updates.get().status,'error');assert.match(updates.get().message,/已下载的更新无法使用/);
   assert.deepEqual(counts,{check:0,download:0});
 });
 test('update progress reports changed-byte download size and identifies full-download fallback',async t=>{

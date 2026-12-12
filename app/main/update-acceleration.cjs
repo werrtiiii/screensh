@@ -58,10 +58,12 @@ function createUpdateAcceleration({file,repository,fetchFile=fetch,now=Date.now}
     if(!repo)throw Error('未配置 GitHub 更新仓库');
     const metadata=new URL(`https://api.github.com/repos/${repo}/releases/latest`),headers={Accept:'application/vnd.github+json'};let release;
     try{release=JSON.parse(await fetchMetadataText(metadata,fetchFile,headers));}
-    catch{const proxy=proxyFor(settings);if(!proxy)throw Error('无法获取 GitHub 测试文件，请稍后重试');release=JSON.parse(await fetchMetadataText(accelerateMetadataUrl(proxy,metadata,repo),fetchFile,headers));}
+    catch(error){const proxy=proxyFor(settings);if(!proxy){console.warn('[Update acceleration test]',error?.message);throw Error('无法连接 GitHub，请检查网络，或开启下载加速后重试');}
+      try{release=JSON.parse(await fetchMetadataText(accelerateMetadataUrl(proxy,metadata,repo),fetchFile,headers));}
+      catch(proxyError){console.warn('[Update acceleration test]',proxyError?.message);throw Error('无法连接 GitHub，当前加速地址也不可用，请检查网络后重试');}}
     const installer=release.assets?.find(a=>/^ScreenSh-\d+\.\d+\.\d+-Setup\.exe$/.test(a.name||''));
     const original=new URL(installer?.browser_download_url||'https://invalid.example');
-    if(original.origin!=='https://github.com'||!original.pathname.startsWith('/'+repo+'/releases/download/'))throw Error('GitHub 暂无可用测试安装包');
+    if(original.origin!=='https://github.com'||!original.pathname.startsWith('/'+repo+'/releases/download/'))throw Error('暂时找不到用于测试的安装包，请稍后重试');
     return Promise.all([...new Set(candidates)].map(async source=>{
       const start=now();try{
         const result=await fetchFile(accelerateUrl(source,original),{credentials:'omit',headers:{Range:'bytes=0-63'},signal:AbortSignal.timeout(8000)});
