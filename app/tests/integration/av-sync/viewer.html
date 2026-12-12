@@ -1,0 +1,126 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>ScreenSh AV-Sync Viewer</title>
+<style>html,body{margin:0;overflow:hidden;background:#000}video{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;background:#000}</style>
+<script type="module">
+import { NativeDirectView } from '../../../renderer/native-direct-view.mjs';
+
+let view = null;
+let video = null;
+let closed = false;
+let clockOffsetMs = 0;
+
+function calibrateClock() {
+  let bestRtt = Infinity;
+  let offset = 0;
+  for (let i = 0; i < 6; i++) {
+    const t0 = performance.now();
+    const mainT = window.avSyncApi.clockNow();
+    const t1 = performance.now();
+    if (t1 - t0 < bestRtt) {
+      bestRtt = t1 - t0;
+      offset = mainT - (t0 + t1) / 2;
+    }
+  }
+  return offset;
+}
+
+window.__startWatch = async ({ offer, host, volume }) => {
+  clockOffsetMs = calibrateClock();
+  video = document.createElement('video');
+  video.autoplay = true;
+  video.muted = false;
+  video.volume = volume ?? 0.05;
+  document.body.replaceChildren(video);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 4;
+  canvas.height = 4;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+  let wasGreen = false;
+  let lastFlashAt = -Infinity;
+  let connectedNotified = false;
+
+  function onVideoFrame(now, metadata) {
+    if (closed) return;
+    if (video.readyState >= 2 && video.videoWidth > 0) {
+      const sx = Math.floor(video.videoWidth * 0.45);
+      const sy = Math.floor(video.videoHeight * 0.20);
+      ctx.drawImage(video, sx, sy, 16, 16, 0, 0, 4, 4);
+      const p = ctx.getImageData(2, 2, 1, 1).data;
+      const isGreen = p[1] > 170 && p[0] < 90 && p[2] < 90;
+      const isDark = p[1] < 80;
+      const tCallback = performance.now() + clockOffsetMs;
+      const tPresent = (Number.isFinite(metadata?.presentationTime) ? metadata.presentationTime : now) + clockOffsetMs;
+
+      if (!wasGreen && isGreen && tPresent - lastFlashAt >= 180) {
+        lastFlashAt = tPresent;
+        wasGreen = true;
+        const st = view?.stats();
+        window.avSyncApi.reportEvent({
+          kind: 'video-flash',
+          t: tPresent,
+          tCallback,
+          rgb: [p[0], p[1], p[2]],
+          displayed: metadata?.presentedFrames ?? st?.displayed ?? null,
+          decoder: st?.decoder ?? null,
+          decodeToPresentMs: st?.decodeToPresentMs ?? null,
+          sourceWidth: st?.sourceWidth ?? video.videoWidth,
+          sourceHeight: st?.sourceHeight ?? video.videoHeight,
+        });
+      } else if (wasGreen && isDark) {
+        wasGreen = false;
+      }
+    }
+    video.requestVideoFrameCallback(onVideoFrame);
+  }
+
+  view = new NativeDirectView({
+    id: 'av-sync-watch',
+    sdp: offer,
+    host,
+    video,
+    audioEnabled: true,
+    onConnected: () => {
+      if (!connectedNotified) {
+        connectedNotified = true;
+        window.avSyncApi.reportEvent({ kind: 'viewer-connected', t: performance.now() + clockOffsetMs });
+      }
+    },
+    onFailure: error => {
+      window.avSyncApi.reportEvent({ kind: 'viewer-error', message: error.message });
+    },
+  });
+
+  const answerSdp = await view.start();
+  video.requestVideoFrameCallback(onVideoFrame);
+  return answerSdp;
+};
+
+window.__readViewStats = () => {
+  const s = view?.stats();
+  if (!s) return null;
+  return {
+    displayed: s.displayed,
+    dropped: s.dropped,
+    decoder: s.decoder,
+    codec: s.codec,
+    transport: s.transport,
+    decodeToPresentMs: s.decodeToPresentMs,
+    decodeInputToFfmpegMs: s.decodeInputToFfmpegMs,
+    sourceWidth: s.sourceWidth,
+    sourceHeight: s.sourceHeight,
+    nativeAudioTargetMs: s.nativeAudioTargetMs,
+    nativeAudioQueuedMs: s.nativeAudioQueuedMs,
+    nativeAudioUnderruns: s.nativeAudioUnderruns,
+    nativeAudioDiscardedFrames: s.nativeAudioDiscardedFrames,
+    nativeAudioFramesPlayed: s.nativeAudioFramesPlayed,
+  };
+};
+
+window.addEventListener('beforeunload', () => {
+  closed = true;
+  view?.close();
+});
+</script>
