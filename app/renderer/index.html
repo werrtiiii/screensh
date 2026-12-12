@@ -250,6 +250,7 @@
           </div>
           <div id="webShareActiveState" class="hidden">
             <p id="webShareStatus" class="setting-hint" style="margin:0 0 12px;font-weight:600;"></p>
+            <p id="webShareWarning" class="setting-hint hidden" style="margin:0 0 12px;color:#d9822b;" role="status"></p>
             <div class="form-group">
               <label for="webShareUrl">链接</label>
               <div class="server-name-controls"><input id="webShareUrl" class="form-control" type="text" readonly /><button id="btnCopyWebShare" type="button" class="btn btn-primary btn-sm">复制</button></div>
@@ -257,6 +258,10 @@
             <div class="form-group">
               <label for="webSharePassword">访问密码</label>
               <div class="server-name-controls"><input id="webSharePassword" class="form-control" type="password" maxlength="128" placeholder="输入新密码" autocomplete="new-password" /><button id="btnSaveWebSharePassword" type="button" class="btn btn-outline btn-sm">保存</button><button id="btnClearWebSharePassword" type="button" class="btn btn-outline btn-sm">清除</button></div>
+            </div>
+            <div class="form-group">
+              <label>观众连接情况</label>
+              <ul id="webShareViewerStats" class="setting-hint" style="margin:0;padding-left:18px;"><li>暂无观众</li></ul>
             </div>
             <div class="dialog-actions">
               <button id="btnRevokeWebShare" type="button" class="btn btn-danger btn-sm">停止分享</button>

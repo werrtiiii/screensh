@@ -100,7 +100,7 @@ test('web share lifecycle: bridge whip proxy, whep/hls proxy, viewer count, pass
     virtualIp: '10.126.126.2',
     easytierPeers: ['tcp://127.0.0.1:11010'],
   });
-  assert.equal(joined.webShareSupported, true);
+  assert.equal(joined.webShareSupported, 2);
 
   await requestAsync(client, 'set-network-settings', {
     name: 'screensh-test',
@@ -223,19 +223,21 @@ test('web share lifecycle: bridge whip proxy, whep/hls proxy, viewer count, pass
   assert.equal(keyframeEvents.length, 1);
   assert.equal(keyframeEvents[0].shareId, session.shareId);
 
-  // Stopping share cleans up web share session and notifies SSE viewer
+  // Stopping share suspends the link (restorable) and notifies SSE viewer
   await requestAsync(client, 'stop-sharing', {});
   const endChunk = await sseReader.read();
-  assert.match(Buffer.from(endChunk.value).toString('utf8'), /event: ended/);
+  assert.match(Buffer.from(endChunk.value).toString('utf8'), /event: suspended/);
   sseAbort.abort();
 
   const afterStatus = await (await fetch(`${srv.baseUrl}${session.path}/status`)).json();
-  assert.equal(afterStatus.exists, false);
+  assert.equal(afterStatus.exists, true);
   assert.equal(afterStatus.active, false);
+  assert.equal(afterStatus.suspended, true);
 
   // Re-sharing keeps the exact same username-based URL
   await requestAsync(client, 'start-sharing', { directShare: true, directCodec: 'h264' });
   const secondSession = await requestAsync(client, 'create-web-share', {});
+  assert.equal(secondSession.whipToken, session.whipToken);
   assert.equal(secondSession.shareId, '主播测试');
   assert.equal(secondSession.displayPath, '/watch/主播测试');
   assert.equal(secondSession.path, session.path);

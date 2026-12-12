@@ -159,6 +159,17 @@ function renderWatchHtml(shareId) {
     }
     .field:focus { border-color: var(--accent); }
     .error-msg { color: var(--danger); font-size: 13px; margin: -4px 0 12px; min-height: 18px; }
+    .hidden { display: none !important; }
+    .stats-panel {
+      position: absolute; right: 12px; bottom: 52px; z-index: 12;
+      min-width: 190px; padding: 10px 12px; border-radius: 10px;
+      background: var(--panel); border: 1px solid var(--border); backdrop-filter: blur(10px);
+      font-size: 12px; line-height: 1.7; transition: opacity 0.2s ease;
+    }
+    .stats-panel dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0 14px; }
+    .stats-panel dt { color: var(--muted); }
+    .stats-panel dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+    .stage.idle .stats-panel { opacity: 0; pointer-events: none; }
     @media (max-width: 600px) {
       .hud-top { top: 10px; left: 10px; right: 10px; }
       .pill { font-size: 12px; padding: 6px 10px; }
@@ -180,6 +191,9 @@ function renderWatchHtml(shareId) {
       </div>
     </div>
     <div class="hud-bottom">
+      <button id="btnStats" class="ctrl-btn" type="button" title="连接信息" aria-label="连接信息" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10m6 10V4m6 16v-7m4 7H2"/></svg>
+      </button>
       <button id="btnMute" class="ctrl-btn" type="button" title="取消静音" aria-label="取消静音">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4 6 8H3v8h3l5 4V4Z"/><path id="volumeIcon" d="m16 9 5 6m0-6-5 6"/></svg>
       </button>
@@ -190,6 +204,17 @@ function renderWatchHtml(shareId) {
       <button id="btnFullscreen" class="ctrl-btn" type="button" title="全屏" aria-label="全屏">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path id="fullscreenIcon" d="M9 3H3v6m12-6h6v6M9 21H3v-6m12 6h6v-6"/></svg>
       </button>
+    </div>
+
+    <div id="statsPanel" class="stats-panel hidden" aria-live="off">
+      <dl>
+        <dt>分辨率</dt><dd id="stRes">—</dd>
+        <dt>FPS</dt><dd id="stFps">—</dd>
+        <dt>码率</dt><dd id="stBitrate">—</dd>
+        <dt>丢包</dt><dd id="stLoss">—</dd>
+        <dt>缓冲延迟</dt><dd id="stJitter">—</dd>
+        <dt>往返时间</dt><dd id="stRtt">—</dd>
+      </dl>
     </div>
 
     <div id="authOverlay" class="overlay hidden">
@@ -415,9 +440,235 @@ function renderWatchHtml(shareId) {
       });
     }
 
+    const viewerId = (() => {
+      try {
+        const bytes = new Uint8Array(12);
+        crypto.getRandomValues(bytes);
+        return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+      } catch { return String(Date.now()) + Math.random().toString(16).slice(2, 10); }
+    })();
+    const viewerHeaders = extra => Object.assign({ 'X-Viewer-Id': viewerId }, extra || {});
+    const WHEP_REASONS = {
+      400: '服务器没有接受本次连接请求',
+      401: '需要先输入观看密码',
+      404: '共享画面还没有准备好',
+      409: '共享画面暂时不可用',
+      415: '浏览器的连接格式不被支持',
+      429: '请求过于频繁',
+      500: '服务器内部出错',
+      502: '媒体服务暂时不可用',
+      503: '媒体服务暂时不可用',
+      504: '媒体服务响应超时',
+    };
+    const MAX_RETRY_DELAY = 15000;
+    let retryCount = 0;
+    let waitTimer = null;
+    let statsTimer = null;
+    let statsPrev = null;
+    let statsTick = 0;
+    let lastStats = null;
+    const statsPanel = document.getElementById('statsPanel');
+    const btnStats = document.getElementById('btnStats');
+    const statsFields = {
+      res: document.getElementById('stRes'), fps: document.getElementById('stFps'),
+      bitrate: document.getElementById('stBitrate'), loss: document.getElementById('stLoss'),
+      jitter: document.getElementById('stJitter'), rtt: document.getElementById('stRtt'),
+    };
+
+    class PlayError extends Error {
+      constructor(kind, message, status) { super(message); this.kind = kind; this.status = status || 0; }
+    }
+
+    function fmt(value, digits, unit) {
+      return Number.isFinite(value) ? value.toFixed(digits) + ' ' + unit : '—';
+    }
+
+    function renderStats(s) {
+      statsFields.res.textContent = s && s.width ? s.width + '×' + s.height : '—';
+      statsFields.fps.textContent = fmt(s && s.fps, 0, 'FPS');
+      statsFields.bitrate.textContent = s && Number.isFinite(s.bitrateKbps)
+        ? (s.bitrateKbps >= 1000 ? (s.bitrateKbps / 1000).toFixed(2) + ' Mbps' : s.bitrateKbps.toFixed(0) + ' kbps') : '—';
+      statsFields.loss.textContent = fmt(s && s.lossPct, 1, '%');
+      statsFields.jitter.textContent = fmt(s && s.bufferMs, 0, 'ms');
+      statsFields.rtt.textContent = fmt(s && s.rttMs, 0, 'ms');
+    }
+
+    async function collectStats() {
+      const peer = pc;
+      if (!peer || peer.connectionState === 'closed' || typeof peer.getStats !== 'function') return null;
+      const report = await peer.getStats();
+      let inbound = null;
+      let pair = null;
+      report.forEach(r => {
+        if (r.type === 'inbound-rtp' && (r.kind === 'video' || r.mediaType === 'video')) inbound = r;
+        if (r.type === 'candidate-pair' && (r.nominated || r.state === 'succeeded') && typeof r.currentRoundTripTime === 'number') pair = r;
+      });
+      if (!inbound) return null;
+      const now = performance.now();
+      const cur = {
+        t: now, bytes: inbound.bytesReceived || 0, frames: inbound.framesDecoded || 0,
+        lost: inbound.packetsLost || 0, recv: inbound.packetsReceived || 0,
+        jbDelay: inbound.jitterBufferDelay || 0, jbCount: inbound.jitterBufferEmittedCount || 0,
+      };
+      const prev = statsPrev;
+      statsPrev = cur;
+      const out = {
+        width: inbound.frameWidth || video.videoWidth || 0,
+        height: inbound.frameHeight || video.videoHeight || 0,
+        fps: typeof inbound.framesPerSecond === 'number' ? inbound.framesPerSecond : NaN,
+        bitrateKbps: NaN, lossPct: NaN, bufferMs: NaN,
+        rttMs: pair ? pair.currentRoundTripTime * 1000 : NaN,
+      };
+      if (prev && now > prev.t) {
+        const dt = (now - prev.t) / 1000;
+        out.bitrateKbps = Math.max(0, (cur.bytes - prev.bytes) * 8 / dt / 1000);
+        if (!Number.isFinite(out.fps)) out.fps = Math.max(0, (cur.frames - prev.frames) / dt);
+        const dLost = Math.max(0, cur.lost - prev.lost);
+        const dRecv = Math.max(0, cur.recv - prev.recv);
+        out.lossPct = dLost + dRecv > 0 ? dLost / (dLost + dRecv) * 100 : 0;
+        const dCount = cur.jbCount - prev.jbCount;
+        if (dCount > 0) out.bufferMs = (cur.jbDelay - prev.jbDelay) / dCount * 1000;
+      }
+      return out;
+    }
+
+    function stopStats() {
+      clearInterval(statsTimer);
+      statsTimer = null;
+      statsPrev = null;
+      lastStats = null;
+      renderStats(null);
+    }
+
+    function startStats() {
+      clearInterval(statsTimer);
+      statsPrev = null;
+      statsTick = 0;
+      statsTimer = setInterval(async () => {
+        try {
+          const s = await collectStats();
+          if (!s) return;
+          lastStats = s;
+          renderStats(s);
+          statsTick++;
+          if (statsTick % 5 === 0 && Number.isFinite(s.bitrateKbps)) {
+            fetch(base + '/stats', {
+              method: 'POST', keepalive: true,
+              headers: viewerHeaders({ 'Content-Type': 'application/json' }),
+              body: JSON.stringify({
+                bitrateKbps: Math.round(s.bitrateKbps),
+                fps: Number.isFinite(s.fps) ? Math.round(s.fps) : null,
+                lossPct: Number.isFinite(s.lossPct) ? Math.round(s.lossPct * 10) / 10 : null,
+              }),
+            }).catch(() => {});
+          }
+        } catch {}
+      }, 1000);
+    }
+
+    btnStats.addEventListener('click', () => {
+      const open = statsPanel.classList.toggle('hidden') === false;
+      btnStats.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+
+    function stopWaiting() {
+      clearTimeout(waitTimer);
+      waitTimer = null;
+    }
+
+    function showFull() {
+      ended = true;
+      cleanupPlayback();
+      stopStats();
+      setStatus('warn', undefined, '人数已满');
+      showState('观看人数已满', '当前观看人数已达上限，请稍后点击“重新连接”再试。', true);
+    }
+
+    function showEnded(title, desc) {
+      ended = true;
+      stopWaiting();
+      cleanupPlayback();
+      stopStats();
+      if (events) { events.close(); events = null; }
+      setStatus('err', '共享已结束', '已停止');
+      showState(title || '屏幕共享已结束', desc || '共享者已停止共享。如需继续观看，请向共享者要新的链接。', true);
+    }
+
+    function showNeedAuth() {
+      cleanupPlayback();
+      clearTimeout(idleTimer);
+      stage.classList.remove('idle');
+      stateOverlay.classList.add('hidden');
+      setStatus('warn', undefined, '需要密码');
+      authOverlay.classList.remove('hidden');
+      passwordInput.focus();
+    }
+
+    // Host stopped sharing temporarily; poll until it comes back or the link ends.
+    function showSuspended() {
+      cleanupPlayback();
+      stopStats();
+      setStatus('warn', undefined, '等待恢复');
+      showState('共享者暂时中断，等待恢复', '共享者重新开始共享后会自动恢复画面，无需刷新页面。', false);
+      stopWaiting();
+      const poll = async () => {
+        waitTimer = null;
+        if (ended) return;
+        try {
+          const res = await fetch(base + '/status', { cache: 'no-store' });
+          const status = await res.json();
+          if (!status.exists) { showEnded('屏幕共享已结束', '共享者已超过等待时间或停止了分享链接。如需继续观看，请向共享者要新的链接。'); return; }
+          if (status.active) { retryCount = 0; hideOverlays(); startPlayback(); return; }
+        } catch {}
+        waitTimer = setTimeout(poll, 3000);
+      };
+      waitTimer = setTimeout(poll, 3000);
+    }
+
+    function describeFailure(err) {
+      if (err.kind === 'server') return '无法连接到服务器，请检查网络。';
+      if (err.kind === 'whep') {
+        const meaning = WHEP_REASONS[err.status] || '服务器返回了异常结果';
+        return '媒体连接请求被拒绝：' + meaning + '（状态码 ' + err.status + '）。';
+      }
+      if (err.kind === 'ice') return '媒体通道连接超时，UDP/TCP 端口可能不可达，可能被防火墙或代理拦截。请关闭代理或换网络；仍不行请联系服主检查媒体端口。';
+      if (err.kind === 'unsupported') return '当前浏览器不支持 WebRTC，请换用新版 Chrome、Edge 或 Safari。';
+      return err.message || '媒体连接失败。';
+    }
+
+    function scheduleReconnect(err) {
+      if (ended || retryTimer) return;
+      retryCount++;
+      const delay = Math.min(MAX_RETRY_DELAY, 1000 * Math.pow(2, retryCount - 1));
+      const label = '正在重连…（第 ' + retryCount + ' 次）';
+      cleanupPlayback();
+      stopStats();
+      setStatus('warn', undefined, label);
+      showState(label, (err ? describeFailure(err) + ' ' : '') + Math.round(delay / 1000) + ' 秒后自动重试，也可以点击“重新连接”。', true);
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (!ended) startPlayback();
+      }, delay);
+    }
+
+    async function handlePlaybackError(err) {
+      if (ended) return;
+      if (err.kind === 'full') { showFull(); return; }
+      if (err.kind === 'auth') { showNeedAuth(); return; }
+      if (err.kind === 'gone' || err.kind === 'suspended') {
+        try {
+          const status = await (await fetch(base + '/status', { cache: 'no-store' })).json();
+          if (status.exists && !status.active) { showSuspended(); return; }
+          if (!status.exists) { showEnded(); return; }
+        } catch {}
+      }
+      console.warn('[WebShare]', err.kind, err.message);
+      scheduleReconnect(err);
+    }
+
     async function startWebRtc() {
       cleanupPlayback();
-      if (typeof RTCPeerConnection !== 'function') throw new Error('浏览器不支持 WebRTC');
+      if (typeof RTCPeerConnection !== 'function') throw new PlayError('unsupported', '浏览器不支持 WebRTC');
       setStatus('warn', undefined, 'WebRTC · 握手中');
       const peer = new RTCPeerConnection({ iceServers: [] });
       pc = peer;
@@ -436,12 +687,24 @@ function renderWatchHtml(shareId) {
       await waitIceGathering(peer);
       if (pc !== peer) return;
 
-      const resp = await fetch(base + '/whep', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/sdp' },
-        body: peer.localDescription.sdp,
-      });
-      if (!resp.ok) throw new Error('WHEP 协商失败 (' + resp.status + ')');
+      let resp;
+      try {
+        resp = await fetch(base + '/whep', {
+          method: 'POST',
+          headers: viewerHeaders({ 'Content-Type': 'application/sdp' }),
+          body: peer.localDescription.sdp,
+        });
+      } catch {
+        throw new PlayError('server', '请求服务器失败');
+      }
+      if (!resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        if (resp.status === 429 && data.code === 'viewer-limit') throw new PlayError('full', data.message || '观看人数已满');
+        if (resp.status === 401) throw new PlayError('auth', '需要密码验证');
+        if (resp.status === 503 && data.code === 'suspended') throw new PlayError('suspended', data.message);
+        if (resp.status === 404 && data.code === 'not-found') throw new PlayError('gone', data.message);
+        throw new PlayError('whep', 'WHEP 协商失败 (' + resp.status + ')', resp.status);
+      }
       const loc = resp.headers.get('location');
       if (loc) whepResource = loc;
       const answerSdp = await resp.text();
@@ -450,8 +713,8 @@ function renderWatchHtml(shareId) {
 
       await new Promise((resolve, reject) => {
         const timeout = setTimeout(() => {
-          console.warn('[WebShare] WebRTC UDP 连接超时，请检查网络或代理设置');
-          reject(new Error('连接超时，请检查网络，或关闭代理后重试'));
+          console.warn('[WebShare] WebRTC 连接超时（ICE）');
+          reject(new PlayError('ice', 'ICE 连接超时'));
         }, 8000);
         const check = () => {
           if (pc !== peer) { clearTimeout(timeout); resolve(); return; }
@@ -462,13 +725,15 @@ function renderWatchHtml(shareId) {
             peer.iceConnectionState === 'failed' || peer.iceConnectionState === 'closed';
           if (connected) {
             clearTimeout(timeout);
+            retryCount = 0;
             setStatus('live', undefined, video.videoWidth > 0 ? ('WebRTC · ' + video.videoWidth + '×' + video.videoHeight) : 'WebRTC · 已连接');
             hideOverlays();
             requestInitialKeyframes(peer);
+            startStats();
             resolve();
           } else if (failed) {
             clearTimeout(timeout);
-            reject(new Error('WebRTC 连接失败'));
+            reject(new PlayError('ice', 'WebRTC 连接失败'));
           }
         };
         peer.addEventListener('connectionstatechange', check);
@@ -479,18 +744,9 @@ function renderWatchHtml(shareId) {
       peer.addEventListener('iceconnectionstatechange', () => {
         if (pc !== peer || ended) return;
         if (peer.iceConnectionState === 'disconnected' || peer.iceConnectionState === 'failed') {
-          setStatus('warn', undefined, 'WebRTC · 重连中');
-          scheduleRetry();
+          scheduleReconnect(new PlayError('ice', '连接中断'));
         }
       });
-    }
-
-    function scheduleRetry() {
-      if (ended || retryTimer) return;
-      retryTimer = setTimeout(() => {
-        retryTimer = null;
-        if (!ended) startPlayback();
-      }, 1600);
     }
 
     async function startPlayback() {
@@ -499,12 +755,15 @@ function renderWatchHtml(shareId) {
         await startWebRtc();
       } catch (err) {
         if (ended) return;
-        setStatus('err', undefined, 'WebRTC · 失败');
-        showState('WebRTC 连接失败', err.message || '无法建立媒体连接', true);
+        await handlePlaybackError(err instanceof PlayError ? err : new PlayError('other', err && err.message));
       }
     }
 
     btnRetry.addEventListener('click', () => {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+      stopWaiting();
+      retryCount = 0;
       hideOverlays();
       if (ended || !events) {
         ended = false;
@@ -516,13 +775,15 @@ function renderWatchHtml(shareId) {
 
     function connectEvents() {
       if (events) events.close();
-      events = new EventSource(base + '/events');
-      events.addEventListener('ended', () => {
-        ended = true;
-        cleanupPlayback();
-        if (events) { events.close(); events = null; }
-        setStatus('err', '共享已结束', '已停止');
-        showState('屏幕共享已结束', '共享者已停止共享，稍后可点击重新连接。', true);
+      events = new EventSource(base + '/events?viewer=' + encodeURIComponent(viewerId));
+      events.addEventListener('ended', () => showEnded());
+      events.addEventListener('suspended', () => { if (!ended) showSuspended(); });
+      events.addEventListener('resumed', () => {
+        if (ended) return;
+        stopWaiting();
+        retryCount = 0;
+        hideOverlays();
+        startPlayback();
       });
     }
 
@@ -531,27 +792,24 @@ function renderWatchHtml(shareId) {
       try {
         const res = await fetch(base + '/status', { cache: 'no-store' });
         const status = await res.json();
-        if (!status.exists || !status.active) {
+        if (!status.exists) {
           ended = true;
           setStatus('err', '当前未在分享', '未开启');
-          showState('当前未在分享', '共享者尚未开启网页分享或已停止共享。', true);
+          showState('当前未在分享', '共享者尚未开启网页分享，或分享已结束。请向共享者确认链接。', true);
           return;
         }
         hostLabel.textContent = (status.hostName || '共享者') + (status.channelName ? ' · ' + status.channelName : '');
         if (status.needsAuth && !status.authenticated) {
-          clearTimeout(idleTimer);
-          stage.classList.remove('idle');
-          setStatus('warn', undefined, '需要密码');
-          authOverlay.classList.remove('hidden');
-          passwordInput.focus();
+          showNeedAuth();
           return;
         }
         hideOverlays();
         connectEvents();
+        if (!status.active) { showSuspended(); return; }
         await startPlayback();
       } catch {
         setStatus('err', '连接服务器失败', '离线');
-        showState('连接失败', '无法连接到服务器，请检查网络后重试。', true);
+        showState('无法连接服务器', '请检查网络后点击“重新连接”。', true);
       }
     }
 
@@ -574,7 +832,7 @@ function renderWatchHtml(shareId) {
         connectEvents();
         await startPlayback();
       } catch {
-        authError.textContent = '验证失败，请重试';
+        authError.textContent = '验证失败，请检查网络后重试';
       }
     });
 
@@ -590,10 +848,41 @@ function renderWatchHtml(shareId) {
 </html>`;
 }
 
-function createWebShare({ app, members, io, getChannelName, getMediaMtxEndpoints }) {
+function createWebShare({
+  app, members, io, getChannelName, getMediaMtxEndpoints,
+  resumeWindowMs = 5 * 60 * 1000,
+  maxViewers = 10,
+  authMaxAttempts = 5,
+  authWindowMs = 60 * 1000,
+} = {}) {
   const sessionsById = new Map();
   const sessionByOwner = new Map();
+  const sessionByKey = new Map();
+  const authAttempts = new Map();
   const cookieSecret = randomBytes(32);
+  let viewerSeq = 0;
+
+  const sweepTimer = setInterval(() => sweepAuthAttempts(), Math.max(1000, Math.min(authWindowMs, 60000)));
+  sweepTimer.unref?.();
+
+  function sweepAuthAttempts(now = Date.now()) {
+    for (const [key, list] of authAttempts) {
+      while (list.length && now - list[0] >= authWindowMs) list.shift();
+      if (!list.length) authAttempts.delete(key);
+    }
+  }
+
+  // Returns 0 when allowed, otherwise the seconds to wait.
+  function takeAuthAttempt(ip, session) {
+    const now = Date.now();
+    const key = `${ip || 'unknown'}|${shareLookupKey(session.shareId)}`;
+    let list = authAttempts.get(key);
+    if (!list) { list = []; authAttempts.set(key, list); }
+    while (list.length && now - list[0] >= authWindowMs) list.shift();
+    if (list.length >= authMaxAttempts) return Math.max(1, Math.ceil((authWindowMs - (now - list[0])) / 1000));
+    list.push(now);
+    return 0;
+  }
 
   function cookieName(shareId) {
     return `screensh_watch_${createHash('sha256').update(shareLookupKey(shareId)).digest('hex').slice(0, 16)}`;
@@ -611,35 +900,100 @@ function createWebShare({ app, members, io, getChannelName, getMediaMtxEndpoints
     return safeEqualText(token, signSessionToken(session));
   }
 
+  function sendEvent(session, name, data = {}) {
+    for (const res of [...session.viewers]) {
+      try { res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`); } catch {}
+    }
+  }
+
   function broadcastViewerCount(session) {
     if (!session) return;
     io.to(session.ownerSocketId).emit('web-share-viewers', {
       shareId: session.shareId,
-      count: session.viewers.size,
+      count: session.whep.size,
     });
+    scheduleStatsEmit(session);
+  }
+
+  function scheduleStatsEmit(session) {
+    if (session.statsTimer) return;
+    session.statsTimer = setTimeout(() => {
+      session.statsTimer = null;
+      io.to(session.ownerSocketId).emit('web-share-viewer-stats', {
+        shareId: session.shareId,
+        viewers: [...session.whep.values()].map(v => ({
+          id: v.label,
+          bitrateKbps: v.stats?.bitrateKbps ?? null,
+          fps: v.stats?.fps ?? null,
+          lossPct: v.stats?.lossPct ?? null,
+        })),
+      });
+    }, 1000);
+    session.statsTimer.unref?.();
+  }
+
+  function ownerLive(session) {
+    const owner = members.get(session.ownerSocketId);
+    return !!(owner?.isSharing && owner.channelId === session.channelId);
+  }
+
+  function suspendSession(session) {
+    if (session.suspended) return;
+    session.suspended = true;
+    session.suspendedAt = Date.now();
+    session.whep.clear();
+    clearTimeout(session.resumeTimer);
+    session.resumeTimer = setTimeout(() => destroySession(session, 'ended'), resumeWindowMs);
+    session.resumeTimer.unref?.();
+    sendEvent(session, 'suspended', { resumeWindowMs });
+    broadcastViewerCount(session);
+  }
+
+  function resumeSession(session) {
+    if (!session.suspended) return;
+    session.suspended = false;
+    session.suspendedAt = 0;
+    clearTimeout(session.resumeTimer);
+    session.resumeTimer = null;
+    sendEvent(session, 'resumed', {});
+  }
+
+  // Lazily detect a session whose owner stopped sharing without going through stop-sharing.
+  function refreshSession(session) {
+    if (!session) return null;
+    if (!session.suspended && !ownerLive(session)) suspendSession(session);
+    return session;
   }
 
   function destroySession(session, reason = 'ended') {
     const key = session && shareLookupKey(session.shareId);
-    if (!session || !sessionsById.has(key)) return;
+    if (!session || sessionsById.get(key) !== session) return;
     sessionsById.delete(key);
-    if (sessionByOwner.get(session.ownerSocketId) === session) {
-      sessionByOwner.delete(session.ownerSocketId);
-    }
-    for (const res of [...session.viewers]) {
-      try {
-        res.write(`event: ended\ndata: ${JSON.stringify({ reason })}\n\n`);
-        res.end();
-      } catch {}
-    }
+    if (sessionByOwner.get(session.ownerSocketId) === session) sessionByOwner.delete(session.ownerSocketId);
+    if (sessionByKey.get(session.ownerKey) === session) sessionByKey.delete(session.ownerKey);
+    clearTimeout(session.resumeTimer);
+    clearTimeout(session.statsTimer);
+    session.statsTimer = null;
+    sendEvent(session, 'ended', { reason });
+    for (const res of [...session.viewers]) { try { res.end(); } catch {} }
     session.viewers.clear();
+    session.whep.clear();
   }
 
+  // Explicit end: stop link, leave server, switch channel.
   function cleanupForMember(socketId, reason = 'ended') {
     const session = sessionByOwner.get(socketId);
     if (!session) return false;
     destroySession(session, reason);
     io.to(socketId).emit('web-share-updated', null);
+    return true;
+  }
+
+  // Temporary interruption: keeps link and password for resumeWindowMs.
+  function suspendForMember(socketId) {
+    const session = sessionByOwner.get(socketId);
+    if (!session) return false;
+    suspendSession(session);
     return true;
   }
 
@@ -654,7 +1008,8 @@ function createWebShare({ app, members, io, getChannelName, getMediaMtxEndpoints
       streamPath: session.streamPath,
       whipPath: session.mode === 'bridge' ? '/web-share/whip' : null,
       whipToken: session.mode === 'bridge' ? session.whipToken : null,
-      viewers: session.viewers.size,
+      viewers: session.whep.size,
+      maxViewers,
       createdAt: session.createdAt,
     };
   }
@@ -669,10 +1024,31 @@ function createWebShare({ app, members, io, getChannelName, getMediaMtxEndpoints
     return { salt, hash };
   }
 
+  // Bind an existing (possibly suspended) session to the member's current socket and sharing state.
+  function attachSession(session, socketId, user) {
+    if (sessionByOwner.get(session.ownerSocketId) === session) sessionByOwner.delete(session.ownerSocketId);
+    session.ownerSocketId = socketId;
+    sessionByOwner.set(socketId, session);
+    if (!user?.isSharing || !user.channelId) return session;
+    session.channelId = user.channelId;
+    if (user.relaySession) {
+      session.mode = 'relay';
+      session.streamPath = user.relaySession.path;
+      session.whipToken = null;
+    } else if (session.mode !== 'bridge') {
+      session.mode = 'bridge';
+      session.streamPath = `web-${randomBytes(12).toString('hex')}`;
+      session.whipToken = randomBytes(24).toString('base64url');
+    }
+    resumeSession(session);
+    return session;
+  }
+
   async function createOrGetForMember({ socketId, user, password, regenerate = false }) {
     if (!user?.isSharing || !user.channelId) throw Error('请先开始屏幕共享再生成分享链接');
-    let existing = sessionByOwner.get(socketId);
+    const existing = sessionByOwner.get(socketId) || (user.key && sessionByKey.get(user.key)) || null;
     if (existing && !regenerate) {
+      attachSession(existing, socketId, user);
       if (password !== undefined) {
         const nextPw = await hashPassword(password);
         existing.passwordSalt = nextPw?.salt || null;
@@ -687,7 +1063,7 @@ function createWebShare({ app, members, io, getChannelName, getMediaMtxEndpoints
     let shareId = normalizeShareId(user.name) || randomBytes(12).toString('base64url');
     let lookupKey = shareLookupKey(shareId);
     const conflict = sessionsById.get(lookupKey);
-    if (conflict && conflict.ownerSocketId !== socketId) {
+    if (conflict && conflict.ownerKey !== (user.key || socketId)) {
       const suffix = normalizeShareId(String(user.memberId || '').slice(0, 4)) || randomBytes(2).toString('hex');
       shareId = `${shareId}-${suffix}`;
       lookupKey = shareLookupKey(shareId);
@@ -698,6 +1074,7 @@ function createWebShare({ app, members, io, getChannelName, getMediaMtxEndpoints
     const session = {
       shareId,
       ownerSocketId: socketId,
+      ownerKey: user.key || socketId,
       channelId: user.channelId,
       mode,
       streamPath,
@@ -707,9 +1084,29 @@ function createWebShare({ app, members, io, getChannelName, getMediaMtxEndpoints
       authEpoch: 1,
       createdAt: Date.now(),
       viewers: new Set(),
+      whep: new Map(),
+      suspended: false,
+      suspendedAt: 0,
+      resumeTimer: null,
+      statsTimer: null,
+      lastKeyframeAt: 0,
     };
     sessionsById.set(lookupKey, session);
     sessionByOwner.set(socketId, session);
+    sessionByKey.set(session.ownerKey, session);
+    return serializeForOwner(session);
+  }
+
+  // Called by a new client after (re)starting a share, or by the server after a seamless reconnect.
+  function resumeForMember({ socketId, user }) {
+    if (!user?.isSharing || !user.channelId) return null;
+    const session = sessionByOwner.get(socketId) || (user.key && sessionByKey.get(user.key));
+    if (!session) return null;
+    if (session.channelId !== user.channelId) {
+      destroySession(session, 'ended');
+      return null;
+    }
+    attachSession(session, socketId, user);
     return serializeForOwner(session);
   }
 
@@ -723,7 +1120,7 @@ function createWebShare({ app, members, io, getChannelName, getMediaMtxEndpoints
     return serializeForOwner(session);
   }
 
-  function proxyMediaRequest(req, res, targetUrl, rewriteLocationPrefix) {
+  function proxyMediaRequest(req, res, targetUrl, rewriteLocationPrefix, hooks = {}) {
     const parsed = new URL(targetUrl);
     const transport = parsed.protocol === 'https:' ? https : http;
     const headers = {};
@@ -733,6 +1130,7 @@ function createWebShare({ app, members, io, getChannelName, getMediaMtxEndpoints
     const proxyReq = transport.request(parsed, { method: req.method, headers, timeout: 15000 }, proxyRes => {
       const outHeaders = { ...proxyRes.headers };
       delete outHeaders['transfer-encoding'];
+      hooks.onResponse?.(proxyRes);
       if (rewriteLocationPrefix && typeof outHeaders.location === 'string') {
         const idx = outHeaders.location.lastIndexOf(rewriteLocationPrefix.endsWith('/whep') ? '/whep' : '/whip');
         if (idx >= 0) {
@@ -746,25 +1144,45 @@ function createWebShare({ app, members, io, getChannelName, getMediaMtxEndpoints
       proxyReq.destroy(Error('Media upstream timeout'));
     });
     proxyReq.on('error', () => {
+      hooks.onError?.();
       if (!res.headersSent) res.status(502).json({ ok: false, message: '媒体服务暂不可用' });
       else res.end();
     });
     req.pipe(proxyReq);
   }
 
-  function requireAuthorizedSession(req, res) {
-    const session = sessionsById.get(shareLookupKey(req.params.shareId));
-    const owner = session && members.get(session.ownerSocketId);
-    if (!session || !owner?.isSharing || owner.channelId !== session.channelId) {
-      if (session) destroySession(session, 'ended');
-      res.status(404).json({ ok: false, message: '分享链接不存在或已结束' });
+  function lookupSession(req) {
+    return refreshSession(sessionsById.get(shareLookupKey(req.params.shareId)));
+  }
+
+  function requireAuthorizedSession(req, res, { allowSuspended = false } = {}) {
+    const session = lookupSession(req);
+    if (!session) {
+      res.status(404).json({ ok: false, code: 'not-found', message: '分享链接不存在或已结束' });
       return null;
     }
     if (!isAuthenticated(req, session)) {
-      res.status(401).json({ ok: false, message: '需要密码验证' });
+      res.status(401).json({ ok: false, code: 'auth', message: '需要密码验证' });
+      return null;
+    }
+    if (session.suspended && !allowSuspended) {
+      res.status(503).json({ ok: false, code: 'suspended', message: '共享者暂时中断，等待恢复' });
       return null;
     }
     return session;
+  }
+
+  function viewerIdOf(req) {
+    const raw = String(req.headers['x-viewer-id'] || '').trim();
+    return /^[A-Za-z0-9_-]{6,64}$/.test(raw) ? raw : '';
+  }
+
+  function releaseViewer(session, predicate) {
+    let removed = false;
+    for (const [key, entry] of session.whep) {
+      if (predicate(entry)) { session.whep.delete(key); removed = true; }
+    }
+    if (removed) broadcastViewerCount(session);
   }
 
   app.get('/watch/:shareId', (req, res) => {
@@ -774,32 +1192,37 @@ function createWebShare({ app, members, io, getChannelName, getMediaMtxEndpoints
 
   app.get('/watch/:shareId/status', (req, res) => {
     res.set('Cache-Control', 'no-store');
-    const session = sessionsById.get(shareLookupKey(req.params.shareId));
-    const owner = session && members.get(session.ownerSocketId);
-    if (!session || !owner?.isSharing || owner.channelId !== session.channelId) {
-      if (session) destroySession(session, 'ended');
-      return res.json({ exists: false, active: false });
-    }
+    const session = lookupSession(req);
+    if (!session) return res.json({ exists: false, active: false });
+    const owner = members.get(session.ownerSocketId);
     const authenticated = isAuthenticated(req, session);
     return res.json({
       exists: true,
-      active: true,
+      active: !session.suspended,
+      suspended: !!session.suspended,
+      resumeDeadline: session.suspended ? session.suspendedAt + resumeWindowMs : 0,
       needsAuth: !!session.passwordHash,
       authenticated,
-      hostName: owner.name,
-      channelName: getChannelName?.(owner.channelId) || '',
-      viewers: session.viewers.size,
+      hostName: owner?.name || '',
+      channelName: owner ? (getChannelName?.(owner.channelId) || '') : '',
+      viewers: session.whep.size,
+      maxViewers,
+      full: session.whep.size >= maxViewers,
       webrtcAvailable: true,
     });
   });
 
   app.post('/watch/:shareId/auth', express.json({ limit: '8kb' }), async (req, res) => {
-    const session = sessionsById.get(shareLookupKey(req.params.shareId));
-    const owner = session && members.get(session.ownerSocketId);
-    if (!session || !owner?.isSharing || owner.channelId !== session.channelId) {
+    const session = lookupSession(req);
+    if (!session) {
       return res.status(404).json({ ok: false, message: '分享链接不存在或已结束' });
     }
     if (!session.passwordHash) return res.json({ ok: true });
+    const wait = takeAuthAttempt(req.ip, session);
+    if (wait) {
+      res.set('Retry-After', String(wait));
+      return res.status(429).json({ ok: false, code: 'rate-limited', message: '尝试次数过多，请 1 分钟后再试' });
+    }
     const input = typeof req.body?.password === 'string' ? req.body.password : '';
     const actual = (await derivePassword(input, session.passwordSalt, 32)).toString('hex');
     if (!safeEqualText(actual, session.passwordHash)) {
@@ -812,24 +1235,28 @@ function createWebShare({ app, members, io, getChannelName, getMediaMtxEndpoints
   });
 
   app.get('/watch/:shareId/events', (req, res) => {
-    const session = requireAuthorizedSession(req, res);
+    const session = requireAuthorizedSession(req, res, { allowSuspended: true });
     if (!session) return;
+    const viewerId = viewerIdOf(req);
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-store',
       'Connection': 'keep-alive',
     });
     res.write('event: connected\ndata: {}\n\n');
+    if (session.suspended) res.write(`event: suspended\ndata: ${JSON.stringify({ resumeWindowMs })}\n\n`);
+    res.viewerId = viewerId;
     session.viewers.add(res);
-    broadcastViewerCount(session);
     const heartbeat = setInterval(() => {
       try { res.write(': ping\n\n'); } catch {}
     }, 20000);
     heartbeat.unref?.();
     req.on('close', () => {
       clearInterval(heartbeat);
-      if (session.viewers.delete(res)) {
-        broadcastViewerCount(session);
+      session.viewers.delete(res);
+      // The page is gone: free its media slot even if the WHEP DELETE never arrived.
+      if (viewerId && ![...session.viewers].some(v => v.viewerId === viewerId)) {
+        releaseViewer(session, entry => entry.viewerId === viewerId);
       }
     });
   });
@@ -840,7 +1267,55 @@ function createWebShare({ app, members, io, getChannelName, getMediaMtxEndpoints
     const { webrtcOrigin } = getMediaMtxEndpoints();
     const suffix = req.url === '/' ? '' : req.url;
     const targetUrl = `${webrtcOrigin}/${encodeURIComponent(session.streamPath)}/whep${suffix}`;
-    proxyMediaRequest(req, res, targetUrl, `/watch/${encodeURIComponent(session.shareId)}/whep`);
+    const prefix = `/watch/${encodeURIComponent(session.shareId)}/whep`;
+    const hooks = {};
+    if (req.method === 'POST' && suffix === '') {
+      const viewerId = viewerIdOf(req) || `anon-${++viewerSeq}-${randomBytes(4).toString('hex')}`;
+      // The same page reconnecting replaces its own old slot instead of counting twice.
+      releaseViewer(session, entry => entry.viewerId === viewerId);
+      if (session.whep.size >= maxViewers) {
+        return res.status(429).json({ ok: false, code: 'viewer-limit', message: '观看人数已满，请稍后再试' });
+      }
+      const slot = `pending-${++viewerSeq}`;
+      const entry = { viewerId, label: `观众 ${viewerSeq}`, resource: null, stats: null, createdAt: Date.now() };
+      session.whep.set(slot, entry);
+      broadcastViewerCount(session);
+      hooks.onResponse = proxyRes => {
+        if (proxyRes.statusCode >= 200 && proxyRes.statusCode < 300 && session.whep.get(slot) === entry) {
+          const loc = String(proxyRes.headers.location || '');
+          entry.resource = loc.slice(loc.lastIndexOf('/') + 1) || slot;
+        } else if (session.whep.get(slot) === entry) {
+          session.whep.delete(slot);
+          broadcastViewerCount(session);
+        }
+      };
+      hooks.onError = () => {
+        if (session.whep.get(slot) === entry) { session.whep.delete(slot); broadcastViewerCount(session); }
+      };
+    } else if (req.method === 'DELETE' && suffix) {
+      const resource = decodeURIComponent(suffix.replace(/^\//, '').split('?')[0]);
+      releaseViewer(session, entry => entry.resource === resource);
+    }
+    proxyMediaRequest(req, res, targetUrl, prefix, hooks);
+  });
+
+  app.post('/watch/:shareId/stats', express.json({ limit: '2kb' }), (req, res) => {
+    const session = requireAuthorizedSession(req, res, { allowSuspended: true });
+    if (!session) return;
+    const viewerId = viewerIdOf(req);
+    const num = (v, max) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Math.max(0, Math.min(max, Math.round(Number(v) * 10) / 10)) : null);
+    if (viewerId) {
+      for (const entry of session.whep.values()) {
+        if (entry.viewerId !== viewerId) continue;
+        entry.stats = {
+          bitrateKbps: num(req.body?.bitrateKbps, 1e6),
+          fps: num(req.body?.fps, 1000),
+          lossPct: num(req.body?.lossPct, 100),
+        };
+      }
+      scheduleStatsEmit(session);
+    }
+    res.status(204).end();
   });
 
   app.post('/watch/:shareId/keyframe', (req, res) => {
@@ -878,14 +1353,33 @@ function createWebShare({ app, members, io, getChannelName, getMediaMtxEndpoints
     proxyMediaRequest(req, res, targetUrl, '/web-share/whip');
   });
 
+  // Sweep slots whose page vanished without closing its event stream or sending DELETE.
+  const slotTimer = setInterval(() => {
+    const now = Date.now();
+    for (const session of sessionsById.values()) {
+      if (session.suspended) continue;
+      releaseViewer(session, e => now - e.createdAt > 30000 && e.viewerId &&
+        ![...session.viewers].some(v => v.viewerId === e.viewerId));
+    }
+  }, 15000);
+  slotTimer.unref?.();
+
   return {
     createOrGetForMember,
     updatePasswordForMember,
+    resumeForMember,
     cleanupForMember,
+    suspendForMember,
     getForMember(socketId) {
-      return serializeForOwner(sessionByOwner.get(socketId));
+      const session = sessionByOwner.get(socketId);
+      return session ? serializeForOwner(refreshSession(session)) : null;
     },
+    maxViewers,
+    authAttemptCount: () => authAttempts.size,
+    sweepAuthAttempts,
     closeAll() {
+      clearInterval(sweepTimer);
+      clearInterval(slotTimer);
       for (const session of [...sessionsById.values()]) destroySession(session, 'server-closed');
     },
   };
