@@ -113,7 +113,7 @@ test('picker updates opened, renamed and closed windows while preserving selecti
   await tick();
   assert.deepEqual(list.children.map(item => item.title), ['Browser']);
   assert.equal(p.state.selectedSourceId, null);
-  assert.equal(p.$('#btnConfirmShare').classList.contains('hidden'), true);
+  assert.equal(p.$('#btnConfirmShare').disabled, true);
   p.closeScreenPicker();
 });
 

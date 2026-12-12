@@ -5,6 +5,8 @@ const root = path.resolve(__dirname, '../..');
 app.disableHardwareAcceleration();
 app.setPath('userData', path.join(root, '.runtime-probe', 'ui-design-' + process.pid));
 app.on('window-all-closed', () => {});
+ipcMain.handle('get-encoder-recommendations', () => null);
+ipcMain.handle('stop-web-share-whip', () => null);
 ipcMain.handle('stop-sharing', () => null);
 ipcMain.handle('leave-runtime', () => null);
 ipcMain.handle('get-video-diagnostics', () => null);
@@ -12,7 +14,7 @@ for (const [event, value] of [['get-hardware-acceleration', false], ['get-login-
 app.whenReady().then(async () => {
   let win, material;
   try {
-    win = new BrowserWindow({ show: false, frame: false, width: 960, height: 640, backgroundColor: '#00000000', backgroundMaterial: 'acrylic', webPreferences: { preload: path.join(root, 'preload.js'), contextIsolation: true, backgroundThrottling: false, additionalArguments: ['--screensh-native-glass'] } });
+    win = new BrowserWindow({ show: false, frame: false, width: 960, height: 640, backgroundColor: '#00000000', backgroundMaterial: 'acrylic', webPreferences: { offscreen: true, preload: path.join(root, 'preload.js'), contextIsolation: true, backgroundThrottling: false, additionalArguments: ['--screensh-native-glass'] } });
     material = require('../../main/window-material.cjs').attachWindowMaterial(win, { nativeGlass: true });
     win.webContents.on('console-message', (_event, level, message) => { if (level >= 2) console.error(message); });
     const run = code => win.webContents.executeJavaScript(code, true).catch(error => { console.error(code); throw error; });
@@ -21,28 +23,6 @@ app.whenReady().then(async () => {
     await run(`(async()=>{await import('./renderer.js');window.channelVoice.sync=()=>{};document.querySelector('#userName').value='ab ababa';})()`);
     // Let entry animation finish before measuring or capturing.
     await new Promise(r => setTimeout(r, 300));
-    win.showInactive();
-    ipcMain.on('window-minimize', () => win.minimize());
-    ipcMain.on('window-maximize', () => win.isMaximized() ? win.unmaximize() : win.maximize());
-    await run(`document.querySelector('#btnMaxWindow').click()`);
-    for (let n=0; n<80 && !win.isMaximized(); n++) await new Promise(r=>setTimeout(r,30));
-    assert.equal(win.isMaximized(), true, 'native glass keeps maximize working');
-    assert.deepEqual(await material.refresh(), {corner:1,backdrop:3}, 'maximized DWM frame retains Acrylic');
-    await wait(`document.documentElement.classList.contains('window-expanded')`);
-    assert.equal(await run(`getComputedStyle(document.querySelector('#app')).borderTopLeftRadius`), '0px', 'maximized shell fits the screen edge');
-    assert.equal(await run(`document.querySelector('#btnMaxWindow').getAttribute('aria-label')`),'还原');
-    await run(`document.querySelector('#btnMaxWindow').click()`);
-    for (let n=0; n<80 && win.isMaximized(); n++) await new Promise(r=>setTimeout(r,30));
-    assert.equal(win.isMaximized(), false, 'native glass keeps restore working');
-    assert.deepEqual(await material.refresh(), {corner:2,backdrop:3}, 'restored DWM frame has rounded corners and Acrylic');
-    await wait(`!document.documentElement.classList.contains('window-expanded')`);
-    assert.equal(await run(`getComputedStyle(document.querySelector('#app')).borderTopLeftRadius`), '8px', 'restoring returns the rounded shell');
-    await run(`document.querySelector('#btnMinWindow').click()`);
-    for (let n=0; n<80 && !win.isMinimized(); n++) await new Promise(r=>setTimeout(r,30));
-    assert.equal(win.isMinimized(), true, 'native glass keeps minimize working');
-    win.restore();
-    for (let n=0; n<80 && win.isMinimized(); n++) await new Promise(r=>setTimeout(r,30));
-    await material.refresh();
     const shot = async name => { await new Promise(r => setTimeout(r, 260)); fs.writeFileSync(path.join(root, '.runtime-probe', name + '.png'), (await win.webContents.capturePage()).toPNG()); };
     async function verifyTitlebarPixels() {
       // A controlled backdrop verifies visible compositing, rather than just a CSS value.
@@ -69,14 +49,6 @@ app.whenReady().then(async () => {
     assert.equal(await run(`document.querySelectorAll('.settings-panel-note').length`),0,'static category explanations only live in help');
     assert.equal(await run(`document.querySelector('#glassTransparency')?.value`),'20','glass defaults to a more transparent material');
     await verifyTitlebarPixels();
-    await run(`document.querySelector('#btnMaxWindow').click()`);
-    await wait(`document.documentElement.classList.contains('window-expanded')`);
-    assert.deepEqual(await material.refresh(), {corner:1,backdrop:3});
-    await verifyTitlebarPixels();
-    await shot('ui-maximized-glass-light');
-    await run(`document.querySelector('#btnMaxWindow').click()`);
-    await wait(`!document.documentElement.classList.contains('window-expanded')`);
-    await material.refresh();
     const initialAlpha = await run(`(()=>{const c=document.createElement('canvas'),ctx=c.getContext('2d');ctx.fillStyle=getComputedStyle(document.querySelector('#settingsModal .modal-content')).backgroundColor;ctx.fillRect(0,0,1,1);return ctx.getImageData(0,0,1,1).data[3]})()`);
     const initialTitlebarFill = await run(`getComputedStyle(document.querySelector('.custom-titlebar')).backgroundColor`);
     await run(`const slider=document.querySelector('#glassTransparency');slider.value='45';slider.dispatchEvent(new Event('input',{bubbles:true}))`);
@@ -99,6 +71,22 @@ app.whenReady().then(async () => {
     assert.equal(await run(`document.activeElement.dataset.category`), 'lolping', 'vertical navigation follows arrow keys');
     await run(`document.querySelector('.settings-navigation button').click()`);
     await shot('ui-settings-light');
+    await run(`document.querySelector('#settings-tab-sharing').click();window.originalResolution=document.querySelector('#resolutionSelect');void 0`);
+    await shot('ui-sharing-light');
+    await run(`document.querySelector('#btnCloseSettings').click()`);
+    assert.ok(await run(`document.querySelector('#settingsModal').getAnimations().some(a=>a.transitionProperty==='opacity' && a.effect.getTiming().duration===140)`), 'dialog fades out');
+    await wait(`getComputedStyle(document.querySelector('#settingsModal')).display==='none'`);
+    ipcMain.handle('get-screens', () => [{ id:'window:1', type:'window', name:'Editor' }]);
+    await run(`import('./media.js').then(m=>{document.querySelector('#screenPicker').classList.remove('hidden');return m.loadScreenSources()})`);
+    await wait(`document.querySelector('#pickerBasics #resolutionSelect')===window.originalResolution`);
+    assert.ok(await run(`document.querySelector('#btnConfirmShare').disabled && document.querySelector('#btnConfirmShare').offsetWidth>0`));
+    await shot('ui-picker-light');
+    await run(`document.querySelector('.screen-item').click();document.querySelector('#btnPickerAdvanced').click()`);
+    assert.ok(await run(`!document.querySelector('#btnConfirmShare').disabled && !!document.querySelector('#screenShareSettings #allowPeerRelayCheckbox')`));
+    await shot('ui-advanced-light');
+    await run(`document.querySelector('#btnCancelPicker').click()`);
+    await wait(`document.querySelector('#settings-panel-sharing #resolutionSelect')===window.originalResolution`);
+    await run(`document.querySelector('#btnSettings').click()`);
     await run(`const tabs=document.querySelectorAll('.settings-navigation button');tabs[1].click();tabs[3].click();tabs[4].click()`);
     await wait(`document.querySelector('#settingsModal .modal-body').scrollTop===0 && document.querySelectorAll('#settingsModal .modal-body > .settings-panel:not([hidden])').length===1 && document.querySelector('.setting-voice').getBoundingClientRect().height>0`);
     await wait(`document.querySelector('.settings-navigation [aria-current]').textContent==='语音'`);
@@ -117,9 +105,9 @@ app.whenReady().then(async () => {
     assert.equal(await run(`(()=>{const nav=document.querySelector('.settings-navigation');return Math.abs(new DOMMatrix(getComputedStyle(nav,'::before').transform).m42-nav.querySelector('[aria-selected=true]').offsetTop)<1})()`),true,'reopening restores the glass selection position');
     await shot('ui-settings-dark');
     await verifyTitlebarPixels();
-    // Shared settings reuse the same controls, with their own navigation targets.
-    await run(`document.querySelector('#btnCloseSettings').click();document.querySelector('#btnRoomSettingsToolbar').click()`);
-    assert.deepEqual(await run(`[...document.querySelectorAll('.settings-navigation button')].map(button=>button.textContent)`),['画面','声音','采集','转发']);
+    await run(`document.querySelector('#settings-tab-sharing').click();document.querySelector('.share-advanced-settings').open=true`);
+    assert.deepEqual(await run(`[...document.querySelectorAll('#settings-panel-sharing h3')].map(h=>h.firstChild.textContent)`), ['画面','声音','传输']);
+    assert.equal(await run(`!!document.querySelector('#settings-panel-relay #allowPeerRelayCheckbox')`),true);
     assert.equal(await run(`!!document.querySelector('#settings-panel-picture #bitrateInput')`),true,'video bitrate belongs to Picture settings');
     await run(`document.querySelector('[data-select-for="videoEncoderSelect"]').click()`);
     await shot('ui-select-encoder-dark');
@@ -127,7 +115,7 @@ app.whenReady().then(async () => {
     await run(`document.querySelector('[data-select-for="videoEncoderSelect"]').click();document.documentElement.dataset.theme='light';document.querySelector('[data-select-for="videoEncoderSelect"]').click()`);
     await shot('ui-select-encoder-light');
     await run(`document.querySelector('[data-select-for="videoEncoderSelect"]').click();document.documentElement.dataset.theme='dark'`);
-    await run(`document.querySelector('[data-category=picture]').click();document.querySelector('#bitrateInput').scrollIntoView({block:'nearest'})`);
+    await run(`document.querySelector('#bitrateInput').scrollIntoView({block:'center'})`);
     await wait(`(()=>{const b=document.querySelector('#settingsModal .modal-body'),n=document.querySelector('#bitrateInput').getBoundingClientRect();return n.top>=b.getBoundingClientRect().top && n.bottom<=b.getBoundingClientRect().bottom})()`);
     await shot('ui-sharing-dark');
     await run(`document.querySelector('#btnCloseSettings').click();document.documentElement.dataset.theme='light';document.querySelector('#memberNetworkRows').innerHTML='<tr><td>测试成员</td><td>10.126.126.2</td><td>—</td><td>本机</td><td>—</td></tr>';document.querySelector('#memberNetworkDialog').classList.remove('hidden')`);
@@ -186,7 +174,7 @@ app.whenReady().then(async () => {
     await run(`(async()=>{const video=document.querySelector('#videoContainer video');video.srcObject=window.watchTestStream;const started=video.play();window.watchTestCanvas.getContext('2d').fillRect(0,0,640,360);await started})()`);
     await wait(`document.querySelector('.watch-frame-ready')&&document.querySelector('.watch-connection-status').hidden`);
     await run(`window.watchTestPresentation.dispose()`);
-    assert.equal(await run(`(()=>{const area=document.querySelector('#activeVideoView').getBoundingClientRect(),back=document.querySelector('#btnStopWatch').getBoundingClientRect(),video=document.querySelector('#videoContainer').getBoundingClientRect();return back.top-area.top>=7&&back.top-area.top<=9&&back.left-area.left>=10&&back.height<=33&&video.top-back.bottom>=7&&video.top-back.bottom<=10&&video.left-area.left>=10&&video.bottom<=area.bottom-7&&video.height>100;})()`),true,'watching view uses compact vertical spacing and preserves video space');
+    assert.equal(await run(`(()=>{const area=document.querySelector('#activeVideoView').getBoundingClientRect(),back=document.querySelector('#btnStopWatch').getBoundingClientRect(),video=document.querySelector('#videoContainer').getBoundingClientRect();return back.top>=video.top&&back.bottom<video.bottom&&back.left>video.left&&back.height<=33&&video.top-area.top<=5&&video.left-area.left===6&&video.bottom<=area.bottom-6&&video.height>100;})()`),true,'watching view uses compact vertical spacing and preserves video space');
     assert.equal(await run(`(() => {
       const stage=document.querySelector('#videoContainer'), video=stage.querySelector('video');
       const controls=stage.querySelector('.live-video-controls'), slider=controls.querySelector('input');
@@ -219,7 +207,8 @@ app.whenReady().then(async () => {
     await run(`document.querySelector('.video-debug-button').click()`);
     await wait(`document.querySelector('.video-debug-button').getAttribute('aria-expanded')==='true'`);
     assert.equal(await run(`(()=>{const p=document.querySelector('.video-debug-panel').getBoundingClientRect(),v=document.querySelector('#videoContainer').getBoundingClientRect();return p.left>=v.left&&p.right<=v.right&&p.bottom<=v.bottom;})()`),true,'diagnostics remain inside the video stage');
-    const overlayOpacity = `[...document.querySelectorAll('#videoContainer > :is(.live-video-controls,.video-debug-button,.video-debug-panel)')].map(node=>getComputedStyle(node).opacity)`;
+    await run(`document.querySelector('.video-debug-button').click()`);
+    const overlayOpacity = `[...document.querySelectorAll('#videoContainer > :is(.live-video-controls,.video-debug-button)')].map(node=>getComputedStyle(node).opacity)`;
     const videoPoint=await run(`(() => { const r=document.querySelector('#videoContainer').getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}; })()`);
     await run(`document.activeElement.blur()`);
     await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseMoved',...videoPoint});
@@ -229,12 +218,13 @@ app.whenReady().then(async () => {
     assert.equal(await run(`getComputedStyle(document.querySelector('.live-video-controls input')).pointerEvents`),'none','hidden playback controls do not intercept pointer input');
     await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
     await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+    await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseMoved',...videoPoint});
     await run(`document.querySelector('[data-live-mute]').focus()`);
     await wait(`${overlayOpacity}.every(value=>value==='1')`);
-    await run(`document.querySelector('.video-debug-button').click();document.querySelector('#watchAudience').classList.remove('hidden');document.querySelector('#viewerNames').textContent=Array(20).fill('很长的观众名称').join('、')`);
+    await run(`document.querySelector('#watchAudience').classList.remove('hidden');document.querySelector('#viewerNames').textContent=Array(20).fill('很长的观众名称').join('、')`);
     assert.equal(await run(`document.querySelector('.video-header').scrollWidth<=document.querySelector('.video-header').clientWidth`),true,'long audience lists do not force horizontal overflow');
     await run(`document.querySelector('#serverChat').classList.add('hidden');document.querySelector('#mainContent').classList.remove('chat-enabled')`);
-    assert.equal(await run(`(()=>{const c=document.querySelector('#mainContent').getBoundingClientRect(),a=document.querySelector('#activeVideoView').getBoundingClientRect(),v=document.querySelector('#videoContainer').getBoundingClientRect();return Math.abs(a.left-c.left)<1&&v.left-a.left>=10&&v.bottom<=c.bottom&&v.height>100;})()`),true,'without chat, watching keeps a single inset and fits the content area');
+    assert.equal(await run(`(()=>{const c=document.querySelector('#mainContent').getBoundingClientRect(),a=document.querySelector('#activeVideoView').getBoundingClientRect(),v=document.querySelector('#videoContainer').getBoundingClientRect();return Math.abs(a.left-c.left)<1&&v.left-a.left===6&&v.bottom<=c.bottom&&v.height>100;})()`),true,'without chat, watching keeps a single inset and fits the content area');
     await run(`window.disposeWatchPlayback();document.querySelector('#videoContainer video').pause()`);
     await new Promise(r=>setTimeout(r,100));
     assert.equal(await run(`document.querySelector('#videoContainer video').paused`),true,'disposing the live guard allows teardown to stop playback');

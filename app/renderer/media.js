@@ -22,6 +22,12 @@ let sourceRefreshTimer = null;
 const previewRequests = new Set();
 let externalObsPanel,externalObsSessionId=null;
 const sourceKinds = { window: '程序', screen: '屏幕', obs: '外部 OBS' };
+function shareBusy() {
+  return state.startingShare || state.stoppingShare || state.leaving || state.switchingChannel || state.adjustingShare;
+}
+function syncConfirmShare() {
+  $('#btnConfirmShare').disabled = state.selectedSourceId == null || !!(shareBusy() || state.shareCleanupFailed);
+}
 function setShareSource(source = null) {
   state.selectedSourceId = source?.id ?? null;
   state.selectedSourceHwnd = source?.hwnd ?? null;
@@ -37,9 +43,7 @@ function setShareSource(source = null) {
   image.onerror = () => { image.hidden = true; };
   if (image.hidden) image.removeAttribute('src');
   else image.src = source.thumbnail;
-  const confirm = $('#btnConfirmShare');
-  confirm.classList.toggle('hidden', !source);
-  confirm.textContent = '确认共享';
+  syncConfirmShare();
 }
 function obsPanel() {
   return externalObsPanel ||= createExternalObsPanel({
@@ -217,7 +221,7 @@ export function selectScreenSourceTab(type, refreshPreviews = true) {
         image.onerror = unavailable;
         preview.append(image);
         image.src = source.thumbnail;
-      } else if (previewRequests.has(type)) {
+      } else if (refreshPreviews || previewRequests.has(type)) {
         preview.classList.add('screen-preview-loading');
       } else unavailable();
       const label=document.createElement('span');label.className='screen-source-name';label.textContent=screen.name;item.title=screen.name;item.append(preview,label);
@@ -243,7 +247,6 @@ export function showShareSettings(visible) {
   $('#screenShareSettings').classList.toggle('hidden', !visible);
   $('#btnBackShareSource').classList.toggle('hidden', !visible);
   $('#btnPickerAdvanced').setAttribute('aria-expanded', String(visible));
-  $('#btnConfirmShare').textContent = '确认共享';
   document.dispatchEvent(new CustomEvent('share-settings-visibility', {detail: {visible}}));
   // The picker already shows the basic options; expand the rest right away.
   if (visible) for (const details of document.querySelectorAll('#screenShareSettings .share-advanced-settings')) details.open = true;
@@ -251,7 +254,6 @@ export function showShareSettings(visible) {
 function syncQuickPanel(type) {
   $('#shareQuickPanel').dataset.shareKind = type;
   $('#screenShareSettings').dataset.shareKind = type;
-  $('#pickerShareAudioLabel').textContent = type === 'screen' ? '共享系统声音' : '共享该程序的声音';
 }
 export function toggleShareSettings() {
   showShareSettings(!shareSettingsVisible());
@@ -496,12 +498,11 @@ export async function externalObsEnded({message,sessionId}={}){
 }
 export function updateSharingUI(sharing) {
   const showStop = sharing || state.stoppingShare || state.shareCleanupFailed;
-  const busy = state.startingShare || state.stoppingShare || state.leaving || state.switchingChannel || state.adjustingShare;
+  const busy = shareBusy();
   $('#btnShare').classList.toggle('hidden', showStop || !state.channelId);
-  $('#btnRoomSettingsToolbar').classList.toggle('hidden',!state.channelId);
   document.querySelectorAll('.card-share-button').forEach(button=>{button.disabled=busy||showStop;});
   $('#btnShare').disabled = busy || !state.channelId;
-  $('#btnConfirmShare').disabled = busy || state.shareCleanupFailed;
+  syncConfirmShare();
   $('#btnBackShareSource').disabled = busy;
   $('#btnStopShare').classList.toggle('hidden', !showStop);
   $('#btnStopShare').disabled = state.stoppingShare || state.leaving;

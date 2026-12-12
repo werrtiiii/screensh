@@ -42,7 +42,7 @@ app.whenReady().then(async()=>{let win;
     ipv6Resolve({code:'no-address',message:'尚未获得公网 IPv6 地址',adapters:[{name:'Wi-Fi',enabled:true}],warnings:[]});await wait(`document.querySelector('#ipv6Result').dataset.state==='notice'`);
     win.setSize(960,640);await run(`document.querySelector('.ipv6-network-setting').scrollIntoView({block:'center'})`);await new Promise(resolve=>setTimeout(resolve,200));
     fs.writeFileSync(path.join(root,'.runtime-probe','ipv6-network-settings.png'),(await win.webContents.capturePage()).toPNG());
-    await run(`document.querySelector('#btnCloseSettings').click();document.querySelector('#btnRoomSettingsToolbar').click()`);
+    await run(`document.querySelector('#btnCloseSettings').click();document.querySelector('#btnSettings').click();document.querySelector('#settings-tab-sharing').click()`);
     assert.equal(await run(`document.querySelector('.setting-easytier').getBoundingClientRect().height`),0,'advanced networking is only in system settings');
     console.log('EASYTIER_SETTINGS_UI_OK',JSON.stringify({options:19,localPersistence:true,failedSave:true,restoreDefaults:true,helpBounds:true,smallWindow:true,sharedSettingsHidden:true}));
   }catch(error){console.error(error.stack);process.exitCode=1;}finally{win?.destroy();app.exit(process.exitCode||0);}

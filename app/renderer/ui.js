@@ -67,23 +67,25 @@ export function initSettingsNavigation() {
   const body = modal.querySelector('.modal-body');
   const categories = {
     system: [
-      ['general', '常规', '.setting-theme,.setting-startup,.setting-update,.setting-peer-relay,.setting-sounds'],
+      ['general', '常规', '.setting-theme,.setting-startup,.setting-update,.setting-sounds'],
       ['lolping', 'lolPing', '.setting-lolping'],
       ['network', 'EasyTier', '.setting-easytier'],
       ['chat', '聊天记录', '.setting-chat'],
       ['voice', '语音', '.setting-voice'],
+      ['sharing', '屏幕共享', ''],
       ['profile', '个人资料', '.setting-profile'],
     ],
     sharing: [
-      ['picture', '画面', '#sharePresets,#resolutionSelect,#frameRateSelect,#autoPreviewCheckbox,#videoEncoderSelect,#captureMethodSelect,#bitrateInput', '共享设置自动保存，下次确认共享时生效。'],
+      ['picture', '画面', '#resolutionSelect,#frameRateSelect,#autoPreviewCheckbox,#videoEncoderSelect,#captureMethodSelect,#bitrateInput', '共享设置自动保存，下次确认共享时生效。'],
       ['audio', '声音', '#shareAudioCheckbox,#audioBitrateSelect'],
-      ['relay', '传输', '#useServerRelayCheckbox,#preferDirectShare'],
+      ['relay', '传输', '.setting-peer-relay,#useServerRelayCheckbox,#preferDirectShare'],
     ],
   };
   for (const sections of Object.values(categories)) {
     for (const section of sections) {
       const [id, label, selector, description] = section;
-      const controls = [...new Set([...body.querySelectorAll(selector)].map(node => node.closest('.form-group')))];
+      const nodes = selector ? [...body.querySelectorAll(selector)] : [];
+      const controls = [...new Set(nodes.map(node => node.closest('.form-group')))];
       const panel = document.createElement('section');
       panel.id = 'settings-panel-' + id;
       panel.className = 'settings-panel';
@@ -101,7 +103,7 @@ export function initSettingsNavigation() {
         help.dataset.tooltip = description;
         heading.append(help);
       }
-      panel.append(heading, ...controls);
+      if (id !== 'sharing') panel.append(heading, ...controls);
       if (id === 'picture') {
         const advancedSelectors = ['#videoEncoderSelect', '#captureMethodSelect', '#bitrateInput'];
         const advancedGroups = advancedSelectors
@@ -127,22 +129,36 @@ export function initSettingsNavigation() {
       panel.setAttribute('aria-labelledby', panel.querySelector('.settings-panel-title').id);
     }
   }
-  function restoreSharing() {
-    for (const panel of sharingPanels) {
-      if (panel.parentElement !== body) {
-        panel.hidden = true; panel.setAttribute('role','tabpanel');
-        panel.setAttribute('aria-labelledby',panel.id.replace('settings-panel-','settings-tab-'));body.append(panel);
-      }
-    }
-  }
-  document.addEventListener('share-settings-visibility', event => {
-    if (!event.detail.visible) { restoreSharing(); return; }
-    const target = document.querySelector('#screenShareSettings');
-    mountSharing(target);
-    target.scrollTop = 0;
-  });
+  const sharing = body.querySelector('#settings-panel-sharing');
   const picker = document.querySelector('#screenPicker');
-  new MutationObserver(() => { if (picker.classList.contains('hidden')) restoreSharing(); }).observe(picker, { attributes: true, attributeFilter: ['class'] });
+  const basics = picker.querySelector('#pickerBasics');
+  const advanced = picker.querySelector('#screenShareSettings');
+  const details = sharingPanels[0].querySelector('details');
+  const basicGroups = ['resolutionSelect', 'frameRateSelect', 'shareAudioCheckbox'].map(id => {
+    const group = document.getElementById(id).closest('.form-group');
+    const slot = document.createComment(id);
+    group.before(slot);
+    return { group, slot };
+  });
+  let wasExpanded = false;
+  function restoreSharing() {
+    if (basics.childElementCount) {
+      for (const { group, slot } of basicGroups) slot.after(group);
+      details.open = wasExpanded;
+    }
+    mountSharing(sharing);
+  }
+  restoreSharing();
+  document.addEventListener('share-settings-visibility', event => {
+    mountSharing(event.detail.visible ? advanced : sharing);
+    advanced.scrollTop = 0;
+  });
+  new MutationObserver(() => {
+    if (picker.classList.contains('hidden')) return restoreSharing();
+    if (basics.childElementCount) return;
+    wasExpanded = details.open;
+    for (const { group } of basicGroups) basics.append(group);
+  }).observe(picker, { attributes: true, attributeFilter: ['class'] });
   navigation.setAttribute('role', 'tablist');
   navigation.setAttribute('aria-orientation', 'vertical');
   function placeSelection() {
@@ -152,11 +168,11 @@ export function initSettingsNavigation() {
     navigation.style.setProperty('--selection-height', selected.offsetHeight + 'px');
   }
   new ResizeObserver(placeSelection).observe(navigation);
-  function open(mode = 'system', initialCategory) {
+  function open(initialCategory) {
     navigation.style.removeProperty('--selection-offset');
     navigation.style.removeProperty('--selection-height');
-    for (const panel of body.querySelectorAll('.settings-panel')) panel.hidden = true;
-    const sections = categories[mode];
+    for (const panel of body.querySelectorAll(':scope > .settings-panel')) panel.hidden = true;
+    const sections = categories.system;
     const select = index => {
       [...navigation.children].forEach((button, i) => {
         button.setAttribute('aria-selected', String(i === index));

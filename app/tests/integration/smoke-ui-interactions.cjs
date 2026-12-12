@@ -103,7 +103,7 @@ app.whenReady().then(async () => {
     await run(`window.submitCount=0;document.querySelector('#serverConnectForm').addEventListener('submit',event=>{event.preventDefault();event.stopImmediatePropagation();window.submitCount++;},true);document.querySelector('#serverUrl').focus();`);
     await key('Enter');
     assert.equal(await run(`return window.submitCount;`), 1, 'address Enter submits once');
-    await run(`document.querySelector('#btnRoomSettingsToolbar').click();`);
+    await run(`document.querySelector('#btnSettings').click();document.querySelector('#settings-tab-sharing').click();`);
     assert.equal(await run(`return !!document.querySelector('[data-select-for="videoEncoderSelect"]');`),true,'settings use the shared styled select');
     await run(`window.encoderChanges=0;document.querySelector('#videoEncoderSelect').addEventListener('change',()=>window.encoderChanges++);document.querySelector('[data-select-for="videoEncoderSelect"]').click();`);
     assert.equal(await run(`return document.querySelectorAll('.select-popup:not([inert]) [role=option]').length;`),4,'popup exposes all encoder options');

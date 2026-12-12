@@ -143,7 +143,7 @@ app.whenReady().then(async()=>{
    assert.ok(check.top>=38 && check.bottom<=check.viewport,id+' panel is within viewport');assert.ok(check.headerTop>=check.top && check.headerBottom<=check.bottom,id+' close header stays visible');assert.equal(check.reachable,true,id+' bottom controls remain reachable: '+JSON.stringify(check));
   }
   await run(`document.querySelectorAll('.modal').forEach(m=>m.classList.add('hidden'))`);
-  await run(`document.querySelector('#btnRoomSettingsToolbar').click()`);
+  await run(`document.querySelector('#btnSettings').click();document.querySelector('#settings-tab-sharing').click()`);
   assert.equal(await run(`document.querySelector('#settingsModal .modal-content').scrollTop`),0,'reopening settings restores first field');
   win.show();await new Promise(r=>setTimeout(r,500));
   fs.writeFileSync(path.join(root,'.runtime-probe','share-settings-minimum.png'),(await win.webContents.capturePage()).toPNG());
@@ -162,7 +162,7 @@ app.whenReady().then(async()=>{
   })()`);
   assert.deepEqual(soundVolume,{initial:0.6,changed:0.23,saved:'0.23',label:'23%',muted:0,released:0,next:0.78,stored:0.78});
   fs.writeFileSync(path.join(root,'.runtime-probe','sound-volume-settings.png'),(await win.webContents.capturePage()).toPNG());
-  await run(`document.querySelector('#btnCloseSettings').click();document.querySelector('#btnRoomSettingsToolbar').click()`);
+  await run(`document.querySelector('#btnCloseSettings').click();document.querySelector('#btnSettings').click();document.querySelector('#settings-tab-sharing').click()`);
   assert.equal(await run(`getComputedStyle(document.querySelector('.setting-sounds')).display`),'none','share settings do not show sound volume');
   await run(`document.querySelectorAll('.modal').forEach(node=>node.classList.add('hidden'))`);
   await run(`(()=>{
@@ -179,7 +179,7 @@ app.whenReady().then(async()=>{
   await run(`(async()=>{const{state}=await import('./shared.js');const{requestServer,applyServerState}=await import('./signaling.js');applyServerState(await requestServer('switch-channel',{channelId:null}));})()`);
   await wait(`exitCueEvents.includes('ended')`);
   assert.equal(await run(`exitCueEvents.filter(name=>name==='playing').length`),1,'own-card exit cue plays once and survives duplicate snapshots');
-  assert.equal(await run(`document.querySelector('#btnShare').classList.contains('hidden')&&document.querySelector('#btnRoomSettingsToolbar').classList.contains('hidden')&&document.querySelectorAll('.user-card').length===0`),true);
+  assert.equal(await run(`document.querySelector('#btnShare').classList.contains('hidden')&&document.querySelectorAll('.user-card').length===0`),true);
   await run(`[...document.querySelectorAll('#userList li')].find(row=>row.querySelector('.member-name').textContent==='Second').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:750,clientY:230}))`);
   assert.deepEqual(await run(`[...document.querySelectorAll('.context-menu button')].map(node=>node.textContent)`),['移除管理员','踢出服务器','删除成员配置']);
   await run(`(async()=>{(await import('./context-menu.js')).closeContextMenu();})()`);
