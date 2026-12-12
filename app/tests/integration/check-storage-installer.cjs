@@ -9,7 +9,8 @@ for(const updated of [false,true]){
  const directory=fs.mkdtempSync(path.join(probe,updated?'update-':'uninstall-')),install=path.join(directory,'installation');
  fs.mkdirSync(path.join(install,'data/user-data/IndexedDB'),{recursive:true});fs.mkdirSync(path.join(install,'resources'),{recursive:true});fs.writeFileSync(path.join(install,'data/user-data/IndexedDB/chat'),'keep-chat');fs.writeFileSync(path.join(install,'data/settings.json'),'keep-config');fs.writeFileSync(path.join(install,'resources/obsolete'),'remove');fs.writeFileSync(path.join(install,'program'),'remove');
  const script=path.join(directory,'fixture.nsi'),uninstaller=path.join(directory,'fixture-uninstall.exe'),setup=path.join(directory,'fixture-setup.exe');
- fs.writeFileSync(script,`!include "LogicLib.nsh"
+ fs.writeFileSync(script,`Unicode true
+!include "LogicLib.nsh"
 !define isUpdated '${updated?'1 = 1':'1 = 0'}'
 !define UNINSTALL_FILENAME "fixture-uninstall.exe"
 !include "${path.join(root,'build/installer-data.nsh')}"
