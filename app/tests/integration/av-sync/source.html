@@ -1,0 +1,140 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>ScreenSh AV-Sync Source</title>
+<style>html,body{margin:0;overflow:hidden;background:#101010}canvas{display:block}</style>
+<canvas id="c" width="1920" height="1080"></canvas>
+<script>
+const W = 1920, H = 1080, HALF_H = 540;
+const ctx = document.getElementById('c').getContext('2d', { alpha: false });
+
+let audioCtx = null;
+let pulseBuffer = null;
+let pulseAmp = 0.15;
+
+// 脉冲和视觉翻转调度状态
+let flashUntilMs = 0;
+let pendingFrameTrigger = null; // { seq, audioLeadMs, resolve }
+let pendingDelayedFlash = null; // { seq, flashAtMs, trigPerfMs, baseLatencyMs, outputLatencyMs, ctxToOutMs, resolve }
+let tick = 0;
+
+function buildPulseBuffer(context, amp) {
+  const sr = 48000;
+  const len = Math.round(sr * 0.030); // 30ms 1000Hz 正弦波脉冲
+  const fade = Math.round(sr * 0.002); // 末 2ms 线性淡出
+  const buf = context.createBuffer(2, len, sr);
+  for (let ch = 0; ch < 2; ch++) {
+    const chData = buf.getChannelData(ch);
+    for (let i = 0; i < len; i++) {
+      let env = 1;
+      if (i >= len - fade) env = (len - 1 - i) / fade;
+      chData[i] = amp * env * Math.sin(2 * Math.PI * 1000 * i / sr);
+    }
+  }
+  return buf;
+}
+
+function playPulseAt(offsetSec = 0) {
+  const src = audioCtx.createBufferSource();
+  src.buffer = pulseBuffer;
+  src.connect(audioCtx.destination);
+  const startAt = audioCtx.currentTime + Math.max(0, offsetSec);
+  src.start(startAt);
+  const outTs = audioCtx.getOutputTimestamp ? audioCtx.getOutputTimestamp() : null;
+  const ctxToOutMs = (outTs && Number.isFinite(outTs.contextTime) && outTs.contextTime > 0)
+    ? (audioCtx.currentTime - outTs.contextTime) * 1000
+    : null;
+  return {
+    baseLatencyMs: Number.isFinite(audioCtx.baseLatency) ? audioCtx.baseLatency * 1000 : null,
+    outputLatencyMs: Number.isFinite(audioCtx.outputLatency) ? audioCtx.outputLatency * 1000 : null,
+    ctxToOutMs,
+  };
+}
+
+function drawFrame() {
+  const perfNow = performance.now();
+  // 处理在 rAF 内同步触发的脉冲（audioLeadMs <= 0）
+  if (pendingFrameTrigger) {
+    const job = pendingFrameTrigger;
+    pendingFrameTrigger = null;
+    flashUntilMs = perfNow + 100;
+    const audInfo = playPulseAt(job.audioLeadMs < 0 ? (-job.audioLeadMs / 1000) : 0);
+    job.resolve({
+      seq: job.seq,
+      trigPerfMs: perfNow,
+      ...audInfo,
+    });
+  } else if (pendingDelayedFlash && perfNow >= pendingDelayedFlash.flashAtMs) {
+    const job = pendingDelayedFlash;
+    pendingDelayedFlash = null;
+    flashUntilMs = perfNow + 100;
+    job.resolve({
+      seq: job.seq,
+      trigPerfMs: job.trigPerfMs,
+      visualPerfMs: perfNow,
+      baseLatencyMs: job.baseLatencyMs,
+      outputLatencyMs: job.outputLatencyMs,
+      ctxToOutMs: job.ctxToOutMs,
+    });
+  }
+
+  // 上半区：脉冲期内亮绿 #00ff00，其余时间暗灰 #101010
+  ctx.fillStyle = perfNow < flashUntilMs ? '#00ff00' : '#101010';
+  ctx.fillRect(0, 0, W, HALF_H);
+
+  // 下半区：连续 60 FPS 运动纹理，保证 WGC 持续采帧与 NVENC 稳定工作
+  ctx.fillStyle = '#18202c';
+  ctx.fillRect(0, HALF_H, W, HALF_H);
+  tick++;
+  const bx = (tick * 12) % (W - 120);
+  ctx.fillStyle = '#3b82f6';
+  ctx.fillRect(bx, HALF_H + 80, 120, 80);
+  ctx.fillStyle = '#f59e0b';
+  ctx.fillRect((W - 120) - bx, HALF_H + 220, 120, 80);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = 'bold 28px Consolas, monospace';
+  ctx.fillText(`AV-SYNC SOURCE FRAME ${tick}`, 40, HALF_H + 420);
+
+  requestAnimationFrame(drawFrame);
+}
+
+window.__sourceInit = async (opts = {}) => {
+  pulseAmp = opts.pulseAmp || 0.15;
+  audioCtx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 });
+  await audioCtx.resume();
+  // 极低幅值保活音（-80 dBFS），使 WASAPI 会话保持活跃不进入 silence keepalive
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.frequency.value = 50;
+  gain.gain.value = 0.0001;
+  osc.connect(gain).connect(audioCtx.destination);
+  osc.start();
+  pulseBuffer = buildPulseBuffer(audioCtx, pulseAmp);
+  requestAnimationFrame(drawFrame);
+  await new Promise(r => setTimeout(r, 200));
+  return {
+    dpr: window.devicePixelRatio,
+    width: window.innerWidth,
+    height: window.innerHeight,
+    baseLatencyMs: Number.isFinite(audioCtx.baseLatency) ? audioCtx.baseLatency * 1000 : null,
+    outputLatencyMs: Number.isFinite(audioCtx.outputLatency) ? audioCtx.outputLatency * 1000 : null,
+  };
+};
+
+window.__triggerPulse = ({ seq, audioLeadMs = 0 }) => {
+  return new Promise(resolve => {
+    if (audioLeadMs > 0) {
+      const audInfo = playPulseAt(0);
+      const trigPerfMs = performance.now();
+      pendingDelayedFlash = {
+        seq,
+        flashAtMs: trigPerfMs + audioLeadMs,
+        trigPerfMs,
+        ...audInfo,
+        resolve,
+      };
+    } else {
+      pendingFrameTrigger = { seq, audioLeadMs, resolve };
+    }
+  });
+};
+</script>
