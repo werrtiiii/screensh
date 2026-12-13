@@ -41,6 +41,7 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
     try {
       const child=standby=spawnReceiver();
       child.once('exit',()=>{ if (standby===child) standby=null; });
+      clearTimeout(standbyExpiry);standbyExpiry=setTimeout(closeStandby,60000).unref();
     } catch {}
   }
   function takeReceiver(relayTransport) {

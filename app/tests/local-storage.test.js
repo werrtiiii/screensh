@@ -17,3 +17,17 @@ test('an explicit development browser profile remains isolated and a second proc
   assert.equal(configureLocalStorage(app,{developmentDir:root}),null);
   app.isPackaged=true;const result=configureLocalStorage(app);assert.equal(result.hasLock,false);assert.equal(fs.existsSync(result.profile),false);
 });
+
+test('pruneLocalData 截断过大的 startup.log 并清理 7 天前的旧文件', () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const { pruneLocalData } = require('../main/local-storage.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'prune-'));
+  fs.mkdirSync(path.join(root, 'logs'), { recursive: true }); fs.mkdirSync(path.join(root, 'temp')); fs.mkdirSync(path.join(root, 'updates'));
+  fs.writeFileSync(path.join(root, 'logs', 'startup.log'), Buffer.alloc(2000));
+  fs.writeFileSync(path.join(root, 'temp', 'old'), 'x'); fs.writeFileSync(path.join(root, 'updates', 'keep'), 'x');
+  pruneLocalData(root, { logLimit: 1000, now: Date.now() + 8 * 86400000 });
+  assert.equal(fs.statSync(path.join(root, 'logs', 'startup.log')).size, 0);
+  assert.equal(fs.existsSync(path.join(root, 'temp', 'old')), false);
+  assert.equal(fs.existsSync(path.join(root, 'updates', 'keep')), true);
+  fs.rmSync(root, { recursive: true, force: true });
+});

@@ -69,16 +69,20 @@ function meter(stream, id, allowed, audioContext = context, isTest = false) {
   const silent = audioContext.createGain(); silent.gain.value = 0; analyser.connect(silent); silent.connect(audioContext.destination);
   const samples = new Float32Array(analyser.fftSize); let last = 0, heard = false;
   const started = Date.now();
+  let levelEl = null, statusEl = null;
   const timer = setInterval(() => {
+    if (document.hidden) return;
     analyser.getFloatTimeDomainData(samples);
     const rms = Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length);
     const threshold = !isTest && id === socket?.id && window.channelAccompaniment?.active() ? 0.0015 : 0.015;
     if (allowed() && rms > threshold) last = Date.now();
     if (!isTest) speaking(id, allowed() && Date.now() - last < 220);
-    if ((isTest || id === socket?.id && !voice.testing) && $('#microphoneLevel')) $('#microphoneLevel').value = allowed() ? Math.min(1, rms * 6) : 0;
+    if (!levelEl?.isConnected) levelEl = $('#microphoneLevel');
+    if ((isTest || id === socket?.id && !voice.testing) && levelEl) levelEl.value = allowed() ? Math.min(1, rms * 6) : 0;
     if (isTest) {
       if (rms > 0.003) heard = true;
-      const status = $('#voiceTestStatus');
+      if (!statusEl?.isConnected) statusEl = $('#voiceTestStatus');
+      const status = statusEl;
       if (status && !heard && Date.now() - started > 3000) {
         status.textContent = '未检测到声音';
         status.classList.remove('hidden');
@@ -166,10 +170,12 @@ function updateOutgoing() {
   return outgoingUpdates;
 }
 async function signal(id, data) { await requestServer('voice-signal', { to: id, data }); }
+const remoteSamplers = new Set(); let remoteTimer = null;
 function remoteMeter(peer, id) {
   let disposed = false, pending = false, previous, last = 0;
   const sample = async () => {
     if (disposed || pending || document.hidden) return;
+    if (typeof state.serverUsers.find(u => u.socketId === id)?.voiceSpeaking === 'boolean') { const u = state.serverUsers.find(u => u.socketId === id); speaking(id, !!u.voiceEnabled && !u.voiceMuted && u.voiceSpeaking); return; }
     pending = true;
     try {
       const user = state.serverUsers.find(u => u.socketId === id);
@@ -196,8 +202,10 @@ function remoteMeter(peer, id) {
     } catch { if (!disposed) speaking(id, false); }
     finally { pending = false; }
   };
-  const timer = setInterval(sample, 100); void sample();
-  return () => { disposed = true; clearInterval(timer); speaking(id, false); };
+  remoteSamplers.add(sample);
+  if (!remoteTimer) remoteTimer = setInterval(() => { for (const fn of remoteSamplers) void fn(); }, 100);
+  void sample();
+  return () => { disposed = true; remoteSamplers.delete(sample); if (!remoteSamplers.size) { clearInterval(remoteTimer); remoteTimer = null; } speaking(id, false); };
 }
 function ensurePeer(user) {
   if (peers.has(user.socketId)) return peers.get(user.socketId);
