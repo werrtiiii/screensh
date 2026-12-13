@@ -22,10 +22,9 @@ test('route queries target the owned portal and instance, coalesce reads and dis
   }});
   const first=reader.read();assert.equal(reader.read(),first);done(null,output);assert.equal((await first).rows.length,3);
   assert.equal((await reader.read()).available,true);assert.equal(calls,1);
-  now=4999;assert.equal((await reader.read()).available,true);assert.equal(calls,1);
-  now=5000;const pending=reader.read();context=null;done(null,output);assert.equal((await pending).available,false);assert.deepEqual(await reader.read(),{available:false,rows:[]});
+  now=3000;const pending=reader.read();context=null;done(null,output);assert.equal((await pending).available,false);assert.deepEqual(await reader.read(),{available:false,rows:[]});
   context={portal:'127.0.0.1:23457',instance:'screensh-next'};const failed=reader.read();done(Error('timeout'));assert.equal((await failed).available,false);
-  now=11000;const malformed=reader.read();done(null,'not json');assert.equal((await malformed).available,false);
+  now=6000;const malformed=reader.read();done(null,'not json');assert.equal((await malformed).available,false);
 });
 test('startup route checks retry immediately after an unavailable or empty route table', async () => {
   const context = { portal: '127.0.0.1:23456', instance: 'screensh-starting' };

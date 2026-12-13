@@ -17,7 +17,7 @@ function parsePeerRows(output){
     return [{ip:row.ipv4,route,protocol:local?'—':protocol,...(route==='p2p'&&latency>0&&Number.isFinite(latency)?{rttMs:latency}:{})}];
   });
 }
-function createMemberRoutes({exe,getContext,execute=execFile,now=Date.now,cacheMs=5000}){
+function createMemberRoutes({exe,getContext,execute=execFile,now=Date.now,cacheMs=2000}){
   let cached=null,inflight=null;
   return {read(){
     const context=getContext();
