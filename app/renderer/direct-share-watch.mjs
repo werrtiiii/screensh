@@ -1,7 +1,7 @@
 import { NativeDirectView } from './native-direct-view.mjs';
 import { createDirectTrackPlayout } from './direct-track-playout.mjs';
 
-const ROUTE_INTERVAL=2000;
+const ROUTE_INTERVAL=5000;
 const SWITCH_BUDGET_US=70_000;
 
 export async function reportDirectRoutes(socket) {
