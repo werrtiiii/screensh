@@ -361,7 +361,7 @@ export async function startScreenCapture() {
         if (state.directRelayVersion===1 && directShareCurrent(pending)) void reportDirectRoutes(pending.socket);
       };
       if (state.directRelayVersion===1) {
-        pending.routeTimer=setInterval(reportRoutes,2000);
+        pending.routeTimer=setInterval(reportRoutes,5000);
         reportRoutes();
       }
       $('#screenPicker').classList.add('hidden');
