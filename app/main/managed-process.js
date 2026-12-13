@@ -27,8 +27,10 @@ class ManagedProcess {
       }, probeInterval) : null;
       this.cancel = () => finish(new Error(`${this.name} 启动已取消`));
       for (const stream of [child.stdout, child.stderr]) stream.on('data', data => {
-        const text=data.toString();rawOutput=(rawOutput+text).slice(-16000);let safe=rawOutput;for(const value of sensitiveValues.filter(Boolean)){safe=safe.split(value).join('[已隐藏]');safe=safe.split(JSON.stringify(value).slice(1,-1)).join('[已隐藏]');}tail=safe.slice(-2000);this.output=safe;
-        if(!sensitiveValues.some(Boolean))console.log(`[${this.name}] ${text.trim()}`);
+        const text=data.toString();const secrets=sensitiveValues.filter(Boolean);
+        const keep=readySucceeded?2000:16000,margin=secrets.reduce((n,v)=>Math.max(n,v.length*6),0);
+        rawOutput=(rawOutput+text).slice(-(keep+margin));let safe=rawOutput;for(const value of secrets){safe=safe.split(value).join('[已隐藏]');safe=safe.split(JSON.stringify(value).slice(1,-1)).join('[已隐藏]');}safe=safe.slice(-keep);tail=safe.slice(-2000);this.output=safe;
+        if(!secrets.length&&!readySucceeded)console.log(`[${this.name}] ${text.trim()}`);
         if (ready?.(tail)) finish();
       });
       child.once('error', error => finish(new Error(`${this.name}: ${error.message}`)));

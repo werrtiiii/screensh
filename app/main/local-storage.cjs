@@ -30,13 +30,25 @@ function configureLocalStorage(app,{developmentDir,legacyUpdates}={}){
   for(const [key,folder]of [['userData','user-data'],['sessionData','user-data'],['temp','temp'],['downloads','downloads'],['crashDumps','crash-dumps']]){
     const directory=path.join(root,folder);fs.mkdirSync(directory,{recursive:true});app.setPath(key,directory);result[key]=directory;
   }
+  pruneLocalData(root);
   const logs=path.join(root,'logs');fs.mkdirSync(logs,{recursive:true});app.setAppLogsPath(logs);
   // Native child processes also use this application's temporary directory.
   process.env.TEMP=result.temp;process.env.TMP=result.temp;
   return result;
 }
+// Trim unbounded diagnostics at startup; never touches updates/ or user data.
+function pruneLocalData(root,{now=Date.now(),maxAge=7*86400000,logLimit=1048576}={}){
+  try{const log=path.join(root,'logs','startup.log');if(fs.statSync(log).size>logLimit)fs.truncateSync(log,0);}catch{}
+  for(const [folder,keep] of [['logs/firewall',5],['crash-dumps',3],['temp',0]]){
+    const directory=path.join(root,...folder.split('/'));
+    try{
+      const entries=fs.readdirSync(directory).map(name=>{const file=path.join(directory,name);try{return {file,time:fs.statSync(file).mtimeMs};}catch{return null;}}).filter(Boolean).sort((a,b)=>b.time-a.time);
+      for(const entry of entries.slice(keep))if(now-entry.time>maxAge)try{fs.rmSync(entry.file,{recursive:true,force:true});}catch{}
+    }catch{}
+  }
+}
 function configureUpdateStorage(updater,directory){
   const {DownloadedUpdateHelper}=require('electron-updater/out/DownloadedUpdateHelper');
   updater.downloadedUpdateHelper=new DownloadedUpdateHelper(directory);
 }
-module.exports={configureLocalStorage,configureUpdateStorage,migrateDirectory};
+module.exports={configureLocalStorage,pruneLocalData,configureUpdateStorage,migrateDirectory};

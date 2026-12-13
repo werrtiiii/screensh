@@ -8,7 +8,14 @@ class VoiceRuntime {
     this.pending = new Map(); this.nextId = 0; this.queue = Promise.resolve();
     this.media = new ManagedProcess('Voice MediaMTX', onFailure);
   }
+  scheduleIdle() {
+    clearTimeout(this.idleTimer);
+    if (!this.worker || this.active) return;
+    this.idleTimer = setTimeout(() => void this.serial(() => this.active ? undefined : this.cleanup()).catch(() => {}), this.options.idleMs ?? 30000);
+    this.idleTimer.unref?.();
+  }
   request(action, deviceId) {
+    clearTimeout(this.idleTimer);
     if (!this.worker) {
       const worker = this.worker = fork(path.join(__dirname, "./voice-worker.cjs"), [this.dataPath, JSON.stringify(this.options)], { execPath: process.execPath, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
       worker.stdout.on('data', d => { if (process.env.SCREENSH_VOICE_DEBUG === '1') console.log('[Voice OBS]', d.toString()); }); worker.stderr.on('data', d => console.error('[Voice OBS]', d.toString()));
@@ -33,7 +40,7 @@ class VoiceRuntime {
     });
   }
   serial(fn) { const result = this.queue.then(fn); this.queue = result.catch(() => {}); return result; }
-  devices() { return this.serial(() => this.request('devices')); }
+  devices() { return this.serial(async () => { try { return await this.request('devices'); } finally { this.scheduleIdle(); } }); }
   start(deviceId) {
     return this.serial(async () => {
       if (this.active) throw new Error('麦克风已在使用');
@@ -48,7 +55,12 @@ class VoiceRuntime {
   }
   async cleanup() {
     try { if (this.worker) await this.request('stop'); }
-    finally { this.worker?.disconnect(); this.worker = null; this.active = false; await this.media.stop(); }
+    finally {
+      clearTimeout(this.idleTimer);
+      const worker = this.worker; this.worker = null; this.active = false;
+      if (worker) { worker.disconnect?.(); const kill = setTimeout(() => { try { worker.kill(); } catch {} }, 3000); kill.unref?.(); worker.once?.('exit', () => clearTimeout(kill)); }
+      await this.media.stop();
+    }
   }
   stop() { return this.serial(() => this.cleanup()); }
 }

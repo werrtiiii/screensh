@@ -34,22 +34,29 @@ async function pruneRaw() {
   for(const record of entries)if(settings.maxMB&&total>settings.maxMB*1048576&&!remove.has(record.key)){remove.add(record.key);total-=record.bytes;}
   if(remove.size)await transaction(db,['messages','images'],'readwrite',tx=>{for(const key of remove){tx.objectStore('messages').delete(key);tx.objectStore('images').delete(key);}});
 }
+let lastPrune=0,writesSincePrune=0;
+export function pruneThrottled(){
+  writesSincePrune++;
+  if(lastPrune&&Date.now()-lastPrune<60000&&writesSincePrune<200)return Promise.resolve();
+  return pruneNow();
+}
+function pruneNow(){lastPrune=Date.now();writesSincePrune=0;return pruneRaw();}
 export function saveChatCacheSettings(value) {
   if(typeof value.enabled!=='boolean'||!Number.isInteger(value.days)||value.days<0||value.days>36500||!Number.isInteger(value.maxMB)||value.maxMB<0||value.maxMB>1048576)return Promise.reject(Error('本地聊天记录设置无效'));
-  localStorage.setItem(settingsKey,JSON.stringify(value));return serialize(()=>pruneRaw());
+  localStorage.setItem(settingsKey,JSON.stringify(value));return serialize(()=>pruneNow());
 }
 export function mergeChatCache(serverId,name,epoch,messages) {
   return serialize(async()=>{
     const enabled=chatCacheSettings().enabled;
     const db=await open();
     // Server retention and reset epochs never delete records saved on this device.
-    if(!enabled){await pruneRaw();return;}
+    if(!enabled){await pruneNow();return;}
     await transaction(db,['messages','servers'],'readwrite',tx=>{
       const servers=tx.objectStore('servers'),meta=servers.get(serverId),store=tx.objectStore('messages');
       meta.onsuccess=()=>{const recalled=meta.result?.recalled||[];servers.put({...meta.result,serverId,name,epoch,recalled});
         for(const message of messages){if(recalled.includes(message.id))continue;const key=serverId+':'+message.id,request=store.get(key);request.onsuccess=()=>{const imageBytes=request.result?.imageBytes||0;store.put({key,serverId,sequence:message.sequence,message,imageBytes,bytes:new TextEncoder().encode(JSON.stringify(message)).length+imageBytes});};}
       };
-    });await pruneRaw();
+    });await pruneThrottled();
   });
 }
 export function recallChatMessages(serverId,ids){return serialize(async()=>{
@@ -72,7 +79,7 @@ export async function readChatImage(serverId,id,index) {
 export function saveChatImage(serverId,id,data,index) {
   return serialize(async()=>{
     if(!chatCacheSettings().enabled)return;const db=await open();
-    await transaction(db,['messages','images'],'readwrite',tx=>{const store=tx.objectStore('messages'),request=store.get(serverId+':'+id);request.onsuccess=()=>{const record=request.result;if(record){const images=tx.objectStore('images'),previous=images.get(record.key);previous.onsuccess=()=>{const saved={...previous.result,key:record.key,serverId};if(index===undefined)saved.data=data;else saved.items={...saved.items,[index]:data};const imageBytes=(saved.data?.length||0)+Object.values(saved.items||{}).reduce((sum,item)=>sum+item.length,0);store.put({...record,imageBytes,bytes:new TextEncoder().encode(JSON.stringify(record.message)).length+imageBytes});images.put(saved);};}};});await pruneRaw();
+    await transaction(db,['messages','images'],'readwrite',tx=>{const store=tx.objectStore('messages'),request=store.get(serverId+':'+id);request.onsuccess=()=>{const record=request.result;if(record){const images=tx.objectStore('images'),previous=images.get(record.key);previous.onsuccess=()=>{const saved={...previous.result,key:record.key,serverId};if(index===undefined)saved.data=data;else saved.items={...saved.items,[index]:data};const imageBytes=(saved.data?.length||0)+Object.values(saved.items||{}).reduce((sum,item)=>sum+item.length,0);store.put({...record,imageBytes,bytes:new TextEncoder().encode(JSON.stringify(record.message)).length+imageBytes});images.put(saved);};}};});await pruneThrottled();
   });
 }
 export async function chatCacheUsage() {
