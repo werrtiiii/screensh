@@ -15,7 +15,7 @@ app.whenReady().then(async () => {
   let win;
   const timeout = setTimeout(() => app.exit(1), 90000);
   try {
-    win = new BrowserWindow({ show: true, webPreferences: { backgroundThrottling: false, preload: path.join(root, 'preload.js') } });
+    win = new BrowserWindow({ show: process.env.SCREENSH_SHOW_TEST_WINDOW === '1', webPreferences: { backgroundThrottling: false, preload: path.join(root, 'preload.js') } });
     // Do not feed automated monitoring back into an open microphone.
     win.webContents.setAudioMuted(true);
     win.webContents.on('console-message', (_, level, message) => console.log('RENDERER', message));
@@ -48,7 +48,9 @@ app.whenReady().then(async () => {
       return { selected, started, peak: Math.max(...values), nonzero: values.filter(v => v > 0.001).length,
         status: document.querySelector('#voiceTestStatus').classList.contains('hidden') ? '' : document.querySelector('#voiceTestStatus').textContent };
     })()`);
-    fs.writeFileSync(path.join(root, '.runtime-probe/mic-meter.png'), (await win.webContents.capturePage()).toPNG());
+    // The screenshot is a debugging aid. Hidden windows without GPU can fail to capture.
+    try { fs.writeFileSync(path.join(root, '.runtime-probe/mic-meter.png'), (await win.webContents.capturePage()).toPNG()); }
+    catch (error) { console.warn('Mic meter screenshot skipped:', error.message); }
     console.log('MIC_METER_RESULT', JSON.stringify(result));
     if (!result.started || result.peak <= 0.001) throw new Error('麦克风测试未收到可测声音：音量条验证失败（不能将静音 RTP 包算作通过）');
     await win.webContents.executeJavaScript(`(async () => {
