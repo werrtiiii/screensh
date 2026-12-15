@@ -25,6 +25,10 @@ async function registeredEncoders(options) {
     return names.has(id === 'x264' ? 'libx264' : codec + '_' + vendor);
   });
 }
+const isQsv = value => /^qsv(?:-hevc|-av1)?$/.test(value);
+async function missingQsv(encoder, registered = registeredEncoders) {
+  return isQsv(encoder) && !(await registered([encoder])).includes(encoder);
+}
 async function probeEncoder(encoder) {
   try {
     const actual = await encoderQuery('--probe-encoder',encoder);
@@ -61,7 +65,7 @@ function stripWhipSdp(sdp) {
     .join('\r\n');
 }
 
-function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onFallback }) {
+function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onFallback, spawnProcess = spawn }) {
   let child, closed = false, starting, readyInfo, tunnelModules;
   let encodedFrames = 0, statsTimer, stalledTicks = 0;
   const peers = new Map(), deleting = new Set();
@@ -143,7 +147,7 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
     closed = false;
     starting = (async () => {
       const executable = resource('screensh-direct-publisher.exe');
-      const proc = child = spawn(executable, [], {
+      const proc = child = spawnProcess(executable, [], {
         cwd: path.join(path.dirname(executable), 'ffmpeg'), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
       });
       proc.stdin.on('error', () => {}); // exit owns teardown, including a broken pipe during stop
@@ -199,7 +203,7 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
             clearTimeout(startTimer);
             const err = Object.assign(Error(msg.reason || '原生共享不支持当前环境'), { fallback: true });
             if (!settled) readyReject(err);
-            else onFallback?.(msg.reason);
+            else onFallback?.(err.message);
           } else if (msg.type === 'stats') {
             if (!Number.isFinite(msg.encodedFrames)) continue;
             // Static or minimized native sources emit a heartbeat. External OBS
@@ -261,8 +265,10 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
         if (!settled) {
           readyReject(Object.assign(Error(`原生共享进程退出（${code}）${stderr.trim() ? ' ' + stderr.trim() : ''}`), { fallback: true }));
         } else if (!closed) {
+          // The owner must take over WHIP before individual peer teardown
+          // could signal a permanent end to the renderer.
+          onFallback?.('publisher exited (' + (code ?? proc.signalCode) + ')');
           for (const id of [...peers.keys()]) endPeer(id, '原生共享进程已退出');
-          onFallback?.('原生共享进程已退出');
         }
       });
 
@@ -340,7 +346,11 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
     if (!child || closed) throw Error('原生直连共享未启动');
     if (peers.has(id)) throw Error('WHIP 会话已在运行');
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => endPeer(id, 'WHIP 推流首帧超时'), 10000);
+      const timer = setTimeout(() => {
+        if (peers.get(id) !== entry) return;
+        entry.reject(Object.assign(Error('WHIP 推流首帧超时'), {fallback:true}));
+        void closePeer(id);
+      }, 10000);
       timer.unref?.();
       const clear = () => { clearTimeout(timer); clearInterval(entry.poll); };
       const entry = {
@@ -357,6 +367,7 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
 
   return {
     get active() { return !!child && !closed; },
+    get actualEncoder() { return readyInfo?.actualEncoder; },
     get encodedFrames() { return encodedFrames; },
     ensureStarted,
     openPeer,
@@ -411,4 +422,4 @@ function listNativeCaptureSources(displays = []) {
   });
 }
 
-module.exports = { useLegacyPublisher, registeredEncoders, probeEncoder, createNativeDirectPublisher, hasNativeDirectPublisher, canUseNativeDirectPublisher, listNativeCaptureSources, stripWhipSdp };
+module.exports = { isQsv, missingQsv, useLegacyPublisher, registeredEncoders, probeEncoder, createNativeDirectPublisher, hasNativeDirectPublisher, canUseNativeDirectPublisher, listNativeCaptureSources, stripWhipSdp };

@@ -74,7 +74,7 @@ class ScreenObsRuntime{
   }
   async startOutput(outputId,config,publishUrl){
     if(this.shuttingDown)await this.shuttingDown;
-    if(this.stopping||this.streaming||this.starting||this.outputs.has(outputId))throw Error('OBS 输出无法启动');
+    if(this.stopping||(this.streaming&&outputId!=='__web_share__')||this.starting||this.outputs.has(outputId))throw Error('OBS 输出无法启动');
     clearTimeout(this.idleTimer);
     this.outputs.add(outputId);
     try{return await this.request('start-output',{outputId,config,publishUrl});}

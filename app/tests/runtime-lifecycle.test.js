@@ -16,6 +16,7 @@ const config = { sourceId: 0, resolution: '1280x720', frameRate: 30, maxBitrate:
 function runtime(options={}) {
   const handlers = new Map(), processes = new Map();
   let obs;
+  const log=[];
   class FakeProcess {
     constructor(name) { this.name = name; this.child = null; this.startCalls = 0; this.stopCalls = 0; processes.set(name, this); }
     async start() {
@@ -34,6 +35,7 @@ function runtime(options={}) {
   }
   class FakeObs {
     constructor() { obs = this; this.streaming = null; this.startCalls = 0; this.stopCalls = 0; this.outputs = new Map(); }
+    async checkVideoEncoder(value) { this.probed=value;return true; }
     async start() {
       this.startCalls++;
       if (this.startError) throw this.startError;
@@ -56,13 +58,14 @@ function runtime(options={}) {
     async stopOutput(id) { this.outputs.delete(id);if(!this.outputs.size)this.streaming=null; }
   }
   const electron = {
-    app: { commandLine:{appendSwitch(){},getSwitchValue(){return '';}}, isPackaged: false, getPath: () => '.', requestSingleInstanceLock: () => true, whenReady: () => ({ then: fn => fn() }), on() {} },
+    app: { getGPUInfo:async()=>({gpuDevice:[{active:true,vendorId:0x8086}]}), commandLine:{appendSwitch(){},getSwitchValue(){return '';}}, isPackaged: false, getPath: () => '.', requestSingleInstanceLock: () => true, whenReady: () => ({ then: fn => fn() }), on() {} },
     BrowserWindow: class { constructor() { this.webContents = { on() {}, send() {} }; } loadFile() {} setBounds() {} },
     ipcMain: { handle: (name, fn) => handlers.set(name, fn), on() {} },
     screen: {},
     Menu: { setApplicationMenu() {} },
   };
   const dependencies = {
+    fs:{...fs,mkdirSync(){},appendFileSync(file,line){if(file.endsWith('publisher-fallback.log'))log.push(line);}},
     './main/window-state.cjs': {createWindowState:()=>({read:()=>({bounds:{width:1200,height:800},maximized:false}),track(){}})},
     './main/window-material.cjs': {attachWindowMaterial(){}},
     './main/easytier-firewall.cjs': { createEasyTierFirewall: () => ({interfaceName:'ScreenSh-0123456789abcdef',cleanup:async()=>{}}) },
@@ -70,19 +73,22 @@ function runtime(options={}) {
     electron, './main/capture-sources': {}, './main/managed-process': { ManagedProcess: FakeProcess },
     './main/screen-obs-runtime.cjs': { ScreenObsRuntime: FakeObs }, './main/peer-test': { createPeerTester: () => ({ stop: async () => {} }) },
     './main/relay-publisher.cjs': {createRelayPublisher:async()=>options.publisher},
-    './main/native-direct-publisher.cjs': {useLegacyPublisher:()=>!options.native,canUseNativeDirectPublisher:()=>!!options.native},
+    './main/native-direct-publisher.cjs': {
+      ...require('../main/native-direct-publisher.cjs'),registeredEncoders:async()=>['x264'],
+      missingQsv:async()=>true,useLegacyPublisher:()=>!options.native,canUseNativeDirectPublisher:()=>!!options.native},
     './main/platform-sources.cjs': {createPlatformSourceLister:()=>({warmup:async()=>{},close(){}})},
   };
   if (options.native) dependencies['./main/direct-share-outputs.cjs'] = {
-    createDirectShareOutputs(engine, notify, forwarder) {
+    createDirectShareOutputs(engine, notify, forwarder, optionsFromMain) {
       return require('../main/direct-share-outputs.cjs').createDirectShareOutputs(engine,notify,forwarder,{
-        legacy:false, createPublisher:()=>options.native,
+        ...optionsFromMain, available:()=>true, createPublisher:()=>options.native,
       });
     },
   };
   const context = vm.createContext({
     require: name => Object.hasOwn(dependencies, name) ? dependencies[name] : require('node:module').createRequire(path.join(__dirname,'../main.js'))(name),
-    __dirname: path.resolve(__dirname,'..'), process, console, setTimeout,
+    __dirname: path.resolve(__dirname,'..'), console, setTimeout,
+    process:options.platform ? Object.create(process,{platform:{value:options.platform}}) : process,
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../main.js"), 'utf8') + `
     globalThis.mainSender=mainWindow.webContents;
@@ -90,6 +96,9 @@ function runtime(options={}) {
   `, context, { filename: 'main.js' });
   context.roomAddress.set('10.144.1.1');
   return {
+    log,
+    recommendations:()=>handlers.get('get-encoder-recommendations')({sender:context.mainSender}),
+    check:encoder=>handlers.get('check-video-encoder')({sender:context.mainSender},encoder),
     start: (extra={}) => handlers.get('start-sharing')({sender:context.mainSender}, {...config,...extra}),
     stop: () => handlers.get('stop-sharing')(),
     stopOutput: id => handlers.get('stop-direct-share-output')({sender:context.mainSender},id),
@@ -117,11 +126,19 @@ test('native WHIP uses the relay bridge or local live endpoint and stops before 
     'http://127.0.0.1:8889/live/whip','native stopped']);
 });
 
-test('native initialization error does not start OBS without explicit legacy mode',async()=>{
+test('native initialization error automatically hands local WHIP to OBS',async()=>{
   const native={async ensureStarted(){throw Object.assign(Error('no device'),{fallback:true});},async stop(){}};
   const r=runtime({native});
-  await assert.rejects(r.start(), /no device/);
-  assert.equal(r.obs.startCalls,0);
+  await r.start();
+  assert.equal(r.obs.startCalls,1);
+  assert.equal(r.log.length,1);
+  assert.equal(r.log[0].split('\n').length,2);
+  const {at,...event}=JSON.parse(r.log[0]);
+  assert.ok(Date.parse(at));
+  assert.deepEqual(event,{gpuVendor:'intel',path:'local',reason:'no device',requestedEncoder:'x264',nativeEncoder:null,actualEncoder:null});
+  assert.equal(r.obs.publishUrl,'http://127.0.0.1:8889/live/whip');
+  await r.stop();
+  assert.equal(r.obs.streaming,null);
   assert.equal(r.media.child,null);
 });
 
@@ -277,4 +294,16 @@ test('network cleanup starts while media shutdown is still pending', async () =>
 });
 test('publishers finish before local MediaMTX is stopped',async()=>{
   const r=runtime();await r.start();const gate=r.obs.stopGate=deferred();const stopped=r.stop();await tick();assert.equal(r.media.stopCalls,0);gate.resolve();await stopped;assert.equal(r.media.stopCalls,1);
+});
+
+test('Intel still recommends QSV and preflights the OBS encoder when native QSV is absent',async()=>{
+  const r=runtime({native:{},platform:'win32'});
+  const info=await r.recommendations();
+  assert.equal(info.primaryVendor,'intel');
+  assert.equal(info.recommended,'qsv');
+  assert.deepEqual([...info.available],['qsv','qsv-av1','qsv-hevc','x264']);
+  for (const encoder of ['qsv','qsv-av1','qsv-hevc']) {
+    assert.equal(await r.check(encoder),true);
+    assert.equal(r.obs.probed,encoder);
+  }
 });

@@ -358,6 +358,7 @@ ipcMain.handle('start-easytier', async (_event, roomId, configuredPeers, network
 const capturePreviews=types=>desktopCapturer.getSources({types,thumbnailSize:{width:320,height:180},fetchWindowIcons:false});
 const nativePublisher = require('./main/native-direct-publisher.cjs');
 const legacyPublisher = nativePublisher.useLegacyPublisher();
+const gpuVendorName = device => ({0x10de:'nvidia',0x1002:'amd',0x8086:'intel'})[Number(device?.vendorId)];
 const platformSourceLister=require('./main/platform-sources.cjs').createPlatformSourceLister();
 let cachedSources = null, cachedSourcesAt = 0, pendingSources = null;
 const cachedPreviews = new Map(), pendingPreviews = new Map();
@@ -423,34 +424,41 @@ ipcMain.handle('get-screens', async (event, previewType) => {
   if (previewType !== 'window' && previewType !== 'screen') throw Error('无效的共享预览类型');
   return getFastScreenPreviews(previewType, 1200);
 });
-ipcMain.handle('check-video-encoder', (event,encoder) => {
+ipcMain.handle('check-video-encoder', async (event,encoder) => {
   requireMainWindow(event);
   if (!require('./main/video-encoder').isVideoEncoder(encoder)) throw Error('视频编码器选项无效');
-  return legacyPublisher ? obs.checkVideoEncoder(encoder) : nativePublisher.probeEncoder(encoder);
+  if (!legacyPublisher) {
+    try {
+      if (!await nativePublisher.missingQsv(encoder)) return await nativePublisher.probeEncoder(encoder);
+    } catch (error) { console.warn('[Encoder probe]', error.message); }
+  }
+  try { return await obs.checkVideoEncoder(encoder); }
+  catch (error) {
+    console.warn('[OBS encoder probe]',error.message);
+    throw Error('当前设备不支持所选编码方式，请更换编码方式后重试');
+  }
 });
 ipcMain.handle('get-encoder-recommendations', async event => {
   requireMainWindow(event);
   const all = ['nvenc', 'nvenc-av1', 'nvenc-hevc', 'amf', 'amf-av1', 'amf-hevc', 'qsv', 'qsv-av1', 'qsv-hevc', 'x264'];
   if (process.platform !== 'win32') return { available: ['x264'], recommended: 'x264', primaryVendor: '' };
   try {
-    const registered = legacyPublisher ? all : await nativePublisher.registeredEncoders(all);
+    const registered = legacyPublisher ? all : await nativePublisher.registeredEncoders(all).catch(() => all);
+    // OBS supplies the Intel variants missing from the bundled FFmpeg.
+    const supported = all.filter(id => registered.includes(id) || nativePublisher.isQsv(id));
     const info = await app.getGPUInfo('basic');
     const devices = Array.isArray(info?.gpuDevice) ? info.gpuDevice : [];
-    const vendorName = id => id === 0x10DE ? 'nvidia' : id === 0x1002 ? 'amd' : id === 0x8086 ? 'intel' : '';
-    const vendors = [...new Set(devices.map(d => vendorName(Number(d?.vendorId))).filter(Boolean))];
-    if (!vendors.length) return { available: registered, recommended: 'x264', primaryVendor: '' };
-    const activeDev = devices.find(d => d?.active && vendorName(Number(d.vendorId)));
-    const primaryVendor = vendorName(Number(activeDev?.vendorId)) || vendors[0];
+    const vendors = [...new Set(devices.map(gpuVendorName).filter(Boolean))];
+    if (!vendors.length) return { available: supported, recommended: 'x264', primaryVendor: '' };
+    const primaryVendor = gpuVendorName(devices.find(d => d?.active && gpuVendorName(d))) || vendors[0];
     const orderedVendors = [primaryVendor, ...vendors.filter(v => v !== primaryVendor)];
     const byVendor = { nvidia: ['nvenc', 'nvenc-av1', 'nvenc-hevc'], amd: ['amf', 'amf-av1', 'amf-hevc'], intel: ['qsv', 'qsv-av1', 'qsv-hevc'] };
-    const available = [...orderedVendors.flatMap(v => byVendor[v] || []), 'x264'].filter(id => registered.includes(id));
+    const available = [...orderedVendors.flatMap(v => byVendor[v] || []), 'x264'].filter(id => supported.includes(id));
     const recommended = available[0] || 'x264';
-    if (vendors.includes('intel') && !registered.includes('qsv'))
-      console.warn('[Native publisher] FFmpeg has no QSV encoders. Using', recommended);
     return { available, recommended, primaryVendor };
   } catch (error) {
     console.warn('[Encoder probe]',error.message);
-    return { available: legacyPublisher ? all : ['x264'], recommended: 'x264', primaryVendor: '' };
+    return { available: all, recommended: 'x264', primaryVendor: '' };
   }
 });
 
@@ -522,21 +530,28 @@ function stopShare() {
     .finally(() => { shareStop = null; });
   return shareStop;
 }
+async function logPublisherFallback(event) {
+  let gpuVendor = 'unknown';
+  try {
+    const {gpuDevice=[]} = await app.getGPUInfo('basic');
+    gpuVendor = gpuVendorName(gpuDevice.find(d=>d.active)) || gpuDevice.map(gpuVendorName).find(Boolean) || gpuVendor;
+  } catch {}
+  const line = JSON.stringify({at:new Date().toISOString(),gpuVendor,...event});
+  try {
+    const directory = path.join(localStoragePaths?.root || app.getPath('userData'),'logs');
+    fs.mkdirSync(directory,{recursive:true});
+    fs.appendFileSync(path.join(directory,'publisher-fallback.log'),line+'\n');
+  } catch { console.warn('[Publisher fallback]',line); }
+}
 function getDirectOutputs() {
   return directOutputs ||= require('./main/direct-share-outputs.cjs').createDirectShareOutputs(obs,(channel,payload)=>{
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel,payload);
-  },tunnelForwarder,{legacy:legacyPublisher});
+  },tunnelForwarder,{legacy:legacyPublisher,logFallback:logPublisherFallback});
 }
 async function publishShare(config, url) {
   if (config.sourceType === 'obs') return externalObs.start(url);
   if (!legacyPublisher) {
-    if (!nativePublisher.canUseNativeDirectPublisher(config)) throw Error('原生发布组件不可用，请重新安装');
     const current = generation;
-    if (/-(av1|hevc)$/.test(config.videoEncoder)) {
-      const videoEncoder = await nativePublisher.probeEncoder(config.videoEncoder);
-      if (current !== generation) throw Error('共享启动已取消');
-      config = {...config,videoEncoder};
-    }
     return getDirectOutputs().startWhip(config, url, message => {
       if (current !== generation) return;
       mainWindow?.webContents.send('share-ended', {native:true, message});

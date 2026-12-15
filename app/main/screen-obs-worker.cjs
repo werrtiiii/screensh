@@ -43,6 +43,8 @@ process.on('message',async request=>{
     else if(request.action==='stop-preview'){await engine.stopPreview(request.outputId);result=true;}
     else if(request.action==='stop'){await engine.stopAndWait();result=true;}
     else throw Error('无效采集请求');
+    if (request.action==='start' || request.action==='start-output')
+      result={...result,actualEncoder:engine.videoEncoder?.id};
     process.send?.({id:request.id,result});
   }catch(error){process.send?.({id:request.id,error:error.message});}
 });
