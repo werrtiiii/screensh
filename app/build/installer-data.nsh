@@ -1,4 +1,13 @@
 !ifdef VERSION
+  # electron-builder's VERSION omits our same-version hotfix build.
+  !define SCREENSH_UPDATE_KEY "${VERSION}"
+  !ifdef PROJECT_DIR
+    !searchparse /file "${PROJECT_DIR}\package.json" '"screenshBuild":' SCREENSH_BUILD ','
+    !define /math SCREENSH_BUILD_NUMBER ${SCREENSH_BUILD} + 0
+    !if ${SCREENSH_BUILD_NUMBER} > 1
+      !define /redef SCREENSH_UPDATE_KEY "${VERSION}-b${SCREENSH_BUILD_NUMBER}"
+    !endif
+  !endif
   # Change NSIS captions only. Keep PRODUCT_FILENAME and APP_FILENAME for
   # the executables and install directory used by existing installations.
   !define /redef PRODUCT_NAME "Nook"
@@ -190,11 +199,18 @@
     !ifdef VERSION
       File /oname=$PLUGINSDIR\screensh-updater.exe "${BUILD_RESOURCES_DIR}\..\res\screensh-updater.exe"
       System::Call 'kernel32::GetCurrentProcessId()i.r0'
-      nsExec::ExecToStack '"$PLUGINSDIR\screensh-platform.exe" prepare-setup "$INSTDIR" "${VERSION}" $0 "$PLUGINSDIR\screensh-updater.exe" "${INSTALL_REGISTRY_KEY}" "${UNINSTALL_REGISTRY_KEY}" "$PLUGINSDIR\native-uninstaller.exe" --installer-report "$PLUGINSDIR\installer-detail.txt"'
+      Delete "$PLUGINSDIR\installer-detail.txt"
+      nsExec::ExecToStack '"$PLUGINSDIR\screensh-platform.exe" prepare-setup "$INSTDIR" "${SCREENSH_UPDATE_KEY}" $0 "$PLUGINSDIR\screensh-updater.exe" "${INSTALL_REGISTRY_KEY}" "${UNINSTALL_REGISTRY_KEY}" "$PLUGINSDIR\native-uninstaller.exe" --installer-report "$PLUGINSDIR\installer-detail.txt"'
       Pop $0
       Pop $1
       !insertmacro screenshReadInstallerDetail
       ${If} $0 != 0
+        ClearErrors
+        FileOpen $R9 "$INSTDIR\data\logs\installer-check.log" a
+        ${IfNot} ${Errors}
+          !insertmacro screenshWriteInstallerLog "prepare-setup"
+          FileClose $R9
+        ${EndIf}
         MessageBox MB_OK|MB_ICONEXCLAMATION "无法备份旧版本，安装已停止。$\r$\n$1" /SD IDOK
         SetErrorLevel 2
         Quit

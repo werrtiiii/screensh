@@ -46,6 +46,23 @@ test('full setup backups survive until the installed version confirms startup',a
   assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).phase,'confirmed');
 });
 
+test('hotfix startup only retires linked legacy backups after the new setup succeeds',t=>{
+  const f=fixture(t),legacy=f.transaction('awaiting-startup'),other=f.transaction('awaiting-startup'),next=f.transaction('applied','9.0.0-b3');
+  const file=tx=>path.join(tx.directory,'journal.json');
+  const read=tx=>JSON.parse(fs.readFileSync(file(tx),'utf8'));
+  const patch=(tx,values)=>fs.writeFileSync(file(tx),JSON.stringify({...read(tx),kind:'setup',...values}));
+  patch(legacy,{});patch(other,{});patch(next,{build:3,legacySetups:[legacy.id]});
+  assert.deepEqual(confirmPortableStartup(f.root,'9.0.0-b3'),[next.id]);
+  assert.equal(read(legacy).phase,'awaiting-startup');
+  patch(next,{phase:'rolled-back'});
+  confirmPortableStartup(f.root,'9.0.0-b3');
+  assert.equal(read(legacy).phase,'awaiting-startup');
+  patch(next,{phase:'confirmed'});
+  confirmPortableStartup(f.root,'9.0.0-b3');
+  assert.equal(read(legacy).phase,'confirmed');
+  assert.equal(read(other).phase,'awaiting-startup');
+});
+
 test('startup cannot retire a full setup backup while its installer can still fail',async t=>{
   const f=fixture(t),setup=f.transaction('applied'),file=path.join(setup.directory,'journal.json');
   fs.writeFileSync(file,JSON.stringify({root:f.root,kind:'setup',phase:'applied',version:'9.0.0'}));

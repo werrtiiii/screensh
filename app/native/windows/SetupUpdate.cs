@@ -29,6 +29,11 @@ namespace ScreenSh.Windows
         {
             return Directory.GetFileSystemEntries(root).Where(p => !Common.CI.Equals(Path.GetFileName(p), "data")).ToArray();
         }
+        static string ProductVersion(string exe)
+        {
+            var version = FileVersionInfo.GetVersionInfo(exe);
+            return String.Format("{0}.{1}.{2}", version.ProductMajorPart, version.ProductMinorPart, version.ProductBuildPart);
+        }
         static void Copy(string source, string target)
         {
             if (Directory.Exists(source))
@@ -66,15 +71,40 @@ namespace ScreenSh.Windows
         }
         internal static string Prepare(string root, string version, int pid, string helper, string installKey, string uninstallKey, string uninstaller)
         {
+            var identity = Regex.Match(version, @"^(\d+\.\d+\.\d+)(?:-b([1-9]\d{0,4}))?\z");
+            int build = identity.Groups[2].Success ? Int32.Parse(identity.Groups[2].Value) : 1;
+            if (!identity.Success || build > 65535 || (build == 1 && identity.Groups[2].Success))
+                throw new IOException("Invalid setup version");
+            string baseVersion = identity.Groups[1].Value;
             root = Common.Full(root);
             if (root == Path.GetPathRoot(root).TrimEnd('\\')) throw new IOException("Invalid setup root");
             Common.NoLinks(root);
             string transactions = Path.Combine(root, "data/updates/transactions"); Common.NoLinks(transactions);
             Directory.CreateDirectory(transactions);
+            var legacySetups = new List<string>();
+            string currentExe = Path.Combine(root, "ScreenSh.exe");
             foreach (string previous in Directory.GetDirectories(transactions))
             {
                 string file = Path.Combine(previous, "journal.json");
-                if (File.Exists(file) && new[] { "applying", "applied", "awaiting-startup", "rolling-back" }.Contains(Common.S(Common.Read(file), "phase")))
+                if (!File.Exists(file)) continue;
+                var prior = Common.Read(file);
+                string phase = Common.S(prior, "phase");
+                // Older full installers lost the build suffix. A running hotfix
+                // could never acknowledge that receipt. Keep its backup intact
+                // until a matching startup, and never bypass an active guard.
+                if (phase == "awaiting-startup" && build > 1 && Common.S(prior, "kind") == "setup" &&
+                    !prior.ContainsKey("build") && Common.S(prior, "version") == baseVersion &&
+                    Common.CI.Equals(Common.S(prior, "root"), root) && File.Exists(currentExe) && ProductVersion(currentExe) == baseVersion)
+                {
+                    using (Lock(previous))
+                    {
+                        if (Common.S(Common.Read(file), "phase") != phase)
+                            throw new IOException("Previous setup state changed; retry setup");
+                        legacySetups.Add(Path.GetFileName(previous));
+                    }
+                    continue;
+                }
+                if (new[] { "applying", "applied", "awaiting-startup", "rolling-back" }.Contains(phase))
                     throw new IOException("An earlier update needs startup confirmation or recovery: " + Path.Combine(previous, "recover.exe"));
             }
             var roots = new HashSet<string>(Common.CI) { root };
@@ -115,8 +145,11 @@ namespace ScreenSh.Windows
                 foreach (string source in Entries(installed[i])) { Common.Tree(source); Copy(source, Path.Combine(snapshot, Name(Path.GetFileName(source)))); }
             }
             File.Copy(helper, Path.Combine(tx, "recover.exe"));
-            Common.Write(Path.Combine(tx, "job.json"), Common.Obj("root", root, "exe", Path.Combine(root, "ScreenSh.exe"), "version", version, "parentPid", pid));
-            Common.Write(Path.Combine(tx, "journal.json"), Common.Obj("kind", "setup", "root", root, "roots", installed, "version", version, "phase", "applying", "registry", registry));
+            // The Windows executable carries only the base version. Startup
+            // confirmation, unlike the executable check, uses the full key.
+            Common.Write(Path.Combine(tx, "job.json"), Common.Obj("root", root, "exe", Path.Combine(root, "ScreenSh.exe"), "version", baseVersion, "parentPid", pid));
+            Common.Write(Path.Combine(tx, "journal.json"), Common.Obj("kind", "setup", "root", root, "roots", installed,
+                "version", version, "build", build, "legacySetups", legacySetups, "phase", "applying", "registry", registry));
             using (var guard = Common.Start(Path.Combine(tx, "recover.exe"), "--watch-setup " + Common.Quote(Path.Combine(tx, "job.json")), tx, true))
             {
                 var deadline = DateTime.UtcNow.AddSeconds(15);
@@ -189,15 +222,14 @@ namespace ScreenSh.Windows
                 journal = Common.Read(Path.Combine(tx, "journal.json"));
                 if (installer.ExitCode == 0 && Common.S(journal, "phase") == "applied" && File.Exists(job.Exe))
                 {
-                    var version = FileVersionInfo.GetVersionInfo(job.Exe);
-                    if (String.Format("{0}.{1}.{2}", version.ProductMajorPart, version.ProductMinorPart, version.ProductBuildPart) == job.Version)
+                    if (ProductVersion(job.Exe) == job.Version)
                     {
                         // Only now can the renderer retire this backup. Before this
                         // state it sends a marker, as for portable transactions.
                         journal["phase"] = "awaiting-startup";
                         Common.Write(Path.Combine(tx, "journal.json"), journal);
                         string confirmed = Path.Combine(tx, "confirmed"); Common.NoLinks(confirmed);
-                        if (File.Exists(confirmed) && File.ReadAllText(confirmed) == job.Version)
+                        if (File.Exists(confirmed) && File.ReadAllText(confirmed) == Common.S(journal, "version"))
                         {
                             journal["phase"] = "confirmed";
                             // The renderer may confirm concurrently. Both transitions
