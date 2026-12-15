@@ -7,6 +7,9 @@ app.disableHardwareAcceleration(); app.commandLine.appendSwitch('disable-feature
 const root = path.resolve(__dirname, "../..");
 app.setPath('userData', path.join(root, '.runtime-probe', `voice-ui-${process.pid}`));
 app.on('window-all-closed', () => {});
+// Screenshots are debugging aids; windows stay hidden unless asked for.
+const showTestWindows = process.env.SCREENSH_SHOW_TEST_WINDOW === '1';
+async function saveShot(win, file) { try { require('node:fs').writeFileSync(file, (await win.webContents.capturePage()).toPNG()); } catch (error) { console.warn('Screenshot skipped:', error.message); } }
 app.whenReady().then(async () => {
   const ips = Object.values(os.networkInterfaces()).flat().filter(i => i.family === 'IPv4' && !i.internal && !i.address.startsWith('169.254.')).map(i => i.address);
   const windows = [], addresses = new Map();
@@ -80,10 +83,10 @@ ipcMain.handle('start-easytier', event => addresses.get(event.sender.id));
       await run(host, `document.querySelector('[data-voice-processing="${key}"]').click()`);
       await wait(host, `!document.querySelector('[data-voice-processing="${key}"]').disabled && captureConstraints.at(-1).audio.${key}===false`);
     }
-    host.show();
+    if (showTestWindows) host.show();
     await run(host, `document.querySelector('.voice-processing').scrollIntoView({block:'center'})`);
     await new Promise(resolve=>setTimeout(resolve,250));
-    require('node:fs').writeFileSync(path.join(root,'.runtime-probe','voice-processing-settings.png'),(await host.webContents.capturePage()).toPNG());
+    await saveShot(host, path.join(root,'.runtime-probe','voice-processing-settings.png'));
     await run(host, `document.querySelector('#btnCloseSettings').click()`);
     const peerCountBeforeEncoding = await run(host,'voicePCs.length');
     await run(host,`window.initialChannelPeer=voicePCs.find(pc=>pc.connectionState==='connected')`);
@@ -139,13 +142,13 @@ ipcMain.handle('start-easytier', event => addresses.get(event.sender.id));
     const guestId = await run(guest, `(async () => (await import('./signaling.js')).socket.id)()`);
     await run(host, `document.querySelector('#btnServerSettings').click(); document.querySelector('#serverNameInput').value='语音测试服务器';document.querySelector('#serverNameForm').requestSubmit()`);
     await wait(guest, `document.querySelector('#roomServerName').textContent === '语音测试服务器'`);
-    host.show(); await new Promise(r => setTimeout(r, 200));
-    require('node:fs').writeFileSync(path.join(root, '.runtime-probe', 'server-name-settings.png'), (await host.webContents.capturePage()).toPNG());
+    if (showTestWindows) host.show(); await new Promise(r => setTimeout(r, 200));
+    await saveShot(host, path.join(root, '.runtime-probe', 'server-name-settings.png'));
     await run(host, `document.querySelector('#btnCloseServerSettings').click()`);
     await run(host, `document.querySelector('.receive-volume-control button').focus()`);
     assert.equal(await run(host, `getComputedStyle(document.querySelector('.receive-volume-control .speaker-popover')).display !== 'none'`), true);
     await new Promise(r => setTimeout(r, 100));
-    require('node:fs').writeFileSync(path.join(root, '.runtime-probe', 'receive-volume-control.png'), (await host.webContents.capturePage()).toPNG());
+    await saveShot(host, path.join(root, '.runtime-probe', 'receive-volume-control.png'));
     await run(guest, `document.querySelector('[data-voice="deafen"]').click()`);
     await wait(host, `!!document.querySelector('.channel-member[data-user-id="${guestId}"] .remote-headphones-off')`);
     assert.equal(await run(host, `!!document.querySelector('.user-card[data-user-id="${guestId}"] .remote-headphones-off')`), false);
@@ -202,8 +205,8 @@ ipcMain.handle('start-easytier', event => addresses.get(event.sender.id));
     await wait(guest, `['接收缓冲延迟（区间）','音频接收码率'].every(label=>[...document.querySelectorAll('.voice-diagnostics-row')].some(row=>row.querySelector('span').textContent===label && row.querySelector('strong').textContent!=='—'))`);
     const diagnostics=await run(guest, `document.querySelector('.voice-diagnostics-body').textContent`);
     for(const label of ['音频接收码率','接收缓冲延迟（区间）','接收丢包率（区间）','丢包补偿采样占比','接收缓冲目标','网络所需最小缓冲','本机发送排队','音频发送码率'])assert.ok(diagnostics.includes(label),label);
-    guest.show();await run(guest, `document.querySelector('#voiceDiagnostics').scrollIntoView({block:'end'})`);await new Promise(r=>setTimeout(r,100));
-    require('node:fs').writeFileSync(path.join(root,'.runtime-probe','voice-diagnostics.png'),(await guest.webContents.capturePage()).toPNG());
+    if (showTestWindows) guest.show();await run(guest, `document.querySelector('#voiceDiagnostics').scrollIntoView({block:'end'})`);await new Promise(r=>setTimeout(r,100));
+    await saveShot(guest, path.join(root,'.runtime-probe','voice-diagnostics.png'));
     await run(guest, `document.querySelector('#btnCloseMemberNetwork').click()`);
     await wait(guest, `!document.querySelector('#voiceDiagnostics').open`);
     assert.equal(await run(guest, `retainedPeer.connectionState`), 'connected');
