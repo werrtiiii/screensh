@@ -21,6 +21,8 @@ let generation = 0, context, outgoing, rawStream, micGain, source, localMeter, c
 let testGeneration = 0, testBusy = false, testAudio, testStream, testMeter, testCleanup, testOwnsCapture = false;
 let changingMicrophone = false, microphoneDevices = [];
 let accompanimentStereo = false;
+// Stereo music needs more than the speech default. The channel setting returns when it stops.
+const ACCOMPANIMENT_BITRATE = 96;
 let accompanimentInputs = 0, outgoingUpdates = Promise.resolve();
 const processingKeys = ['echoCancellation', 'noiseSuppression', 'autoGainControl'];
 const processingSettings = () => Object.fromEntries(processingKeys.map(key => [key, localStorage.getItem(`voiceProcessing.${key}`) === 'true']));
@@ -263,7 +265,7 @@ async function applyPeerBitrate(peer) {
   if (peer.bitratePending) return peer.bitratePending;
   peer.bitratePending = (async () => {
     while (peer.pc.signalingState === 'stable' && peers.size && [...peers.values()].includes(peer)) {
-      const bitrate = channelVoiceBitrate(state.channels, state.channelId);
+      const bitrate = accompanimentStereo ? ACCOMPANIMENT_BITRATE : channelVoiceBitrate(state.channels, state.channelId);
       if (peer.appliedBitrate === bitrate) return;
       await setVoiceBitrate(peer.pc, bitrate);
       peer.appliedBitrate = bitrate;
@@ -563,6 +565,7 @@ export function initVoice({ openVoiceSettings }) {
   window.channelVoice = { accompanimentState: async active => {
     accompanimentStereo = !!active;
     if (voiceDestination) voiceDestination.channelCount = active ? 2 : 1;
+    for (const peer of peers.values()) void applyPeerBitrate(peer).catch(console.warn);
     if (voice.enabled && socket?.connected) {
       await requestServer('set-voice-state', { enabled: true, muted: voice.muted, deafened: voice.deafened, accompaniment: active });
       announcedSpeaking = null;
