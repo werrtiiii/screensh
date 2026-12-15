@@ -3,6 +3,94 @@ const assert=require('node:assert/strict');
 const {EventEmitter}=require('node:events');
 const {createDirectDecodedPort}=require('../main/direct-decoded-port.cjs');
 
+// Real receiver queue and watch session, with a deterministic IPC delay and display.
+async function switchingWatch(t,lateAt) {
+  const {DirectWatchSession}=await import('../renderer/direct-share-watch.mjs');
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:10000});
+  const elapsed=()=>Date.now()-10000;
+  const previous=global.window, listeners=new Set(), events=[];
+  global.window=Object.assign(new EventTarget(),{electronAPI:{
+    openNativeDirectWatch:async()=>'answer',onNativeDirectEnded:()=>()=>{},
+    onWindowState(fn){listeners.add(fn);fn({background:true});return ()=>listeners.delete(fn);},
+  }});
+  const video=Object.assign(new EventTarget(),{volume:1,muted:true});
+  const session=new DirectWatchSession({socket:{off(){},connected:false},target:'host',video,audioEnabled:false,
+    request:async(event,{id})=>{
+      events.push([event,elapsed()]);
+      if(event==='direct-share-relay-ready')setTimeout(()=>session.commit({id,watchId:'watch',provisional:true}),10);
+    },
+  });
+  session.watchId='watch';
+  session.playout={start(){},close(){},discardAudioLeg(){},canWriteVideo:due=>Date.now()-due<=50,
+    video(_unit,id){if(id)session.presented(id,'video');}};
+  t.after(()=>{session.close();global.window=previous;});
+  async function open(id) {
+    await session.offer({id,origin:'host',watchId:'watch'},()=>{});
+    const worker=new EventEmitter(),sent=[];
+    const port={postMessage:data=>worker.emit('message',{data}),close:()=>stream.close()};
+    Object.assign(worker,{start(){},close(){},postMessage(data){
+      if(data.kind!=='video')return;
+      sent.push(elapsed());
+      if(id==='new'&&elapsed()===lateAt)setTimeout(()=>port.onmessage({data}),60);
+      else void port.onmessage({data});
+    }});
+    let push;
+    const stream=createDirectDecodedPort(worker,'',()=>{},assert.fail,null,callback=>{
+      push=callback;return {close(){}};
+    });
+    await session.pending.view.onPort({source:window,data:{type:'screensh-native-direct-port',id},ports:[port]});
+    const offset=id==='old'?1000:0;
+    return {sent,push:()=>push({generation:0,format:1,width:16,height:16,sourceUs:Date.now()*1000-offset})};
+  }
+  const old=await open('old');
+  session.commit({id:'old',watchId:'watch'});
+  const next=await open('new');
+  async function frame(ms=20){
+    // Deliver the provisional commit halfway between the first two frames.
+    for(let step=0;step<ms;step+=10)t.mock.timers.tick(10);
+    old.push();next.push();
+    await Promise.resolve();
+  }
+  await frame(0);
+  return {session,video,old,next,events,frame,listeners};
+}
+
+for(const lateAt of [500,20])test('hidden 50 FPS switch survives a late frame at '+lateAt+' ms',async t=>{
+  const {session,old,next,events,frame,video,listeners}=await switchingWatch(t,lateAt);
+  for(let i=0;i<50 && events.length<2;i++)await frame();
+  assert.deepEqual(events,[['direct-share-relay-ready',0],['direct-share-relay-presented',lateAt===20?40:20]]);
+  assert.deepEqual(old.sent,[0]);
+  const count=next.sent.length;
+  for(let i=0;i<4;i++)await frame();
+  assert.ok(next.sent.length-count<=1,'presentation restores sampling before the final commit');
+  session.commit({id:'new',watchId:'watch'});
+  for(let i=0;i<20;i++)await frame();
+  assert.ok(next.sent.length-count<=1,'successful switch returns to sampling');
+  video.dispatchEvent(new Event('enterpictureinpicture'));
+  await frame();await frame();
+  assert.equal(next.sent.at(-1)-next.sent.at(-2),20);
+  video.dispatchEvent(new Event('leavepictureinpicture'));
+  await frame();await frame();
+  const sampled=next.sent.length;
+  await frame();
+  assert.equal(next.sent.length,sampled);
+  for(const notify of listeners)notify({background:false});
+  await frame();await frame();
+  assert.equal(next.sent.length,sampled+2);
+});
+
+for(const action of ['disconnect','cancel','close'])test('hidden candidate stops fast delivery on '+action,async t=>{
+  const {session,old,next,frame,listeners}=await switchingWatch(t,20);
+  await frame();
+  assert.deepEqual(next.sent,[0,20]);
+  if(action==='cancel')await session.ended({id:'new'});
+  else session[action]();
+  for(let i=0;i<20;i++)await frame();
+  assert.equal(next.sent.length,action==='disconnect'?3:2);
+  assert.deepEqual(old.sent,[0]);
+  assert.equal(listeners.size,action==='disconnect'?2:action==='cancel'?1:0);
+});
+
 test('background video is sampled before IPC, releases every skipped texture and keeps audio live',t=>{
   t.mock.timers.enable({apis:['Date'],now:10000});
   const port=new EventEmitter(), sent=[], released=[];

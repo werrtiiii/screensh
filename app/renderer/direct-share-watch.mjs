@@ -87,6 +87,7 @@ export class DirectWatchSession {
       video:unit=>media('video',unit.sourceUs,unit.due,id=>this.playout.video(unit,id)),
       gpu:(frame,due,at,sourceUs)=>media('video',sourceUs,due,id=>this.playout.gpu(frame,due,at,id)),
       audio:unit=>media('audio',unit.sourceUs,unit.due,id=>this.playAudio(unit,id)),
+      needsTrialVideo:()=>this.switching===leg && !leg.videoPresented && !leg.failed,
       nativeAudioActive:()=>leg===(this.switching?.audioPresented ? this.switching : this.active ?? this.pending),
       stats:()=>this.playout.stats(),
       resumeAudio:()=>this.playout.resumeAudio(),
@@ -136,8 +137,9 @@ export class DirectWatchSession {
     if (!leg || leg.id!==id || leg.failed) return;
     if (leg[kind+'Presented']) return;
     leg[kind+'Presented']=true;
-    if (kind==='video' && this.audioEnabled && !leg.audioPresented) {
-      leg.view.confirmNativeAudio?.(()=>this.presented(id,'audio'));
+    if (kind==='video') {
+      leg.view.syncVideoDelivery?.();
+      if (this.audioEnabled && !leg.audioPresented) leg.view.confirmNativeAudio?.(()=>this.presented(id,'audio'));
     }
     if (kind==='audio') {
       leg.audioSelected=true;
@@ -153,12 +155,15 @@ export class DirectWatchSession {
     if (this.closed || this.watchId!==watchId || this.pending?.id!==id) return;
     if (provisional) {
       this.switching=this.pending;
+      // Waiting for another 500 ms sample after one late frame can exhaust the 1 s deadline.
+      this.switching.view.syncVideoDelivery?.();
       return;
     }
     this.switching=null;
     this.active?.view?.close();
     this.active=this.pending;
     this.pending=null;
+    this.active.view?.syncVideoDelivery?.();
     this.active.view?.cancelAudioProbe?.();
     this.active.view?.syncNativeVolume?.();
     if (!this.startedOutput) { this.startedOutput=true; this.playout.start(); }
@@ -193,6 +198,7 @@ export class DirectWatchSession {
     if (!this.watchId) { this.onFailure(error); return; }
     if (leg.failed) return;
     leg.failed=true;
+    leg.view?.syncVideoDelivery?.();
     console.warn('[Direct share]',error.message);
     this.socket.emit('direct-share-end',{id:leg.id},()=>{});
   }
@@ -233,6 +239,7 @@ export class DirectWatchSession {
       const trial=this.switching;
       this.playout.discardAudioLeg(trial.id);
       this.switching=null;
+      trial.view.syncVideoDelivery?.();
       trial.view.cancelAudioProbe?.();
       trial.view.syncNativeVolume?.();
       this.active?.view.syncNativeVolume?.();

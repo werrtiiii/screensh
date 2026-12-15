@@ -41,7 +41,10 @@ export class NativeDirectView {
       if(event.source!==window||event.data?.type!=='screensh-native-direct-port'||event.data.id!==this.id)return;
       if(this.closed||this.port){event.ports[0]?.close();return;}
       const port=this.port=event.ports[0];
-      this.stopVisibility=observeWatchVisibility(this.video,background=>port.postMessage({kind:'background',background}));
+      this.stopVisibility=observeWatchVisibility(this.video,background=>{
+        this.background=background;
+        this.syncVideoDelivery();
+      });
       this.syncNativeVolume();
       port.onmessage=async ({data})=>{
         if(this.closed)return;
@@ -89,6 +92,13 @@ export class NativeDirectView {
       if(this.lastFrame&&Date.now()-this.lastFrame>(this.fromRelay ? 4500 : 8000))this.onFailure(Error('低延迟画面持续停滞'));
     },1000);
     return answer;
+  }
+  syncVideoDelivery() {
+    if (this.closed || !this.port) return;
+    const background=!!this.background && !this.output?.needsTrialVideo?.();
+    if (background===this.sentBackground) return;
+    this.sentBackground=background;
+    this.port.postMessage({kind:'background',background});
   }
   // A provisional switch expires before the next regular one-second stats tick.
   confirmNativeAudio(played) {

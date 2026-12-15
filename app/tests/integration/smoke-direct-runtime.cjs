@@ -59,7 +59,7 @@ async function run(){
         if(event==='direct-share-watch')return {id:'first',watchId:'watch'};
         if(event==='direct-share-relay-ready'){
           window.readyAt=performance.now();
-          player.commit({id,watchId:'watch',provisional:id==='next'});
+          setTimeout(()=>player.commit({id,watchId:'watch',provisional:id==='next'}),10);
         }
         if(event==='direct-share-relay-presented'){
           window.confirmMs=performance.now()-readyAt;
