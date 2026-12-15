@@ -39,7 +39,7 @@ function createUpdateWindow({BrowserWindow,ipcMain,updates,enter,install,quit,ca
   });
   return {send,show:()=>current?.window.show(),open(isManual=false){
     if(current&&alive(current)){current.window.show();return;}
-    const window=new BrowserWindow({width:520,height:380,resizable:false,frame:false,show:false,backgroundColor:'#f3f3f3',title:'ScreenSh 更新',icon:path.join(__dirname,'../assets/branding/icon.png'),webPreferences:{preload:path.join(__dirname,'update-preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true}});
+    const window=new BrowserWindow({width:520,height:380,resizable:false,frame:false,show:false,backgroundColor:'#f3f3f3',title:'Nook 更新',icon:path.join(__dirname,'../assets/branding/icon.png'),webPreferences:{preload:path.join(__dirname,'update-preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true}});
     const context=current={window,manual:isManual,closed:false,busy:false,installing:false};
     window.on('close',event=>{if(context.installing){if(!canQuit())event.preventDefault();}else stop(context);});
     window.on('closed',()=>{if(!context.installing)stop(context);if(current===context)current=null;});

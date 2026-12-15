@@ -1,4 +1,7 @@
 !ifdef VERSION
+  # Change NSIS captions only. Keep PRODUCT_FILENAME and APP_FILENAME for
+  # the executables and install directory used by existing installations.
+  !define /redef PRODUCT_NAME "Nook"
   !include "${__FILEDIR__}\installer-ui.nsh"
 !endif
 
@@ -257,7 +260,7 @@
     FindClose $4
     # Nonrecursive: retain any files that could not be restored.
     RMDir "$3"
-    Abort "Application files are in use. Close ScreenSh and retry; data has been preserved."
+    Abort "Application files are in use. Close Nook and retry; data has been preserved."
   screensh_remove_done:
     FindClose $0
     RMDir /r "$3"

@@ -146,7 +146,7 @@ namespace ScreenSh.Windows
                 if (Relative(Common.S(item, "name")) != Common.S(item, "name") || Common.S(item, "name").Contains("\\"))
                     throw new IOException("Invalid recovery item");
             if (Common.Processes().Any(p => !String.IsNullOrEmpty(Common.S(p, "path")) && Common.Inside(Common.S(p, "path"), job.Root) && !Common.Inside(Common.S(p, "path"), Path.Combine(job.Root, "data"))))
-                throw new IOException("Close ScreenSh before recovery");
+                throw new IOException("Close Nook before recovery");
             Rollback();
             job.Result(Common.Obj("success", true, "restored", true));
         }
@@ -429,11 +429,11 @@ namespace ScreenSh.Windows
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             Application.EnableVisualStyles();
             var job = new UpdateJob(jobFile);
-            var form = new Form { Text = "ScreenSh 更新", ClientSize = new Size(500, 300), StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, Font = new Font("Microsoft YaHei UI", 10) };
+            var form = new Form { Text = "Nook 更新", ClientSize = new Size(500, 300), StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, Font = new Font("Microsoft YaHei UI", 10) };
             bool dark = Common.S(job.Data, "theme") == "dark", busy = true;
             form.BackColor = ColorTranslator.FromHtml(dark ? "#2b2b2b" : "#fbfbfb");
             form.ForeColor = dark ? Color.White : Color.FromArgb(36, 36, 36);
-            var brand = new Label { Text = "ScreenSh", Location = new Point(30, 22), AutoSize = true, ForeColor = Color.FromArgb(71, 158, 245) };
+            var brand = new Label { Text = "Nook", Location = new Point(30, 22), AutoSize = true, ForeColor = Color.FromArgb(71, 158, 245) };
             var heading = new Label { Text = "正在应用更新", Location = new Point(28, 62), Size = new Size(445, 38), Font = new Font(form.Font.FontFamily, 17) };
             var detail = new Label { Text = "正在等待主程序安全退出…", Location = new Point(30, 113), Size = new Size(440, 65) };
             var bar = new ProgressBar { Location = new Point(30, 190), Size = new Size(440, 6), Style = ProgressBarStyle.Marquee };

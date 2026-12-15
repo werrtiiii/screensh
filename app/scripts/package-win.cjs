@@ -94,7 +94,7 @@ if (!/<requestedExecutionLevel\b[^>]*level=["']requireAdministrator["']/.test(em
   throw new Error('打包文件缺少管理员权限声明');
 }
 
-fs.writeFileSync(path.join(output, '使用说明.md'), `# ScreenSh Windows 便携版
+fs.writeFileSync(path.join(output, '使用说明.md'), `# Nook Windows 便携版
 
 1. 将整个压缩包解压到本地目录，勿只复制 ScreenSh.exe。
 2. 双击 ScreenSh.exe，在 Windows 权限确认窗口中选择“是”，以便 EasyTier 创建虚拟网卡。

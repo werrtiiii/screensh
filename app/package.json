@@ -124,6 +124,8 @@
       "oneClick": false,
       "perMachine": true,
       "allowToChangeInstallationDirectory": false,
+      "shortcutName": "Nook",
+      "uninstallDisplayName": "Nook ${version}",
       "createDesktopShortcut": true,
       "deleteAppDataOnUninstall": false
     },

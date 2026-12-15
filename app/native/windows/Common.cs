@@ -276,7 +276,7 @@ namespace ScreenSh.Windows
             if (!File.Exists(exe) || !File.Exists(uninstaller))
                 return;
             if (FileVersionInfo.GetVersionInfo(exe).ProductName != "ScreenSh")
-                throw new IOException("Not a ScreenSh installation");
+                throw new IOException("Not a Nook installation");
             StopInstalled(root, Process.GetCurrentProcess().Id, false);
             NoLinks(uninstaller);
             string backup = Path.Combine(root, "data/temp", "legacy-uninstaller-" + Guid.NewGuid() + ".exe");

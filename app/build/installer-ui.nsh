@@ -19,9 +19,9 @@ Var screenshRun
 Var screenshTitleFont
 Var screenshBodyFont
 
-LangString screenshWelcome 1033 "Install ScreenSh"
-LangString screenshWelcome 2052 "安装 ScreenSh"
-LangString screenshWelcome 1028 "安裝 ScreenSh"
+LangString screenshWelcome 1033 "Install Nook"
+LangString screenshWelcome 2052 "安装 Nook"
+LangString screenshWelcome 1028 "安裝 Nook"
 LangString screenshIntro 1033 "Screen sharing and voice, together."
 LangString screenshIntro 2052 "屏幕共享与语音交流，轻松连接。"
 LangString screenshIntro 1028 "螢幕分享與語音交流，輕鬆連線。"
@@ -37,21 +37,21 @@ LangString screenshBrowseText 1028 "瀏覽…"
 LangString screenshInstall 1033 "Install"
 LangString screenshInstall 2052 "开始安装"
 LangString screenshInstall 1028 "開始安裝"
-LangString screenshInstalling 1033 "Installing ScreenSh"
-LangString screenshInstalling 2052 "正在安装 ScreenSh"
-LangString screenshInstalling 1028 "正在安裝 ScreenSh"
-LangString screenshInstallingDetail 1033 "Please wait while ScreenSh is installed."
+LangString screenshInstalling 1033 "Installing Nook"
+LangString screenshInstalling 2052 "正在安装 Nook"
+LangString screenshInstalling 1028 "正在安裝 Nook"
+LangString screenshInstallingDetail 1033 "Please wait while Nook is installed."
 LangString screenshInstallingDetail 2052 "正在写入程序文件，请稍候…"
 LangString screenshInstallingDetail 1028 "正在寫入程式檔案，請稍候…"
 LangString screenshComplete 1033 "You're ready to go"
 LangString screenshComplete 2052 "安装完成"
 LangString screenshComplete 1028 "安裝完成"
-LangString screenshCompleteDetail 1033 "ScreenSh has been installed. Click Finish to close setup."
-LangString screenshCompleteDetail 2052 "ScreenSh 已准备就绪，点击完成退出安装向导。"
-LangString screenshCompleteDetail 1028 "ScreenSh 已準備就緒，點擊完成退出安裝精靈。"
-LangString screenshLaunch 1033 "Launch ScreenSh"
-LangString screenshLaunch 2052 "立即启动 ScreenSh"
-LangString screenshLaunch 1028 "立即啟動 ScreenSh"
+LangString screenshCompleteDetail 1033 "Nook has been installed. Click Finish to close setup."
+LangString screenshCompleteDetail 2052 "Nook 已准备就绪，点击完成退出安装向导。"
+LangString screenshCompleteDetail 1028 "Nook 已準備就緒，點擊完成退出安裝精靈。"
+LangString screenshLaunch 1033 "Launch Nook"
+LangString screenshLaunch 2052 "立即启动 Nook"
+LangString screenshLaunch 1028 "立即啟動 Nook"
 LangString screenshFinish 1033 "Finish"
 LangString screenshFinish 2052 "完成"
 LangString screenshFinish 1028 "完成"
@@ -130,7 +130,7 @@ FunctionEnd
 
 Function ScreenShSetupWelcome
   Call ScreenShSetupResetControls
-  !insertmacro MUI_HEADER_TEXT "ScreenSh" "$(screenshVersionText)"
+  !insertmacro MUI_HEADER_TEXT "Nook" "$(screenshVersionText)"
   nsDialogs::Create 1018
   Pop $screenshPage
   ${If} $screenshPage == error
@@ -213,7 +213,7 @@ FunctionEnd
 
 Function ScreenShSetupFinish
   Call ScreenShSetupResetControls
-  !insertmacro MUI_HEADER_TEXT "ScreenSh" "$(screenshVersionText)"
+  !insertmacro MUI_HEADER_TEXT "Nook" "$(screenshVersionText)"
   nsDialogs::Create 1018
   Pop $screenshPage
   ${NSD_CreateLabel} 12u 12u 275u 30u "$(screenshComplete)"

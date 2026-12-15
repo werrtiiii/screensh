@@ -403,7 +403,8 @@ namespace ScreenSh.Windows
                 return search.Get().Cast<ManagementObject>().ToList();
         }
         // electron-builder's per-machine NSIS key for com.screensh.app.
-        const string UninstallKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\0dceff48-137b-5d0c-89c8-5c11b0ac8620";
+        const string InstallId = "0dceff48-137b-5d0c-89c8-5c11b0ac8620";
+        const string UninstallKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\" + InstallId;
         internal static void SyncInstalledVersion(string version)
         {
             string root = Path.GetDirectoryName(Path.GetDirectoryName(Common.Self));
@@ -411,17 +412,47 @@ namespace ScreenSh.Windows
             if (!File.Exists(exe) || !File.Exists(Path.Combine(root, "Uninstall ScreenSh.exe"))) return;
             var info = FileVersionInfo.GetVersionInfo(exe);
             if (info.ProductName != "ScreenSh" || version != String.Format("{0}.{1}.{2}", info.ProductMajorPart, info.ProductMinorPart, info.ProductBuildPart))
-                throw new IOException("Installed ScreenSh version does not match");
+                throw new IOException("Installed Nook version does not match");
             using (var key = Registry.LocalMachine.OpenSubKey(UninstallKey, true))
-                if (key != null) UpdateUninstallEntry(key, root, version);
+                if (key == null || !UpdateUninstallEntry(key, root, version)) return;
+            // Block and ZIP updates bypass NSIS's shortcut rename. Keep the old
+            // uninstaller in sync: it reads ShortcutName when removing links.
+            using (var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\" + InstallId, true))
+                if (key != null) MigrateShortcuts(key, root,
+                    Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms),
+                    Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory));
         }
-        internal static void UpdateUninstallEntry(RegistryKey key, string root, string version)
+        internal static bool UpdateUninstallEntry(RegistryKey key, string root, string version)
         {
             string command = Common.Quote(Path.Combine(root, "Uninstall ScreenSh.exe")) + " /allusers";
-            if (!Common.CI.Equals(command, key.GetValue("UninstallString") as string)) return;
-            string name = "ScreenSh " + version;
+            if (!Common.CI.Equals(command, key.GetValue("UninstallString") as string)) return false;
+            string name = "Nook " + version;
             if (key.GetValue("DisplayName") as string != name) key.SetValue("DisplayName", name);
             if (key.GetValue("DisplayVersion") as string != version) key.SetValue("DisplayVersion", version);
+            return true;
+        }
+        internal static void MigrateShortcuts(RegistryKey key, string root, params string[] folders)
+        {
+            if (!Common.CI.Equals(root, key.GetValue("InstallLocation") as string)) return;
+            string oldName = key.GetValue("ShortcutName") as string;
+            if (!String.IsNullOrEmpty(oldName) && oldName != "ScreenSh") return;
+            if (folders.Any(String.IsNullOrEmpty)) return;
+            string exe = Path.Combine(root, "ScreenSh.exe");
+            var links = folders.Select(folder => new {
+                Old = Path.Combine(folder, "ScreenSh.lnk"), New = Path.Combine(folder, "Nook.lnk")
+            }).ToArray();
+            // The uninstaller uses a single name for both locations. Check for
+            // conflicts before moving either link, and never claim a foreign link.
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+            foreach (var link in links)
+                if (File.Exists(link.New) && !Common.CI.Equals(exe, (string)shell.CreateShortcut(link.New).TargetPath)) return;
+            foreach (var link in links)
+            {
+                if (!File.Exists(link.Old) || !Common.CI.Equals(exe, (string)shell.CreateShortcut(link.Old).TargetPath)) continue;
+                if (File.Exists(link.New)) File.Delete(link.Old);
+                else File.Move(link.Old, link.New);
+            }
+            key.SetValue("ShortcutName", "Nook");
         }
         internal static object Ipv6(bool enable)
         {
@@ -488,7 +519,7 @@ namespace ScreenSh.Windows
                 if (!Path.IsPathRooted(exe) || !Path.IsPathRooted(directory))
                     throw new ArgumentException("Startup paths must be absolute");
                 dynamic task = service.NewTask(0);
-                task.RegistrationInfo.Description = "ScreenSh";
+                task.RegistrationInfo.Description = "Nook";
                 task.Principal.UserId = identity.Name;
                 task.Principal.LogonType = 3;
                 task.Principal.RunLevel = 1;

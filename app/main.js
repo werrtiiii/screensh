@@ -23,7 +23,7 @@ function reportStartupError(error){
   const message=error?.message||String(error);let log='';
   try{const directory=path.join(localStoragePaths?.root||app.getPath('userData'),'logs');fs.mkdirSync(directory,{recursive:true});log=path.join(directory,'startup.log');fs.appendFileSync(log,`${new Date().toISOString()} ${String(error?.stack||message).slice(0,6000)}\n`);}
   catch{}
-  console.error('[Startup]',message);require('electron').dialog.showErrorBox('ScreenSh 启动失败',message+(log?'\n\n启动日志：'+log:''));app.exit(1);
+  console.error('[Startup]',message);require('electron').dialog.showErrorBox('Nook 启动失败',message+(log?'\n\n启动日志：'+log:''));app.exit(1);
 }
 if(typeof app.setPath==='function'&&typeof app.getName==='function'){
   try{localStoragePaths=require('./main/local-storage.cjs').configureLocalStorage(app,{developmentDir:__dirname,legacyUpdates:path.join(require('electron-updater/out/AppAdapter').getAppCacheDir(),'screensh-updater')});}
@@ -248,7 +248,7 @@ function createWindow() {
   const windowState=createWindowState({file:path.join(app.getPath('userData'),'window-state.json'),screen});
   const savedWindow=windowState.read();
   const minWidth = savedWindow.bounds.width < MIN_WINDOW_WIDTH ? COMPACT_WINDOW_WIDTH : MIN_WINDOW_WIDTH;
-  mainWindow = new BrowserWindow({ ...savedWindow.bounds, minWidth, minHeight: MIN_WINDOW_HEIGHT, frame: false,
+  mainWindow = new BrowserWindow({ ...savedWindow.bounds, title: 'Nook', minWidth, minHeight: MIN_WINDOW_HEIGHT, frame: false,
     backgroundColor: nativeGlass ? '#00000000' : '#f6f7f9',
     ...(nativeGlass ? { backgroundMaterial: 'acrylic' } : {}),
     icon: path.join(__dirname, 'assets/branding/icon.png'),

@@ -102,7 +102,7 @@ namespace ScreenSh.Windows
             if (installed.Length == 0) return "";
             foreach (string previous in installed)
             {
-                if (previous == Path.GetPathRoot(previous).TrimEnd('\\') || FileVersionInfo.GetVersionInfo(Path.Combine(previous, "ScreenSh.exe")).ProductName != "ScreenSh") throw new IOException("Not a ScreenSh installation");
+                if (previous == Path.GetPathRoot(previous).TrimEnd('\\') || FileVersionInfo.GetVersionInfo(Path.Combine(previous, "ScreenSh.exe")).ProductName != "ScreenSh") throw new IOException("Not a Nook installation");
                 if (roots.Any(other => !Common.CI.Equals(previous, other) && (Common.Inside(previous, other) || Common.Inside(other, previous)))) throw new IOException("Setup directories must not overlap");
                 Common.NoLinks(previous); Common.StopInstalled(previous, pid, false);
             }
