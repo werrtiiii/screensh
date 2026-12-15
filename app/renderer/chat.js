@@ -18,6 +18,7 @@ const emojiGroups = [
 ];
 
 const sizeLabel=bytes=>bytes>=1048576?(bytes/1048576).toFixed(1)+' MB':Math.ceil(bytes/1024)+' KB';
+const chatClock=new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
 const localDay=date=>date.getFullYear()+'-'+String(date.getMonth()+1).padStart(2,'0')+'-'+String(date.getDate()).padStart(2,'0');
 function confirmClear(text) {
   return new Promise(resolve=>{
@@ -34,6 +35,7 @@ export function initChat({state,getSocket,requestServer}) {
   new ResizeObserver(()=>{if(context)layout();}).observe(topbar);
   let context=null,connection=null,generation=0,historyRevision=0,epoch=null,loading=false,hasMore=false,localHasMore=false,draft=[],pendingSend=null,cacheFailed=false,settingsDirty=false;
   let selectionQueue=Promise.resolve();
+  const ordered=[];
   const messages=new Map(),nodes=new Map(),urls=new Map(),recalled=new Set(),avatars=new Map();
   let activeUpload=null;
   let serverMaxAttachments=1,serverLimit=512,chatHeight=Number(localStorage.getItem('chatPanelHeight'))||0;
@@ -170,7 +172,7 @@ export function initChat({state,getSocket,requestServer}) {
   input.addEventListener('input',sizeInput);
   function status(text){$('#chatStatus').textContent=text;}
   function releaseMedia(id){for(const [key,url] of urls)if(key===id||key.startsWith(id+':')){URL.revokeObjectURL(url);urls.delete(key);}}
-  function clearView(){unseenMessages.clear();jumpLatest.hidden=true;activeUpload?.abort();videos.clear();$('#chatCancelUpload').classList.add('hidden');observer.disconnect();document.querySelector('.chat-image-dialog')?.remove();$('#chatSend').disabled=false;for(const url of urls.values())URL.revokeObjectURL(url);urls.clear();messages.clear();nodes.clear();list.replaceChildren();const empty=document.createElement('p');empty.className='chat-empty';empty.textContent='发送第一条消息，开始聊天';list.append(empty);}
+  function clearView(){unseenMessages.clear();jumpLatest.hidden=true;activeUpload?.abort();videos.clear();$('#chatCancelUpload').classList.add('hidden');observer.disconnect();document.querySelector('.chat-image-dialog')?.remove();$('#chatSend').disabled=false;for(const url of urls.values())URL.revokeObjectURL(url);urls.clear();ordered.length=0;messages.clear();nodes.clear();list.replaceChildren();const empty=document.createElement('p');empty.className='chat-empty';empty.textContent='发送第一条消息，开始聊天';list.append(empty);}
   const attachmentViews = new Map();
   function setAttachmentProgress(image, progress, failed = false) {
     image.uploadProgress = progress;
@@ -229,28 +231,56 @@ export function initChat({state,getSocket,requestServer}) {
     modal.innerHTML='<div class="modal-content"><div class="modal-header"><h2>图片</h2><button type="button" class="btn-close" aria-label="关闭">×</button></div><img alt="聊天图片" /><div class="dialog-actions"><a class="btn btn-outline btn-sm" download>保存图片</a></div></div>';
     modal.querySelector('img').src=image.src;const link=modal.querySelector('a');link.href=image.src;link.download=image.alt||'图片';modal.querySelector('button').onclick=()=>modal.remove();modal.onclick=event=>{if(event.target===modal)modal.remove();};document.body.append(modal);
   }
-  function groupMessages(){
-    let previous=null,previousDay=null;
-    for(const node of list.querySelectorAll('.chat-message')){
-      const message=messages.get(node.dataset.messageId),date=new Date(message.time),day=localDay(date);
-      const clock=date.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
-      const grouped=!!message.authorId&&message.authorId===previous?.authorId&&day===previousDay;
-      const compact=grouped,hoverTime=node.querySelector('.chat-message-hover-time');
-      node.querySelector('.chat-message-heading time').textContent=day+' '+clock;
-      hoverTime.textContent=compact?clock:day+'\n'+clock;
-      hoverTime.classList.toggle('has-date',!compact);
-      node.classList.toggle('chat-message-grouped',grouped);
-      previous=message;previousDay=day;
+  function groupAt(index){
+    const row=ordered[index];
+    if(!row)return;
+    const previous=ordered[index-1];
+    const grouped=!!row.authorId&&row.authorId===previous?.authorId&&row.day===previous.day;
+    if(row.grouped===grouped)return;
+    row.grouped=grouped;
+    row.hoverTime.textContent=grouped?row.clock:row.day+'\n'+row.clock;
+    row.hoverTime.classList.toggle('has-date',!grouped);
+    row.node.classList.toggle('chat-message-grouped',grouped);
+  }
+  function insertionIndex(sequence){
+    if(!ordered.length||sequence>=ordered.at(-1).sequence)return ordered.length;
+    let low=0,high=ordered.length;
+    while(low<high){
+      const mid=(low+high)>>>1;
+      if(ordered[mid].sequence<=sequence)low=mid+1;
+      else high=mid;
     }
+    return low;
+  }
+  function scrollAnchor(){
+    const top=list.getBoundingClientRect().top;
+    let low=0,high=ordered.length;
+    while(low<high){
+      const mid=(low+high)>>>1;
+      if(ordered[mid].node.getBoundingClientRect().bottom<=top)low=mid+1;
+      else high=mid;
+    }
+    const node=ordered[low]?.node;
+    const y=node?.getBoundingClientRect().top;
+    return ()=>{if(node?.isConnected)list.scrollTop+=node.getBoundingClientRect().top-y;};
   }
   function render(newMessages) {
-    const bottom=atBottom(),oldHeight=list.scrollHeight,oldFirst=messages.size?Math.min(...[...messages.values()].map(message=>message.sequence)):Infinity;
-    for(const message of newMessages)if(!recalled.has(message.id)&&!messages.has(message.id)) {
-      messages.set(message.id,message);list.querySelector('.chat-empty')?.remove();
+    const bottom=atBottom(),first=ordered[0]?.sequence,last=ordered.at(-1)?.sequence;
+    const incoming=newMessages.filter(m=>!recalled.has(m.id)&&!messages.has(m.id));
+    const prepend=incoming.some(m=>m.sequence<first);
+    const restore=prepend||(!bottom&&incoming.some(m=>m.sequence<last))?scrollAnchor():null;
+    for(const message of incoming)if(!messages.has(message.id)) {
+      if(!messages.size)list.querySelector('.chat-empty')?.remove();
+      messages.set(message.id,message);
       const node=document.createElement('article');node.className='chat-message';node.dataset.messageId=message.id;
       const avatar=document.createElement('span');avatar.className='chat-message-avatar default-avatar';avatar.textContent='👤';
       const main=document.createElement('div');main.className='chat-message-main';const heading=document.createElement('div');heading.className='chat-message-heading';
-      const name=document.createElement('strong');name.textContent=message.name;const date=new Date(message.time),time=document.createElement('time');time.dateTime=date.toISOString();time.title=localDay(date)+' '+date.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});heading.append(name,time);
+      const name=document.createElement('strong');name.textContent=message.name;
+      const date=new Date(message.time),time=document.createElement('time');
+      const day=localDay(date),clock=chatClock.format(date);
+      time.dateTime=date.toISOString();
+      time.textContent=time.title=day+' '+clock;
+      heading.append(name,time);
       const hoverTime=time.cloneNode(true);hoverTime.className='chat-message-hover-time';node.append(hoverTime);
       const content=document.createElement('div');content.className='chat-message-content';content.append(renderChatMarkup(message.text));main.append(heading,content);
       for(const image of content.querySelectorAll('.chat-linked-image'))image.onclick=()=>imageDialog(image);
@@ -265,15 +295,21 @@ export function initChat({state,getSocket,requestServer}) {
         const allowed=context?.myRole==='host'||mine||(rank[context?.myRole]??0)>(rank[target?.role||'member']??0);
         showContextMenu(event,allowed?[{label:'撤回消息',run:async()=>{try{onRecall(await requestServer('chat-recall',{id:message.id}));}catch(error){if(error?.code!=='REQUEST_CANCELLED')toast(error.message,'error');}}}]:[]);};
       node.append(avatar,main);nodes.set(message.id,node);queueMicrotask(()=>void paintAvatar(avatar,message));
+      const {id,authorId,sequence}=message,index=insertionIndex(sequence);
+      list.insertBefore(node,ordered[index]?.node??null);
+      ordered.splice(index,0,{id,authorId,sequence,node,hoverTime,day,clock});
+      groupAt(index);
+      groupAt(index+1);
     }
-    const ordered=[...messages.values()].sort((a,b)=>a.sequence-b.sequence);
-    for(let i=0;i<ordered.length;i++){const node=nodes.get(ordered[i].id);if(list.children[i]!==node)list.insertBefore(node,list.children[i]||null);}
-    groupMessages();
-    const prepend=newMessages.some(message=>message.sequence<oldFirst);
-    if(bottom&&!prepend)list.scrollTop=list.scrollHeight;else if(prepend)list.scrollTop+=list.scrollHeight-oldHeight;
-    // Keep routine live sessions bounded; older history can be paged back in.
-    if(bottom&&!prepend&&messages.size>200)for(const message of ordered.slice(0,ordered.length-200)){videos.remove(message.id);messages.delete(message.id);nodes.get(message.id)?.remove();nodes.delete(message.id);releaseMedia(message.id);hasMore=true;localHasMore=true;}
-    groupMessages();if(bottom&&!prepend)list.scrollTop=list.scrollHeight;
+    if(bottom&&!prepend&&ordered.length>200){
+      for(const {id,node} of ordered.splice(0,ordered.length-200)){
+        videos.remove(id);messages.delete(id);node.remove();nodes.delete(id);releaseMedia(id);
+      }
+      groupAt(0);
+      hasMore=localHasMore=true;
+    }
+    if(bottom&&!prepend)list.scrollTop=list.scrollHeight;
+    else restore?.();
     syncJumpLatest();
     $('#chatLoadOlder').disabled=loading;$('#chatLoadOlder').classList.toggle('hidden',!hasMore);
   }
@@ -285,7 +321,7 @@ export function initChat({state,getSocket,requestServer}) {
   async function loadHistory(older=false) {
     if(!context||loading)return;const token=generation,revision=historyRevision;loading=true;$('#chatLoadOlder').disabled=true;
     try {
-      const before=older&&messages.size?Math.min(...[...messages.values()].map(message=>message.sequence)):undefined;
+      const before=older&&messages.size?ordered[0].sequence:undefined;
       if(older){const stored=await readChatCache(context.serverId,before,40);if(token!==generation||revision!==historyRevision)return;localHasMore=stored.messages.length===40;render(stored.messages);}
       const result=await requestServer('chat-history',{before,limit:40});if(token!==generation||revision!==historyRevision)return;
       for(const id of result.recalled||[])removeMessage(id);await cache(recallChatMessages(context.serverId,result.recalled||[]));
@@ -308,7 +344,23 @@ export function initChat({state,getSocket,requestServer}) {
     void cache(mergeChatCache(context.serverId,context.name,epoch,[]));updateInfo(info);
   };
   const onReset=info=>{historyRevision++;loading=false;epoch=info.epoch;hasMore=localHasMore;$('#chatLoadOlder').disabled=false;$('#chatLoadOlder').classList.toggle('hidden',!hasMore);if(context)void cache(mergeChatCache(context.serverId,context.name,epoch,[]));updateInfo(info);status('');};
-  function removeMessage(id){unseenMessages.delete(id);videos.remove(id);recalled.add(id);messages.delete(id);nodes.get(id)?.remove();nodes.delete(id);groupMessages();for(const dialog of document.querySelectorAll('.chat-image-dialog'))if(dialog.dataset.messageId===id)dialog.remove();releaseMedia(id);if(!messages.size&&!list.querySelector('.chat-empty')){const empty=document.createElement('p');empty.className='chat-empty';empty.textContent='发送第一条消息，开始聊天';list.append(empty);}syncJumpLatest();}
+  function removeMessage(id){
+    unseenMessages.delete(id);videos.remove(id);recalled.add(id);
+    const index=messages.has(id)?ordered.findIndex(row=>row.id===id):-1;
+    if(index>=0){
+      const restore=atBottom()?null:scrollAnchor();
+      ordered.splice(index,1)[0].node.remove();
+      messages.delete(id);nodes.delete(id);groupAt(index);
+      restore?.();
+    }
+    for(const dialog of document.querySelectorAll('.chat-image-dialog'))if(dialog.dataset.messageId===id)dialog.remove();
+    releaseMedia(id);
+    if(!messages.size&&!list.querySelector('.chat-empty')){
+      const empty=document.createElement('p');
+      empty.className='chat-empty';empty.textContent='发送第一条消息，开始聊天';list.append(empty);
+    }
+    syncJumpLatest();
+  }
   const onRecall=event=>{if(!context)return;historyRevision++;loading=false;$('#chatLoadOlder').disabled=false;removeMessage(event.id);void cache(recallChatMessages(context.serverId,[event.id]));};
   function detach(){if(connection){connection.off('chat-message',onMessage);connection.off('chat-trim',onTrim);connection.off('chat-reset',onReset);connection.off('chat-recalled',onRecall);}connection=null;}
   document.addEventListener('chat-context',event=>{

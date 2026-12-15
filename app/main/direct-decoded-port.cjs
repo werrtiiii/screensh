@@ -30,6 +30,16 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
   const maxVideoQueue = openNative ? 3 : MAX_VIDEO_QUEUE;
   const maxVideoInFlight = openNative ? 2 : MAX_VIDEO_IN_FLIGHT;
   const nativeQueueHistory = [];
+  let background=false, nextSample=0;
+  function visibility(hidden) {
+    if (hidden===background) return;
+    background=hidden;
+    nextSample=0;
+    if (background) {
+      clearTimeout(timer);
+      clearVideoQueue();
+    }
+  }
   function release(frame) {
     if (frame.texture) video.releaseTexture(frame.texture.handle);
   }
@@ -150,6 +160,13 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
       port.postMessage({ kind:'reset', generation:formatGeneration });
     }
     frameFormat = signature;
+    // Keep real frames flowing for startup, network feedback and stall detection.
+    // Drop before queueing, structured clone or importing shared GPU handles.
+    if (background) {
+      const now=Date.now();
+      if (now<nextSample) { release(frame); dropped++; return; }
+      nextSample=now+500;
+    }
     const due = openNative ? Date.now() : frame.timestampUs / 1000 + bridgeDelay;
     videoQueue.push({ ...frame, sourceUs:Number.isFinite(frame.sourceUs) ? frame.sourceUs : sourceTime(videoTimes,frame.timestampUs), decodedAtMs:frame.decodedAtMs || Date.now(), queuedAtMs:performance.now(), kind:'video', generation:formatGeneration, sequence:++sequence, due });
     videoQueue.sort((a,b) => a.due - b.due || a.sequence - b.sequence);
@@ -217,6 +234,7 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
     if (closed) return;
     if (data === 'video') acknowledgeVideo();
     else if (data === 'audio') pendingAudio = Math.max(0, pendingAudio-1);
+    else if (data?.kind==='background') visibility(data.background===true);
     else if (data === 'stats') {
       if (openNative) video.stats();
       else publishStats();
@@ -238,7 +256,7 @@ function createDirectDecodedPort(port, offer, requestKeyframe, onFailure, sendTe
       closed = true;
       clearTimeout(timer);
       receiver?.close();
-      videoQueue.length = 0;
+      clearVideoQueue();
       video.close();
       audio?.close();
       port.close();

@@ -22,9 +22,16 @@ sharedTexture?.setSharedTextureReceiver(async ({ importedSharedTexture }, id, ge
     window.postMessage({type:'screensh-native-direct-texture',id,generation,due,decodedAtMs,sourceUs,frame},'*',[frame]);
   } finally { frame?.close(); importedSharedTexture.release(); }
 });
+let windowState;
+ipcRenderer.on('window-state', (_event, state) => { windowState = state; });
 contextBridge.exposeInMainWorld('electronAPI', {
   nativeTitlebarGlass: process.argv.includes('--screensh-native-glass'),
-  onWindowState: callback => { const handler = (_event, state) => callback(state); ipcRenderer.on('window-state', handler); return () => ipcRenderer.removeListener('window-state', handler); },
+  onWindowState: callback => {
+    if (windowState) callback(windowState);
+    const handler = (_event, state) => callback(state);
+    ipcRenderer.on('window-state', handler);
+    return () => ipcRenderer.removeListener('window-state', handler);
+  },
   confirmStartup:()=>invoke('confirm-startup'),
   openWebLink: url => invoke('open-web-link',url),
   downloadChatFile: url => invoke('download-chat-file',url),

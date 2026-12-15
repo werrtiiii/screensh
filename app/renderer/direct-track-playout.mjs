@@ -6,6 +6,7 @@ export async function createDirectTrackPlayout(video, { audioEnabled, onFrame, o
   let clock, output, volume, callback, closed = false, timestamp = 0;
   const stats = { displayed:0, dropped:0, audio:null, decodeToPresentMs:null };
   const frameTimes = new Map();
+  const pendingAudio = [];
   const presentDelays = [];
   const tracing = globalThis.localStorage?.getItem('screenshTrace') === '1';
   const updateVolume = () => { if (volume) volume.gain.value = video.muted ? 0 : video.volume; };
@@ -17,14 +18,25 @@ export async function createDirectTrackPlayout(video, { audioEnabled, onFrame, o
     if (video.srcObject === stream) video.srcObject = null;
     track.stop();
     void writer.abort().catch(() => {});
-    output?.disconnect();
+    pendingAudio.length = 0;
+    if (output) {
+      output.port.onmessage = null;
+      output.disconnect();
+    }
     void clock?.close().catch(() => {});
   }
   const stream = new MediaStream([track]);
-  try {
-    if (audioEnabled) {
+  function postAudio({ data, width:samples, height:channels, due }, leg) {
+    const left = new Float32Array(data.buffer, data.byteOffset, samples);
+    const right = channels === 1 ? left : new Float32Array(data.buffer, data.byteOffset + samples*4, samples);
+    output.port.postMessage({ due, left, right, leg }, [data.buffer]);
+  }
+  // WASAPI never sends PCM. Only a fallback receiver needs this worklet.
+  async function openAudio() {
+    try {
       clock = new AudioContext({ latencyHint:'interactive', sampleRate:48000 });
       await clock.audioWorklet.addModule(new URL('./direct-playout-audio.js', import.meta.url).href);
+      if (closed) return;
       output = new AudioWorkletNode(clock, 'screensh-direct-playout', {
         numberOfInputs:0, numberOfOutputs:1, outputChannelCount:[2],
       });
@@ -36,8 +48,13 @@ export async function createDirectTrackPlayout(video, { audioEnabled, onFrame, o
       };
       updateVolume();
       video.addEventListener('volumechange', updateVolume);
+      for (const {unit,leg} of pendingAudio) postAudio(unit,leg);
+      pendingAudio.length = 0;
+      await clock.resume();
+    } catch (error) {
+      if (!closed) { close(); onFailure?.(error); }
     }
-  } catch (error) { close(); throw error; }
+  }
 
   function presented(_time, info) {
     if (closed) return;
@@ -99,13 +116,19 @@ export async function createDirectTrackPlayout(video, { audioEnabled, onFrame, o
       try { await writer.write(timed); }
       finally { timed.close(); }
     },
-    audio({ data, width:samples, height:channels, due }, leg) {
-      if (!output || closed) return;
-      const left = new Float32Array(data.buffer, data.byteOffset, samples);
-      const right = channels === 1 ? left : new Float32Array(data.buffer, data.byteOffset + samples*4, samples);
-      output.port.postMessage({ due, left, right, leg }, [data.buffer]);
+    audio(unit, leg) {
+      if (!audioEnabled || closed) return;
+      if (output) return postAudio(unit,leg);
+      if (pendingAudio.length>=32) pendingAudio.shift();
+      pendingAudio.push({unit,leg});
+      if (!clock) void openAudio();
     },
-    discardAudioLeg(leg) { output?.port.postMessage({discardLeg:leg}); },
+    discardAudioLeg(leg) {
+      for (let i=pendingAudio.length-1;i>=0;i--) {
+        if (pendingAudio[i].leg===leg) pendingAudio.splice(i,1);
+      }
+      output?.port.postMessage({discardLeg:leg});
+    },
     resumeAudio() { void clock?.resume().catch(onFailure); },
     stats: () => stats,
     close,

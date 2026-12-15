@@ -1,3 +1,4 @@
+import { observeWatchVisibility } from './live-playback.mjs';
 import { createDirectTrackPlayout } from './direct-track-playout.mjs';
 
 export class LocalScenePreview {
@@ -32,11 +33,14 @@ export class LocalScenePreview {
     });
     if (this.closed) { playout.close(); return; }
     this.playout = playout;
+    let background = false;
+    this.stopVisibility = observeWatchVisibility(this.video, value => { background = value; });
     this.onMessage = event => {
       const data = event.data;
       if (event.source !== window || data?.type !== 'screensh-native-direct-texture' ||
         data.id !== this.id || !(data.frame instanceof VideoFrame)) return;
       this.lastFrame = performance.now();
+      if (background && this.startedAt) { data.frame.close(); return; }
       void playout.gpu(data.frame, data.due).catch(fail).finally(() => data.frame.close());
     };
     window.addEventListener('message', this.onMessage);
@@ -55,6 +59,7 @@ export class LocalScenePreview {
     this.closed = true;
     clearInterval(this.timer);
     if (this.onMessage) window.removeEventListener('message', this.onMessage);
+    this.stopVisibility?.();
     this.unsubscribe?.();
     this.playout?.close();
     void window.electronAPI.closeLocalScenePreview(this.id).catch(console.error);

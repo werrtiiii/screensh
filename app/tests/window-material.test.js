@@ -30,3 +30,23 @@ test('unsupported systems still publish window state without invoking Windows AP
   const controller = attachWindowMaterial(win, { nativeGlass: false, repair: () => assert.fail('native repair on unsupported system') });
   await controller.refresh(); win.emit('closed');
 });
+
+test('window state distinguishes hide and minimize from loss of focus',async()=>{
+  let visible=true,minimized=false;
+  const states=[];
+  const win=Object.assign(new EventEmitter(),{
+    isDestroyed:()=>false,isMaximized:()=>false,isFullScreen:()=>false,
+    isVisible:()=>visible,isMinimized:()=>minimized,
+    webContents:Object.assign(new EventEmitter(),{send:(_,state)=>states.push(state.background)}),
+  });
+  const material=attachWindowMaterial(win);
+  await material.refresh();
+  win.emit('blur');
+  visible=false;win.emit('hide');
+  visible=true;win.emit('show');
+  minimized=true;win.emit('minimize');
+  minimized=false;win.emit('restore');
+  await material.dispose();
+  win.emit('hide');
+  assert.deepEqual(states,[false,true,false,true,false]);
+});

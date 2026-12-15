@@ -122,13 +122,13 @@ const tunnelForwarder=require('./main/tunnel-forwarder.cjs').createTunnelForward
 const {createNativeDirectWatch,canUseNativeDirectRelay}=require('./main/native-direct-watch.cjs');
 const nativeDirectWatch=createNativeDirectWatch({utilityProcess,MessageChannelMain,forwarder:tunnelForwarder,readRoutes:()=>memberRoutes.read()});
 ipcMain.handle('can-use-native-direct-relay',()=>canUseNativeDirectRelay());
-ipcMain.handle('open-native-direct-watch',(event,{id,sdp,host,relayTransport,fromRelay}={})=>{
+ipcMain.handle('open-native-direct-watch',(event,{id,sdp,host,relayTransport,fromRelay,initialGain}={})=>{
   requireMainWindow(event);
   const {isPrivateVirtualIp}=require('./main/virtual-address.cjs');
   const local=host==='127.0.0.1'&&directOutputs?.isLocal(id);
   if(process.platform!=='win32'||runtimeLeave||quitting||!virtualIp||(!local&&!isPrivateVirtualIp(host))||
     typeof id!=='string'||!(/^[a-f0-9-]{36}$/i.test(id))||typeof sdp!=='string'||sdp.length>65536)throw Error('原生直连不可用');
-  return nativeDirectWatch.open({id,sdp,host,virtualIp:local?host:virtualIp,noTun:!local&&!!easytierRpc?.noTun,sender:event.sender,relayTransport:!local&&relayTransport===true,fromRelay:fromRelay===true});
+  return nativeDirectWatch.open({id,sdp,host,initialGain:Number.isFinite(initialGain)?initialGain:0,virtualIp:local?host:virtualIp,noTun:!local&&!!easytierRpc?.noTun,sender:event.sender,relayTransport:!local&&relayTransport===true,fromRelay:fromRelay===true});
 });
 const directMediaId=id=>typeof id==='string' && /^[a-f0-9-]{36}$/i.test(id);
 ipcMain.handle('open-native-direct-relay',(event,{id,upstream,host}={})=>{

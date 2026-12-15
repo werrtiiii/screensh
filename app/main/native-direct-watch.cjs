@@ -21,34 +21,13 @@ function validateDirectOffer(offer) {
 
 function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder, readRoutes }) {
   const watches=new Map(), relays=new Map();
-  let tunnelModules, standby, standbyExpiry;
+  let tunnelModules;
   function spawnReceiver() {
     const trace=process.env.SCREENSH_TRACE==='1';
     const child=utilityProcess.fork(path.join(__dirname,'direct-watch-worker.cjs'),[],{
       serviceName:'ScreenSh Direct Receiver', ...(trace ? {stdio:['ignore','inherit','pipe']} : {}),
     });
     if (trace) child.stderr?.on('data',data=>process.stderr.write(data));
-    return child;
-  }
-  function closeStandby() {
-    clearTimeout(standbyExpiry);
-    const child=standby;
-    standby=null;
-    child?.kill();
-  }
-  function prepareStandby() {
-    if (standby || watches.size!==1) return;
-    try {
-      const child=standby=spawnReceiver();
-      child.once('exit',()=>{ if (standby===child) standby=null; });
-      clearTimeout(standbyExpiry);standbyExpiry=setTimeout(closeStandby,60000).unref();
-    } catch {}
-  }
-  function takeReceiver(relayTransport) {
-    if (!relayTransport || !standby) return spawnReceiver();
-    clearTimeout(standbyExpiry);
-    const child=standby;
-    standby=null;
     return child;
   }
   const imports=()=>tunnelModules??=Promise.all([import('../renderer/media-tunnel.mjs'),import('../renderer/direct-share-receiver.mjs')]);
@@ -80,23 +59,21 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
     if (message && !entry.sender.isDestroyed()) entry.sender.send('native-direct-relay-ended',{id,message});
   }
   function close(id) {
-    if (id===undefined) { for (const key of watches.keys()) close(key); closeStandby(); return; }
+    if (id===undefined) { for (const key of watches.keys()) close(key); return; }
     const session=watches.get(id);
     if (!session) return;
     watches.delete(id);
     for (const [key,entry] of relays) if (entry.session===session) closeRelay(key,'上游直连已中断');
     session.abort.abort();
-    if(session.child){
+    if(session.child&&!session.exited){
       try{session.child.postMessage('stop');}catch{}
       const timer=setTimeout(()=>session.child.kill(),1000);timer.unref();
       session.child.once('exit',()=>clearTimeout(timer));
     }
     void session.tunnel?.close();
-    if (!watches.size && standby) standbyExpiry=setTimeout(closeStandby,16000).unref();
-    else if ([...watches.values()].some(watch=>watch.relayTransport && watch.ready)) prepareStandby();
   }
   return {
-    async open({id,sdp,host,virtualIp,noTun,sender,relayTransport,fromRelay}) {
+    async open({id,sdp,host,virtualIp,noTun,sender,relayTransport,fromRelay,initialGain}) {
       if (watches.has(id) || watches.size>=2) throw Error('直连会话正在使用');
       // Reject unsupported SDP before opening a native transport.
       validateDirectOffer(sdp);
@@ -108,6 +85,9 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
       watches.set(id,session);
       const signal=session.abort.signal;
       try{
+        // A second offer is the demand signal. Overlap startup with tunnel setup.
+        const child=session.child=spawnReceiver();
+        child.once('exit',()=>{session.exited=true;});
         const [{createMediaTunnel},{advertiseDirectShare}]=await imports();
         signal.throwIfAborted();
         const tunnel=session.tunnel=makeTunnel(createMediaTunnel,host,noTun);
@@ -117,7 +97,8 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
         const bridge=textureMod.createDirectTextureBridge(sender);
         const gpuId=bridge ? await textureMod.getActiveGpuAdapterId() : '';
         signal.throwIfAborted();
-        const child=session.child=takeReceiver(relayTransport);
+
+        if (session.exited) throw Error('原生接收进程已退出');
         const {port1,port2}=new MessageChannelMain();
         const answer=await new Promise((resolve,reject)=>{
           function finish(error,value){
@@ -164,7 +145,7 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
             else fail(data.message);
           });
           child.once('exit',()=>fail('原生接收进程已退出'));
-          try{child.postMessage({offer:offer.sdp,loopback:host==='127.0.0.1',gpu:!!bridge,gpuId,relayTransport,fromRelay},[port1]);}
+          try{child.postMessage({offer:offer.sdp,initialGain,loopback:host==='127.0.0.1',gpu:!!bridge,gpuId,relayTransport,fromRelay},[port1]);}
           catch(error){finish(error);}
         }).catch(error=>{port2.close();throw error;});
         try{
@@ -173,7 +154,6 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
           if(session.startupError)throw session.startupError;
           sender.postMessage('native-direct-port',id,[port2]);
           session.ready=true;
-          if (relayTransport) prepareStandby();
           return advertised;
         }catch(error){port2.close();throw error;}
       }catch(error){if(watches.get(id)===session)close(id);throw error;}

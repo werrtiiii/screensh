@@ -26,3 +26,33 @@ test('diagnostics only read fresh passive snapshots and never start or reset cap
     const previous=obs.lastStats;worker.emit('message',{event:'stats',stats:{encoder:'stale'}});assert.equal(obs.lastStats,previous);
   }finally{await obs.shutdown();}
 });
+
+test('failed probes reap only after the last request and never during preview or streaming',async()=>{
+  const obs=runtime('probe-error');
+  Object.assign(obs.options,{idleMs:30,sourceTimeoutMs:2000});
+  const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  try{
+    const slow=obs.checkVideoEncoder('slow');
+    await assert.rejects(obs.sources([]),/probe failed/);
+    assert.equal(await slow,true);
+    await obs.startPreview('preview',{});
+    await assert.rejects(obs.checkVideoEncoder('bad'),/probe failed/);
+    await delay(80);
+    assert.ok(obs.worker);
+    obs.options.sourceTimeoutMs=40;
+    await assert.rejects(obs.checkVideoEncoder('slow'),/超时/);
+    assert.equal(obs.preview,'preview');
+    obs.options.sourceTimeoutMs=2000;
+    await obs.stopPreview('preview');
+    await obs.start({});
+    await assert.rejects(obs.sources([]),/probe failed/);
+    await delay(80);
+    assert.ok(obs.streaming);
+    await obs.stopAndWait();
+    for(const probe of [()=>obs.sources([]),()=>obs.checkVideoEncoder('bad')]){
+      await assert.rejects(probe(),/probe failed/);
+      await delay(250);
+      assert.equal(!!obs.worker,false);
+    }
+  }finally{await obs.shutdown();}
+});

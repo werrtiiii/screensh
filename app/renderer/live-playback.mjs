@@ -31,6 +31,31 @@ export function attachWatchPresentation(video, status) {
 }
 
 // Live viewing always follows the current stream; only leaving stops playback.
+// backgroundThrottling is off, so document.hidden may stay false in the tray.
+export function observeWatchVisibility(video, notify) {
+  let background = false, pip = globalThis.document?.pictureInPictureElement === video;
+  function update(event) {
+    if (event?.type === 'enterpictureinpicture') pip = true;
+    if (event?.type === 'leavepictureinpicture') pip = false;
+    const reduced = background && !pip;
+    if (notify) return notify(reduced);
+    // WHEP owns only received tracks. Leave audio and the peer connection running.
+    for (const track of video.srcObject?.getTracks() ?? []) {
+      if (track.kind === 'video') track.enabled = !reduced;
+    }
+  }
+  const unsubscribe = window.electronAPI?.onWindowState?.(state => {
+    background = state.background === true;
+    update();
+  });
+  const events = ['enterpictureinpicture', 'leavepictureinpicture', 'loadedmetadata'];
+  for (const name of events) video.addEventListener(name, update);
+  return () => {
+    unsubscribe?.();
+    for (const name of events) video.removeEventListener(name, update);
+  };
+}
+
 export function attachLivePlayback(video, { onPlaybackBlocked = () => {}, onFullscreenError = () => {}, getNativeTime, audioEnabled = true, actions = [] } = {}) {
   let disposed = false, pending = false, blocked = false;
   video.setAttribute('aria-label', '直播画面');
@@ -120,9 +145,11 @@ export function attachLivePlayback(video, { onPlaybackBlocked = () => {}, onFull
   video.addEventListener('pause', resume);
   video.addEventListener('click', resume);
   video.addEventListener('keydown', keydown);
+  const stopVisibility = getNativeTime ? null : observeWatchVisibility(video);
   const timeTimer=getNativeTime?setInterval(syncTime,1000):null;
   return () => {
     disposed = true;
+    stopVisibility?.();
     clearInterval(timeTimer);
     video.removeEventListener('pause', resume);
     video.removeEventListener('click', resume);

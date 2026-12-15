@@ -9,7 +9,7 @@ import { voiceIcon } from './voice-icons.mjs';
 import { createMediaTunnel } from './media-tunnel.mjs';
 
 const voice = { enabled: false, busy: false, muted: localStorage.getItem('voiceMuted') === 'true', deafened: localStorage.getItem('voiceDeafened') === 'true', testing: false, channel: null };
-const peers = new Map(), levels = new Map(), volumes = new Map();
+const peers = new Map(), levels = new Set(), volumes = new Map();
 const blockedSpeakers = new Set();
 let announcedSpeaking = null;
 let capturePending, captureController;
@@ -49,8 +49,12 @@ function onlyVirtualSDP(description, ip) {
   return { type: description.type, sdp: allowOpusStereo(description.sdp.split('\r\n').filter(line => !line.startsWith('a=candidate:') || candidateAllowed(line.slice(2), ip)).join('\r\n')) };
 }
 function speaking(id, active) {
-  levels.set(id, active);
-  for (const card of document.querySelectorAll('.user-card')) if (card.dataset.userId === id) card.classList.toggle('is-speaking', active);
+  active = !!active;
+  if (levels.has(id) !== active) {
+    if (active) levels.add(id);
+    else levels.delete(id);
+    document.getElementById('voice-card-'+id)?.classList.toggle('is-speaking', active);
+  }
   if (id === socket?.id && socket?.connected && voice.enabled) {
     const key = `${id}:${state.channelId}:${active}`;
     if (announcedSpeaking !== key) { announcedSpeaking = key; socket.emit('voice-activity', { speaking: !!active }); }
@@ -58,9 +62,9 @@ function speaking(id, active) {
 }
 export function receiveVoiceActivity({ from, speaking: active }) {
   const user = state.serverUsers.find(u => u.socketId === from && u.channelId === state.channelId);
-  if (!user || typeof active !== 'boolean') return;
-  user.voiceSpeaking = active && !!user.voiceEnabled && !user.voiceMuted && (!user.microphoneMuted || user.accompanimentActive);
-  speaking(from, user.voiceSpeaking);
+  if (!state.channelId || state.leaving || !user || typeof active !== 'boolean') return;
+  user.voiceSpeaking = active && !!user.voiceEnabled && !user.voiceMuted && (!user.microphoneMuted || !!user.accompanimentActive);
+  syncRemoteActivity(user);
 }
 function meter(stream, id, allowed, audioContext = context, isTest = false) {
   const input = audioContext.createMediaStreamSource(stream), analyser = audioContext.createAnalyser(); analyser.fftSize = 512; input.connect(analyser);
@@ -171,18 +175,22 @@ function updateOutgoing() {
 }
 async function signal(id, data) { await requestServer('voice-signal', { to: id, data }); }
 const remoteSamplers = new Set(); let remoteTimer = null;
+function syncRemoteActivity(user) {
+  const id = user.socketId, peer = peers.get(id);
+  if (typeof user.voiceSpeaking === 'boolean' || !user.voiceEnabled) {
+    peer?.disposeMeter?.();
+    if (peer) peer.disposeMeter = null;
+    speaking(id, user.voiceEnabled && !user.voiceMuted && (!user.microphoneMuted || user.accompanimentActive) && user.voiceSpeaking);
+  } else if (peer?.audio.srcObject) {
+    peer.disposeMeter ??= remoteMeter(peer, id);
+  }
+}
 function remoteMeter(peer, id) {
   let disposed = false, pending = false, previous, last = 0;
   const sample = async () => {
     if (disposed || pending || document.hidden) return;
-    if (typeof state.serverUsers.find(u => u.socketId === id)?.voiceSpeaking === 'boolean') { const u = state.serverUsers.find(u => u.socketId === id); speaking(id, !!u.voiceEnabled && !u.voiceMuted && u.voiceSpeaking); return; }
     pending = true;
     try {
-      const user = state.serverUsers.find(u => u.socketId === id);
-      if (typeof user?.voiceSpeaking === 'boolean') {
-        speaking(id, !!user.voiceEnabled && !user.voiceMuted && user.voiceSpeaking);
-        return;
-      }
       const stats = await peer.pc.getStats();
       if (disposed || peers.get(id) !== peer) return;
       const audio = [...stats.values()].find(s => s.type === 'inbound-rtp' && (s.kind === 'audio' || s.mediaType === 'audio') && !s.isRemote);
@@ -205,7 +213,7 @@ function remoteMeter(peer, id) {
   remoteSamplers.add(sample);
   if (!remoteTimer) remoteTimer = setInterval(() => { for (const fn of remoteSamplers) void fn(); }, 100);
   void sample();
-  return () => { disposed = true; remoteSamplers.delete(sample); if (!remoteSamplers.size) { clearInterval(remoteTimer); remoteTimer = null; } speaking(id, false); };
+  return () => { disposed = true; remoteSamplers.delete(sample); if (!remoteSamplers.size) { clearInterval(remoteTimer); remoteTimer = null; } };
 }
 function ensurePeer(user) {
   if (peers.has(user.socketId)) return peers.get(user.socketId);
@@ -222,7 +230,9 @@ function ensurePeer(user) {
     const stream = new MediaStream([event.track]); audio.srcObject = stream;
     // Read the received WebRTC audio level directly. A second Web Audio
     // consumer of a remote track can remain silent while playback is audible.
-    peer.disposeMeter?.(); peer.disposeMeter = remoteMeter(peer, user.socketId);
+    peer.disposeMeter?.(); peer.disposeMeter = null;
+    const current = state.serverUsers.find(u => u.socketId === user.socketId && u.channelId === state.channelId);
+    if (current) syncRemoteActivity(current);
     try {
       await route(audio);
       if (peers.get(user.socketId) !== peer) return;
@@ -294,7 +304,13 @@ export function syncVoice() {
   if ((voice.enabled || voice.busy) && voice.channel && (voice.channel !== state.channelId || !state.roomId)) { void stopVoice().then(syncVoice); return; }
   applyMute();
   for (const peer of peers.values()) void applyPeerBitrate(peer).catch(error => { if ([...peers.values()].includes(peer)) announce(error); });
-  for (const user of state.serverUsers) if (user.socketId !== socket?.id && user.channelId === state.channelId && typeof user.voiceSpeaking === 'boolean') speaking(user.socketId, !!user.voiceEnabled && !user.voiceMuted && user.voiceSpeaking);
+  const members = new Set();
+  for (const user of state.serverUsers) {
+    if (!state.channelId || user.channelId !== state.channelId) continue;
+    members.add(user.socketId);
+    if (user.socketId !== socket?.id) syncRemoteActivity(user);
+  }
+  for (const id of levels) if (!members.has(id)) speaking(id, false);
   if (voice.enabled && outgoing) {
     const users = state.serverUsers.filter(u => u.socketId !== socket?.id && u.channelId === state.channelId && u.voiceEnabled);
     for (const id of peers.keys()) if (!users.some(u => u.socketId === id)) closePeer(id);
@@ -376,6 +392,8 @@ function stopMicrophoneTest({ keepCapture = false } = {}) {
   return testCleanup;
 }
 export function stopVoice({ keepTest = false, releaseCapture = false } = {}) {
+  for (const id of levels) document.getElementById('voice-card-'+id)?.classList.remove('is-speaking');
+  levels.clear();
   const stoppingAccompaniment = window.channelAccompaniment?.stop();
   const stoppingTest = keepTest ? Promise.resolve() : stopMicrophoneTest();
   if (cleanup) return Promise.all([cleanup, stoppingTest, stoppingAccompaniment]);
@@ -452,7 +470,8 @@ function paintSpeakerButton(button, user) {
   button.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4L6 8H3v8h3l5 4V4Z"/><path d="M15 8a6 6 0 0 1 0 8M18 5a10 10 0 0 1 0 14"/>${blocked ? '<path d="M2 2l20 20"/>' : ''}</svg>`;
 }
 function decorateVoiceCard(card, user, isMe, openVoiceSettings) {
-  card.dataset.userId = user.socketId; card.classList.toggle('is-speaking', !!levels.get(user.socketId));
+  card.id = 'voice-card-'+user.socketId;
+  card.dataset.userId = user.socketId; card.classList.toggle('is-speaking', levels.has(user.socketId));
   const row = document.createElement('div'); row.className = 'card-voice-row'; card.append(row);
   if (isMe) {
     const wrap = document.createElement('div'); wrap.className = 'microphone-control'; row.append(wrap);

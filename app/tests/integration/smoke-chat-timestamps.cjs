@@ -4,8 +4,9 @@ const {createSignalingServer}=require('../../../server/server');
 const root=path.resolve(__dirname,'../..');
 app.disableHardwareAcceleration();app.setPath('userData',path.join(root,'.runtime-probe','chat-times-'+process.pid));
 app.on('window-all-closed',()=>{});
-for(const [name,value] of Object.entries({'get-hardware-acceleration':false,'get-login-startup':false,'get-tunnel-mode':'tun','start-easytier':'10.144.1.1','leave-runtime':null,'stop-sharing':null,'lolping-get':{config:{enabled:false}},'lolping-sync':null,'confirm-startup':null,'set-voice-timing':null,'get-update-settings':{enabled:false,status:'current'},'get-update-acceleration':{enabled:false,source:'https://gh-proxy.com',customUrl:'',sources:['https://gh-proxy.com']},'save-server-password':null}))ipcMain.handle(name,()=>value);
+for(const [name,value] of Object.entries({'get-encoder-recommendations':[],'stop-web-share-whip':null,'get-hardware-acceleration':false,'get-login-startup':false,'get-tunnel-mode':'tun','start-easytier':'10.144.1.1','leave-runtime':null,'stop-sharing':null,'lolping-get':{config:{enabled:false}},'lolping-sync':null,'confirm-startup':null,'set-voice-timing':null,'get-update-settings':{enabled:false,status:'current'},'get-update-acceleration':{enabled:false,source:'https://gh-proxy.com',customUrl:'',sources:['https://gh-proxy.com']},'save-server-password':null}))ipcMain.handle(name,()=>value);
 app.whenReady().then(async()=>{
+ setTimeout(()=>app.exit(1),27000).unref();
  const {server,io}=createSignalingServer({initialPeers:'test.example:11010'});let win,connections=0;io.on('connection',()=>connections++);
  try{
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -55,7 +56,36 @@ app.whenReady().then(async()=>{
   assert.equal(await run(`return readTime('b')`),await run(`return dateLabel(fixtureMessages[1].time)+' 09:16'`),'historical messages retain the full date after recall');
   await run(`recallMessage('f')`);
   assert.equal(await run(`return !document.querySelector('[data-message-id=g]').classList.contains('chat-message-grouped')&&readTime('g')===dateLabel(fixtureMessages[6].time)+' 11:02'`),true,'recalling a group leader restores the full heading on a message from today');
-  win.showInactive();await new Promise(resolve=>setTimeout(resolve,180));fs.mkdirSync(path.join(root,'.runtime-probe'),{recursive:true});fs.writeFileSync(path.join(root,'.runtime-probe','chat-timestamps.png'),(await win.webContents.capturePage()).toPNG());
+  const counts=await run(`
+    const list=document.querySelector('#chatMessages'), first=list.firstElementChild;
+    const observer=new MutationObserver(()=>{});
+    observer.observe(first,{childList:true,subtree:true});
+    let formats=0;
+    const format=Date.prototype.toLocaleTimeString;
+    Date.prototype.toLocaleTimeString=function(...args){formats++;return format.apply(this,args)};
+    try {
+      for(let i=8;i<=107;i++)deliverMessage({...fixtureMessages[6],id:'m'+i,sequence:i});
+      return {formats,writes:observer.takeRecords().length};
+    }finally{observer.disconnect();Date.prototype.toLocaleTimeString=format;}
+  `);
+  console.log('CHAT_WORK',JSON.stringify(counts));
+  assert.deepEqual(counts,{formats:0,writes:0});
+  assert.equal(await run(`
+    const list=document.querySelector('#chatMessages');
+    list.style.cssText='display:block;height:180px;overflow:auto;flex:none';
+    for(let i=108;i<=215;i++)deliverMessage({...fixtureMessages[6],id:'m'+i,sequence:i});
+    if(list.children.length!==200||list.firstElementChild.classList.contains('chat-message-grouped'))return false;
+    list.scrollTop=150;
+    const anchor=list.children[8], y=anchor.getBoundingClientRect().top;
+    deliverMessage({...fixtureMessages[0],id:'history',sequence:0});
+    if(Math.abs(anchor.getBoundingClientRect().top-y)>1)return false;
+    deliverMessage({...fixtureMessages[0],id:'mid',sequence:21.5});
+    const mid=list.querySelector('[data-message-id=mid]');
+    if(mid.nextElementSibling.dataset.messageId!=='m22'||mid.nextElementSibling.classList.contains('chat-message-grouped'))return false;
+    recallMessage('mid');
+    return list.querySelector('[data-message-id=m22]').classList.contains('chat-message-grouped');
+  `),true,'trim, scroll anchor, insertion and recall');
+  await new Promise(resolve=>setTimeout(resolve,180));fs.mkdirSync(path.join(root,'.runtime-probe'),{recursive:true});fs.writeFileSync(path.join(root,'.runtime-probe','chat-timestamps.png'),(await win.webContents.capturePage()).toPNG());
   console.log('CHAT_TIMESTAMPS_OK today, historical dates, hover, day boundaries, prepend, recall, no homepage probe');
  }catch(error){console.error(error.stack);process.exitCode=1;}
  finally{win?.destroy();await new Promise(resolve=>io.close(resolve));app.exit(process.exitCode||0);}

@@ -39,6 +39,7 @@ parent.once('message', ({ data, ports }) => {
           parent.postMessage({ relayError:id, message });
         },
       }));
+    if (Number.isFinite(data.initialGain)) transport.setAudioVolume(data.initialGain);
   } catch (error) {
     parent.postMessage({ message:error.message });
   }

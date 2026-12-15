@@ -9,7 +9,7 @@ function fixture() {
   const node = { dataset: {}, value: 0, classList: { add() {}, remove() {}, contains() { return false; } }, pause() {}, remove() {}, load() {}, play: async () => {} };
   const sandbox = { console, setTimeout, clearTimeout, setInterval, clearInterval, state: { roomId: null, serverUsers: [] }, socket: { id: 'self', connected: false },
     localStorage: { getItem: k => values.get(k), setItem: (k, v) => values.set(k, v) }, $: () => node,
-    document: { querySelectorAll: () => [], body: { append() {} } }, Audio: class { constructor() { Object.assign(this, node); } },
+    document: { getElementById:()=>null, querySelectorAll: () => [], body: { append() {} } }, Audio: class { constructor() { Object.assign(this, node); } },
     MediaStream: class { constructor(tracks = [{ stop() {} }]) { this.tracks = tracks; } getTracks() { return this.tracks; } getAudioTracks() { return this.tracks; } },
     window: { channelAccompaniment: { stop: async () => { counts.musicStops++; }, active: () => true }, electronAPI: { voiceStop: async () => { counts.stops++; } } }, counts, stream,
     requestServer: async () => {}, toast() {}, getIceServers() {} };
@@ -90,3 +90,32 @@ test('leaving the server releases microphone tracks without requesting acknowled
   await f.api.stop();assert.equal(requests,0);assert.equal(f.counts.stops,1);assert.equal(f.api.status().capture,false);
 });
 
+
+test('server activity stops legacy stats, ignores stale samples and clears on leave',async()=>{
+  const f=fixture();
+  f.state.roomId='r';f.state.channelId='c';
+  const user={socketId:'u',channelId:'c',voiceEnabled:true};
+  f.state.serverUsers=[user];
+  let reads=0,finish;
+  f.peer={audio:{srcObject:{},pause(){},remove(){}},pc:{close(){},getStats(){
+    reads++;
+    return new Promise(resolve=>{finish=resolve;});
+  }}};
+  const run=code=>vm.runInContext(code,f);
+  try{
+    run("peers.set('u',peer);syncVoice()");
+    assert.equal(reads,1);
+    run("receiveVoiceActivity({from:'u',speaking:true})");
+    finish(new Map());
+    await new Promise(setImmediate);
+    assert.equal(run("levels.has('u')"),true);
+    assert.equal(run('remoteSamplers.size'),0);
+    user.voiceSpeaking=false;run('syncVoice()');
+    assert.equal(!!run("levels.has('u')"),false);
+    delete user.voiceSpeaking;run('syncVoice()');
+    assert.equal(reads,2);
+    run("receiveVoiceActivity({from:'u',speaking:true})");
+  }finally{await f.api.stop();}
+  assert.equal(run('levels.size'),0);
+  assert.equal(run('remoteSamplers.size'),0);
+});

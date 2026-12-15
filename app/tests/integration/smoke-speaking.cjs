@@ -7,6 +7,11 @@ const root = path.resolve(__dirname, "../..");
 app.disableHardwareAcceleration();
 app.setPath('userData', path.join(root, '.runtime-probe', `speaking-${process.pid}`));
 app.on('window-all-closed', () => {});
+for(const [name,value] of Object.entries({
+  'confirm-startup':null,'get-encoder-recommendations':[],'get-login-startup':false,
+  'get-update-settings':{enabled:false,status:'current'},'get-update-acceleration':{enabled:false,sources:[]},
+  'lolping-sync':null,'lolping-get':{config:{enabled:false}},'save-server-password':null,'set-voice-timing':null,
+}))ipcMain.handle(name,()=>value);
 ipcMain.handle('voice-start', () => 'test-track');
 ipcMain.handle('voice-stop', () => true);
 ipcMain.handle('voice-devices', () => [{ id: 'default', name: '测试信号' }]);
@@ -16,7 +21,7 @@ ipcMain.handle('start-easytier', () => '10.144.1.1');
 app.whenReady().then(async () => {
   const { server, io } = createSignalingServer({ initialPeers: 'test.example:11010' });
   let win;
-  const timeout = setTimeout(() => app.exit(1), 60000);
+  const timeout = setTimeout(() => app.exit(1), 27000);
   try {
     await new Promise(r => server.listen(0, '127.0.0.1', r));
     win = new BrowserWindow({ show: false, width: 1200, height: 800, webPreferences: { backgroundThrottling: false, preload: path.join(root, 'preload.js') } });
@@ -101,6 +106,18 @@ app.whenReady().then(async () => {
       await request('voice-activity', { speaking: true }); await waitSpeaking(false, other.id);
       await requestServer('set-member-mute', { socketId: other.id, muted: false });
       await request('voice-activity', { speaking: true }); await waitSpeaking(true, other.id);
+      const query=document.querySelectorAll;
+      let scans=0;
+      document.querySelectorAll=function(selector){if(selector==='.user-card')scans++;return query.call(this,selector);};
+      try {
+        for(let i=0;i<100;i++)window.channelVoice.activity({from:other.id,speaking:true});
+      } finally {document.querySelectorAll=query;}
+      if(scans)throw Error('Repeated activity scanned the card list '+scans+' times');
+      const stopping=window.channelVoice.stop();
+      if(remoteCard().classList.contains('is-speaking'))throw Error('Speaking marker survived stop');
+      window.channelVoice.sync();
+      if(!remoteCard().classList.contains('is-speaking'))throw Error('Snapshot did not restore the existing card');
+      await stopping;
       other.disconnect(); await waitSpeaking(false);
       const { stopVoice } = await import('./voice.js'); await stopVoice();
       testSender.close(); testReceiver.close(); await testContext.close();
@@ -112,7 +129,7 @@ app.whenReady().then(async () => {
       if (ready) break;
       await new Promise(r => setTimeout(r, 50));
     }
-    win.showInactive(); await new Promise(r => setTimeout(r, 200));
+     await new Promise(r => setTimeout(r, 200));
     fs.writeFileSync(path.join(root, '.runtime-probe', 'remote-card-volume.png'), (await win.webContents.capturePage()).toPNG());
     await win.webContents.executeJavaScript('window.cardCaptureDone = true');
     const result = await checking;

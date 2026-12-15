@@ -29,9 +29,22 @@ class ScreenObsRuntime{
   request(action,payload={},timeoutMs=this.options.startTimeoutMs){
     const worker=this.ensureWorker();return new Promise((resolve,reject)=>{
       const id=++this.sequence;
-      const timer=setTimeout(async()=>{if(!this.pending.has(id))return;this.pending.delete(id);await this.terminate(worker);reject(Error('屏幕采集操作超时，已重置采集进程，请重试'));},timeoutMs);
+      const timer=setTimeout(async()=>{
+        if(!this.pending.delete(id))return;
+        const probe=action==='sources'||action==='check-video-encoder';
+        if(probe&&(this.streaming||this.starting||this.outputs.size||this.preview||this.pending.size||this.stopping)){
+          reject(Error('屏幕采集检查超时，请重试'));return;
+        }
+        await this.terminate(worker);
+        reject(Error('屏幕采集操作超时，已重置采集进程，请重试'));
+      },timeoutMs);
       this.pending.set(id,{worker,timer,resolve,reject});
-      worker.send({id,action,...payload},error=>{if(!error)return;const pending=this.pending.get(id);if(!pending)return;clearTimeout(timer);this.pending.delete(id);reject(Error('屏幕采集进程连接失败'));});
+      const failed=error=>{
+        if(!error||!this.pending.delete(id))return;
+        clearTimeout(timer);
+        reject(Error('屏幕采集进程连接失败'));
+      };
+      try{worker.send({id,action,...payload},failed);}catch(error){failed(error);}
     });
   }
   async terminate(worker){
@@ -46,12 +59,18 @@ class ScreenObsRuntime{
       for(const [id,pending]of this.pending)if(pending.worker===worker){clearTimeout(pending.timer);this.pending.delete(id);pending.reject(Error('屏幕采集进程已重置'));}
     })();return worker.screenTermination;
   }
-  async sources(displays){if(this.shuttingDown)await this.shuttingDown;if(this.stopping)await this.stopping;const result=await this.request('sources',{displays},this.options.sourceTimeoutMs);this.scheduleIdle();return result;}
-  async checkVideoEncoder(encoder){if(this.shuttingDown)await this.shuttingDown;if(this.stopping)await this.stopping;const result=await this.request('check-video-encoder',{encoder},this.options.sourceTimeoutMs);this.scheduleIdle();return result;}
+  async probe(action,payload){
+    if(this.shuttingDown)await this.shuttingDown;
+    if(this.stopping)await this.stopping;
+    try{return await this.request(action,payload,this.options.sourceTimeoutMs);}
+    finally{this.scheduleIdle();}
+  }
+  sources(displays){return this.probe('sources',{displays});}
+  checkVideoEncoder(encoder){return this.probe('check-video-encoder',{encoder});}
   async start(config){
     if(this.shuttingDown)await this.shuttingDown;if(this.stopping)await this.stopping;if(this.streaming||this.starting||this.outputs.size)throw Error('OBS 正在共享');clearTimeout(this.idleTimer);this.lastStats=null;this.starting=true;
     try{const result=await this.request('start',{config,publishUrl:this.publishUrl});if(this.stopping)throw Error('共享启动已取消');this.streaming=true;return result;}
-    finally{this.starting=false;}
+    finally{this.starting=false;this.scheduleIdle();}
   }
   async startOutput(outputId,config,publishUrl){
     if(this.shuttingDown)await this.shuttingDown;
@@ -85,7 +104,12 @@ class ScreenObsRuntime{
   }
   stop(){return this.stopAndWait();}
   stats(){return (this.streaming||this.outputs.size)&&this.lastStats&&Date.now()-this.lastStats.at<4000?this.lastStats:null;}
-  scheduleIdle(){clearTimeout(this.idleTimer);if(!this.worker||this.streaming||this.outputs.size||this.preview||this.starting||this.stopping)return;this.idleTimer=setTimeout(()=>void this.shutdown().catch(error=>this.onFailure(error.message)),this.options.idleMs);this.idleTimer.unref?.();}
+  scheduleIdle(){
+    clearTimeout(this.idleTimer);
+    if(!this.worker||this.pending.size||this.streaming||this.outputs.size||this.preview||this.starting||this.stopping)return;
+    this.idleTimer=setTimeout(()=>void this.shutdown().catch(error=>this.onFailure(error.message)),this.options.idleMs);
+    this.idleTimer.unref?.();
+  }
   shutdown(){if(this.shuttingDown)return this.shuttingDown;const worker=this.worker;clearTimeout(this.idleTimer);this.shuttingDown=(async()=>{await this.stopAndWait();clearTimeout(this.idleTimer);await this.terminate(worker);})().finally(()=>{this.shuttingDown=null;});return this.shuttingDown;}
 }
 module.exports={ScreenObsRuntime};

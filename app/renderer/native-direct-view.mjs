@@ -1,3 +1,4 @@
+import { observeWatchVisibility } from './live-playback.mjs';
 import { createDirectTrackPlayout } from './direct-track-playout.mjs';
 import { sampleNativeDirectNetwork } from './native-direct-metrics.mjs';
 
@@ -17,34 +18,49 @@ export class NativeDirectView {
     });
     if(this.closed){if (!this.output) playout.close();throw Error('观看已取消');}
     this.playout=playout;
+    const gain = () => this.audioEnabled && !this.video.muted && playout.nativeAudioActive?.() !== false ? this.video.volume : 0;
     this.syncNativeVolume = () => {
-      const gain = (this.audioEnabled && !this.video.muted) ? this.video.volume : 0;
-      this.port?.postMessage({ kind: 'volume', gain });
+      this.port?.postMessage({ kind: 'volume', gain:gain() });
     };
     this.video.addEventListener('volumechange', this.syncNativeVolume);
     this.resumeAudio=()=>playout.resumeAudio();
     if (!this.output) this.video.addEventListener('click',this.resumeAudio);
     let generation=0;
-    this.onPort=event=>{
+    this.onPort=async event=>{
       if(event.source===window&&event.data?.type==='screensh-native-direct-texture'){
         const data=event.data;
         if(data.id!==this.id || !(data.frame instanceof VideoFrame))return;
         if(this.closed || data.generation<generation){data.frame.close();return;}
         generation=data.generation;
         this.lastFrame=Date.now();
-        void playout.gpu(data.frame,data.due,data.decodedAtMs,data.sourceUs).catch(error=>{
-          if(!this.closed)this.onFailure(error);
-        }).finally(()=>data.frame.close());
+        try { await playout.gpu(data.frame,data.due,data.decodedAtMs,data.sourceUs); }
+        catch(error){ if(!this.closed)this.onFailure(error); }
+        finally { data.frame.close(); }
         return;
       }
       if(event.source!==window||event.data?.type!=='screensh-native-direct-port'||event.data.id!==this.id)return;
       if(this.closed||this.port){event.ports[0]?.close();return;}
       const port=this.port=event.ports[0];
+      this.stopVisibility=observeWatchVisibility(this.video,background=>port.postMessage({kind:'background',background}));
       this.syncNativeVolume();
       port.onmessage=async ({data})=>{
         if(this.closed)return;
         switch(data.kind){
-          case 'stats': this.transportStats=data; this.reportNetwork(data); return;
+          case 'stats':
+            this.transportStats=data;
+            this.reportNetwork(data);
+            if (this.audioProbe && Number.isFinite(data.nativeAudioFramesPlayed)) {
+              const probe=this.audioProbe;
+              if (probe.baseline!==undefined && data.nativeAudioFramesPlayed>probe.baseline) {
+                this.cancelAudioProbe();
+                probe.played();
+              } else {
+                probe.baseline=data.nativeAudioFramesPlayed;
+                clearTimeout(probe.timer);
+                if (Date.now()<probe.deadline) probe.timer=setTimeout(()=>port.postMessage('stats'),50);
+              }
+            }
+            return;
           case 'reset': generation=Math.max(generation,data.generation); return;
           case 'video':
             try{
@@ -65,7 +81,7 @@ export class NativeDirectView {
     };
     window.addEventListener('message',this.onPort);
     this.unsubscribe=this.api.onNativeDirectEnded(({id,message})=>{if(id===this.id&&!this.closed)this.onFailure(Error(message));});
-    const answer=await this.api.openNativeDirectWatch({id:this.id,sdp:this.sdp,host:this.host,relayTransport:this.relayTransport,fromRelay:this.fromRelay});
+    const answer=await this.api.openNativeDirectWatch({id:this.id,initialGain:gain(),sdp:this.sdp,host:this.host,relayTransport:this.relayTransport,fromRelay:this.fromRelay});
     if(this.closed)throw Error('观看已取消');
     if (!this.output) playout.start();
     this.timer=setInterval(()=>{
@@ -73,6 +89,16 @@ export class NativeDirectView {
       if(this.lastFrame&&Date.now()-this.lastFrame>(this.fromRelay ? 4500 : 8000))this.onFailure(Error('低延迟画面持续停滞'));
     },1000);
     return answer;
+  }
+  // A provisional switch expires before the next regular one-second stats tick.
+  confirmNativeAudio(played) {
+    if (this.closed || this.audioProbe) return;
+    this.audioProbe={played,deadline:Date.now()+900};
+    this.port?.postMessage('stats');
+  }
+  cancelAudioProbe() {
+    clearTimeout(this.audioProbe?.timer);
+    this.audioProbe=null;
   }
   elapsed() { return this.startedAt?(Date.now()-this.startedAt)/1000:0; }
   reportNetwork(stats) {
@@ -206,9 +232,11 @@ export class NativeDirectView {
     if(this.closed)return;
     this.closed=true;
     clearInterval(this.timer);
+    this.cancelAudioProbe();
     if(this.onPort)window.removeEventListener('message',this.onPort);
     if(this.resumeAudio)this.video.removeEventListener('click',this.resumeAudio);
     if(this.syncNativeVolume)this.video.removeEventListener('volumechange',this.syncNativeVolume);
+    this.stopVisibility?.();
     this.unsubscribe?.();
     this.port?.close();
     if (!this.output) this.playout?.close();

@@ -134,3 +134,44 @@ test('rejoin adopts the committed candidate when the commit event was lost with 
     assert.deepEqual(closed,['old']);
   } finally { global.window=previousWindow; }
 });
+
+test('native candidate stays muted and must advance its WASAPI counter after video presentation',async t=>{
+  const {DirectWatchSession}=await import('../renderer/direct-share-watch.mjs');
+  const previousWindow=global.window;
+  global.window=Object.assign(new EventTarget(),{electronAPI:{
+    openNativeDirectWatch:async()=>'answer',onNativeDirectEnded:()=>()=>{},
+  }});
+  const requests=[],ports=[];
+  const video=Object.assign(new EventTarget(),{volume:.4,muted:false});
+  const session=new DirectWatchSession({socket:{connected:false,off(){}},target:'host',video,audioEnabled:true,
+    request:async(...args)=>requests.push(args)});
+  session.watchId='watch';
+  session.playout={start(){},close(){},discardAudioLeg(){}};
+  t.after(()=>{session.close();global.window=previousWindow;});
+  for(const id of ['old','new']){
+    await session.offer({id,from:'host',origin:'host',watchId:'watch'},()=>{});
+    const port={messages:[],postMessage(data){this.messages.push(data);},close(){}};
+    ports.push(port);
+    session.pending.view.onPort({source:window,data:{type:'screensh-native-direct-port',id},ports:[port]});
+    session.commit({id,watchId:'watch',provisional:id==='new'});
+  }
+  const gains=()=>ports.map(p=>p.messages.findLast(m=>m.kind==='volume').gain);
+  assert.deepEqual(gains(),[.4,0]);
+  const stats=n=>ports[1].onmessage({data:{kind:'stats',nativeAudioFramesPlayed:n}});
+  await stats(10);
+  session.presented('new','video');
+  video.muted=true;video.dispatchEvent(new Event('volumechange'));
+  assert.deepEqual(gains(),[0,0]);
+  video.muted=false;video.dispatchEvent(new Event('volumechange'));
+  assert.deepEqual(gains(),[.4,0]);
+  assert.ok(ports[1].messages.includes('stats'));
+  await stats(10);
+  assert.deepEqual(requests,[]);
+  await stats(20);
+  assert.deepEqual(requests,[['direct-share-relay-presented',{id:'new'}]]);
+  assert.deepEqual(gains(),[0,.4]);
+  session.disconnect();
+  assert.deepEqual(gains(),[.4,0]);
+  await stats(30);
+  assert.equal(requests.length,1);
+});

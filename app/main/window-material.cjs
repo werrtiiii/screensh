@@ -12,7 +12,8 @@ function repairFrame(handle, rounded) {
 function attachWindowMaterial(win, { nativeGlass, repair = repairFrame, delay = 100 } = {}) {
   let timer, disposed = false, chain = Promise.resolve();
   const contents = win.webContents;
-  const state = () => ({ maximized: win.isMaximized(), fullscreen: win.isFullScreen() });
+  const state = () => ({ maximized: win.isMaximized(), fullscreen: win.isFullScreen(),
+    background: win.isVisible?.() === false || win.isMinimized?.() === true });
   function publish() {
     if (!disposed && !win.isDestroyed()) win.webContents.send('window-state', state());
   }
@@ -30,12 +31,15 @@ function attachWindowMaterial(win, { nativeGlass, repair = repairFrame, delay = 
     return chain;
   }
   function changed() { publish(); clearTimeout(timer); timer = setTimeout(refresh, delay); }
+  const visibilityEvents = ['show', 'hide', 'minimize'];
+  for (const event of visibilityEvents) win.on(event, publish);
   const events = ['maximize', 'unmaximize', 'restore', 'enter-full-screen', 'leave-full-screen'];
   for (const event of events) win.on(event, changed);
   contents.on('did-finish-load', changed);
   function dispose() {
     disposed = true; clearTimeout(timer);
     for (const event of events) win.removeListener(event, changed);
+    for (const event of visibilityEvents) win.removeListener(event, publish);
     contents.removeListener('did-finish-load', changed);
     return chain;
   }

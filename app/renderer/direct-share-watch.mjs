@@ -87,6 +87,7 @@ export class DirectWatchSession {
       video:unit=>media('video',unit.sourceUs,unit.due,id=>this.playout.video(unit,id)),
       gpu:(frame,due,at,sourceUs)=>media('video',sourceUs,due,id=>this.playout.gpu(frame,due,at,id)),
       audio:unit=>media('audio',unit.sourceUs,unit.due,id=>this.playAudio(unit,id)),
+      nativeAudioActive:()=>leg===(this.switching?.audioPresented ? this.switching : this.active ?? this.pending),
       stats:()=>this.playout.stats(),
       resumeAudio:()=>this.playout.resumeAudio(),
     };
@@ -110,7 +111,9 @@ export class DirectWatchSession {
     const tracks=this.audioEnabled?['video','audio']:['video'];
     const initial=!this.active;
     if (leg.committing || leg.videoCount<1) return;
-    if (!initial && this.audioEnabled && leg.audioCount<1 && Date.now()-(leg.videoAt??Date.now())<120) return;
+    // WASAPI consumes audio in the receiver, so no PCM may ever reach this leg.
+    leg.firstVideoAt ??= leg.videoAt;
+    if (!initial && this.audioEnabled && leg.audioCount<1 && Date.now()-leg.firstVideoAt<120) return;
     const hasAlignedFrames=()=>initial || tracks.every(kind=>{
       const source=leg[kind], active=this.lastSource[kind], now=Date.now();
       if (!Number.isFinite(source) || !Number.isFinite(active)) return true;
@@ -131,7 +134,17 @@ export class DirectWatchSession {
   presented(id, kind) {
     const leg=this.switching;
     if (!leg || leg.id!==id || leg.failed) return;
+    if (leg[kind+'Presented']) return;
     leg[kind+'Presented']=true;
+    if (kind==='video' && this.audioEnabled && !leg.audioPresented) {
+      leg.view.confirmNativeAudio?.(()=>this.presented(id,'audio'));
+    }
+    if (kind==='audio') {
+      leg.audioSelected=true;
+      leg.view.cancelAudioProbe?.();
+      this.active?.view.syncNativeVolume?.();
+      leg.view.syncNativeVolume?.();
+    }
     if (!leg.videoPresented || this.audioEnabled && !leg.audioPresented || leg.confirming) return;
     leg.confirming=true;
     void this.request('direct-share-relay-presented',{id}).catch(error=>this.fail(leg,error));
@@ -146,6 +159,8 @@ export class DirectWatchSession {
     this.active?.view?.close();
     this.active=this.pending;
     this.pending=null;
+    this.active.view?.cancelAudioProbe?.();
+    this.active.view?.syncNativeVolume?.();
     if (!this.startedOutput) { this.startedOutput=true; this.playout.start(); }
   }
   async ended({id,message}) {
@@ -164,10 +179,7 @@ export class DirectWatchSession {
   remove(leg) {
     if (!leg) return;
     if(this.pending===leg) this.pending=null;
-    if (this.switching===leg) {
-      this.switching=null;
-      this.playout.discardAudioLeg(leg.id);
-    }
+    if (this.switching===leg) this.disconnect();
     if(this.active===leg) this.active=null;
     leg.view?.close();
   }
@@ -218,8 +230,12 @@ export class DirectWatchSession {
     // A commit can reach the server just before signaling drops. Keep both
     // receivers until the rejoin reply identifies the authoritative leg.
     if (this.switching) {
-      this.playout.discardAudioLeg(this.switching.id);
+      const trial=this.switching;
+      this.playout.discardAudioLeg(trial.id);
       this.switching=null;
+      trial.view.cancelAudioProbe?.();
+      trial.view.syncNativeVolume?.();
+      this.active?.view.syncNativeVolume?.();
     }
   }
   bindSocket() {
