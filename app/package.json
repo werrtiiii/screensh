@@ -1,6 +1,6 @@
 {
   "name": "screensh",
-  "version": "1.5.13",
+  "version": "1.5.14",
   "screenshBuild": 1,
   "description": "P2P Screen Sharing Application",
   "main": "main.js",
