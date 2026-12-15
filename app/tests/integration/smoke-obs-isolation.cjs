@@ -1,29 +1,29 @@
-// Real native OBS hosts; enumerate only, without recording or publishing audio.
+// Restart native accompaniment alongside the screen host without publishing.
 const path = require('path');
 const assert = require('assert/strict');
 const { ObsEngine } = require('../../main/obs-engine');
-const { VoiceRuntime } = require('../../main/voice-runtime.cjs');
+const { ProcessAudio } = require('../../main/process-audio.cjs');
 const { listCaptureSources } = require('../../main/capture-sources');
 const root = path.resolve(__dirname, "../..");
 const temporary = path.join(root, '.runtime-probe', `isolation-${process.pid}`);
 const obs = new ObsEngine(path.join(temporary, 'screen'));
-const voice = new VoiceRuntime(path.join(temporary, 'voice'), path.join(root, 'res/mediamtx.exe'), path.join(root, 'mediamtx.yml'), error => { throw new Error(error); });
+const music = new ProcessAudio(path.join(root, 'res/screensh-process-audio.exe'), () => {}, error => { throw new Error(error); });
 (async () => {
   try {
     obs.init();
     const initial = listCaptureSources(obs.osn, []);
     assert.ok(initial.some(source => source.type === 'screen'));
     for (let i = 0; i < 3; i++) {
-      assert.ok((await voice.devices()).length);
+      assert.equal((await music.startSystem()).kind, 'pcm');
       assert.ok(listCaptureSources(obs.osn, []).some(source => source.type === 'screen'));
-      await voice.stop();
+      await music.stop();
       obs.stop();
       assert.ok(listCaptureSources(obs.osn, []).some(source => source.type === 'screen'));
     }
-    await voice.devices();
+    await music.startSystem();
     obs.shutdown(); obs.init();
-    assert.ok((await voice.devices()).length);
+    assert.ok(music.child && music.child.exitCode === null);
     assert.ok(listCaptureSources(obs.osn, []).some(source => source.type === 'screen'));
-    console.log('OBS_ISOLATION_OK: repeated microphone restart and screen host restart');
-  } finally { await voice.stop(); obs.shutdown(); }
+    console.log('OBS_ISOLATION_OK: repeated accompaniment restart and screen host restart');
+  } finally { await music.stop(); obs.shutdown(); }
 })().catch(error => { console.error(error.stack); process.exitCode = 1; });

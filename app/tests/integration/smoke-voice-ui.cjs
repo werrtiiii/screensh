@@ -12,8 +12,6 @@ app.whenReady().then(async () => {
   const windows = [], addresses = new Map();
   const { server, io } = createSignalingServer({ initialPeers: 'test.example:11010' });
   ipcMain.handle('set-voice-timing',()=>{});
-  let nativeVoiceCalls = 0;
-  for (const name of ['voice-start', 'voice-stop', 'voice-devices']) ipcMain.handle(name, () => { nativeVoiceCalls++; throw Error('Direct capture must not use OBS voice IPC'); });
   ipcMain.handle('get-hardware-acceleration', () => false);
   ipcMain.handle('lolping-get', () => ({ config: { enabled: false } }));
   ipcMain.handle('lolping-sync', () => {});
@@ -226,7 +224,6 @@ ipcMain.handle('start-easytier', event => addresses.get(event.sender.id));
     await wait(guest, `voicePCs.every(pc=>pc.connectionState==='closed')`);
     assert.equal(await run(guest, `capturedMicrophones.every(s=>s.getTracks().every(t=>t.readyState==='ended'))`), true);
     assert.equal(await run(guest, `captureConstraints.every(c=>c.video===false && c.audio.latency.ideal===0.01)`), true);
-    assert.equal(nativeVoiceCalls,0);
     assert.equal(await run(guest, `document.body.innerText.includes('服务器响应超时')`),false);
     console.log('VOICE_UI_OK', JSON.stringify({ syntheticDirectCapture: true, noNativeVoiceRuntime: true, diagnostics: true, automaticPeerRetry: true, realPeerAudio: true, volume: true, mute: true, deafen: true, moderatorMute: true, microphoneTest: true, cleanup: true, interfaces: ips.slice(0, 2) }));
   } catch (error) { console.error(error.stack); process.exitCode = 1; }

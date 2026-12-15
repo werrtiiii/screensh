@@ -11,7 +11,6 @@ if (process.env.SCREENSH_FAKE_MIC === '1') {
 app.setPath('userData', path.join(root, '.runtime-probe', `mic-meter-${process.pid}`));
 app.on('window-all-closed', () => {});
 app.whenReady().then(async () => {
-  for (const name of ['voice-devices','voice-start','voice-stop']) ipcMain.handle(name, () => { throw Error('Microphone capture must not start OBS'); });
   ipcMain.handle('get-hardware-acceleration', () => false);
   let win;
   const timeout = setTimeout(() => app.exit(1), 90000);

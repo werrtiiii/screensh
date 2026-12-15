@@ -8,16 +8,13 @@ let sourceId, stops = 0, pcmTimer, phase = 0;
 ipcMain.handle('get-hardware-acceleration', () => false);
 ipcMain.handle('get-tunnel-mode',()=> 'tun');
 ipcMain.handle('start-easytier', () => '10.144.1.1');
-ipcMain.handle('voice-start', () => 'http://127.0.0.1/microphone'); ipcMain.handle('voice-stop', () => {});
-ipcMain.handle('voice-devices', () => [{ id: 'default', name: 'Test microphone' }]);
 ipcMain.handle('accompaniment-start', (event, id) => {
   sourceId = id;
-  if (id === '__system__') return 'http://127.0.0.1/music';
   pcmTimer = setInterval(() => { const samples = new Int16Array(960); for (let i = 0; i < 480; i++) { const value = Math.round(Math.sin(phase++ * 440 * Math.PI * 2 / 48000) * 500); samples[i * 2] = samples[i * 2 + 1] = value; } event.sender.send('accompaniment-pcm', { session: 1, data: new Uint8Array(samples.buffer) }); }, 10);
   return { kind: 'pcm', session: 1 };
 });
 ipcMain.handle('accompaniment-stop', () => { stops++; clearInterval(pcmTimer); });
-ipcMain.handle('accompaniment-sources', () => [{ id: 'netease-test', type: 'window', name: '网易云音乐' }, { id: 'browser-test', type: 'window', name: 'Microsoft Edge' }, ...Array.from({ length: 20 }, (_, i) => ({ id: 'process:' + (i + 1), name: 'Background player ' + i }))]);
+ipcMain.handle('accompaniment-sources', () => [{ id: 'process:501', type: 'process', name: '网易云音乐' }, { id: 'process:502', type: 'process', name: 'Microsoft Edge' }, ...Array.from({ length: 20 }, (_, i) => ({ id: 'process:' + (i + 1), name: 'Background player ' + i }))]);
 ipcMain.handle('stop-sharing', () => {}); ipcMain.handle('leave-runtime', () => {});
 app.whenReady().then(async () => {
   const { server, io } = createSignalingServer({ initialPeers: 'test.example:11010' }); let win;
@@ -27,17 +24,20 @@ app.whenReady().then(async () => {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     win = new BrowserWindow({ show: false, width: 1200, height: 800, webPreferences: { preload: path.join(root, 'preload.js'), backgroundThrottling: false } }); win.webContents.setAudioMuted(true);
     await win.loadFile(path.join(root, 'renderer/index.html'));
-    await run(`localStorage.setItem('voiceMuted', 'true'); localStorage.setItem('voiceDeafened', 'true')`);
+    await run(`localStorage.setItem('voiceMicrophone', '{0.0.1.00000000}.{old}'); localStorage.setItem('voiceMuted', 'true'); localStorage.setItem('voiceDeafened', 'true')`);
     await win.loadFile(path.join(root, 'renderer/index.html'));
+    await wait(`[...document.querySelectorAll('.toast-msg')].some(el => el.textContent.includes('重新选择麦克风'))`);
+    assert.equal(await run(`localStorage.getItem('voiceMicrophone')`), null);
     await run(`(async () => {
-      const { WhepSession } = await import('./whep.mjs');
       window.toneContext = new AudioContext(); await toneContext.resume();
       const tone = gain => { const oscillator = toneContext.createOscillator(), level = toneContext.createGain(), output = toneContext.createMediaStreamDestination(); level.gain.value = gain; oscillator.connect(level).connect(output); oscillator.start(); return output.stream.getAudioTracks()[0]; };
-      window.musicTrack = tone(0.3); window.micTrack = tone(0.03);
+      window.micTrack = tone(0.03);
       navigator.mediaDevices.getUserMedia=async()=>new MediaStream([micTrack.clone()]);
-      WhepSession.prototype.start = async function () { this.pc.ontrack({ track: this.url.endsWith('/music') ? musicTrack.clone() : micTrack.clone() }); }; WhepSession.prototype.deleteResource = () => {};
-      const destination = AudioContext.prototype.createMediaStreamDestination;
-      AudioContext.prototype.createMediaStreamDestination = function () { const output = destination.call(this); window.sentOutput ||= { output, context: this }; return output; };
+      const connect = GainNode.prototype.connect;
+      GainNode.prototype.connect = function (output, ...args) {
+        if (output instanceof MediaStreamAudioDestinationNode) window.sentOutput = { output, context: this.context };
+        return connect.call(this, output, ...args);
+      };
       window.mixRms = async () => { const { output, context } = sentOutput; const input = context.createMediaStreamSource(output.stream), analyser = context.createAnalyser(), silent = context.createGain(); silent.gain.value = 0; input.connect(analyser); analyser.connect(silent); silent.connect(context.destination); await new Promise(r => setTimeout(r, 80)); const samples = new Float32Array(analyser.fftSize); analyser.getFloatTimeDomainData(samples); input.disconnect(); analyser.disconnect(); silent.disconnect(); return Math.sqrt(samples.reduce((sum, v) => sum + v * v, 0) / samples.length); };
       document.querySelector('#serverUrl').value = 'http://127.0.0.1:${server.address().port}'; document.querySelector('#userName').value = '伴奏测试'; document.querySelector('#btnConnect').click();
     })()`);
@@ -70,7 +70,7 @@ app.whenReady().then(async () => {
     win.setSize(720, 420); await new Promise(r => setTimeout(r, 100));
     assert.equal(await run(`(() => { const list = document.querySelector('.accompaniment-more-list'), rect = list.getBoundingClientRect(); return rect.top >= 0 && rect.bottom <= innerHeight && rect.left >= 0 && rect.right <= innerWidth && list.scrollHeight > list.clientHeight; })()`), true);
     win.setSize(1200, 800);
-    win.showInactive(); await new Promise(r => setTimeout(r, 200));
+    await new Promise(r => setTimeout(r, 200));
     fs.writeFileSync(path.join(root, '.runtime-probe', 'accompaniment-menu.png'), (await win.webContents.capturePage()).toPNG());
     await run(`document.querySelector('.accompaniment-trigger').click()`);
     assert.equal(await run(`['.accompaniment-menu','.accompaniment-more-list'].every(selector=>{const popup=document.querySelector(selector);return popup?.inert&&popup.getAnimations().some(motion=>motion.effect.getTiming().duration===120)})`),true,'both accompaniment surfaces dismiss while inert');
@@ -79,7 +79,7 @@ app.whenReady().then(async () => {
     await wait(`!document.querySelector('.accompaniment-source').disabled`);
     await run(`document.querySelector('.accompaniment-source').click()`);
     await wait(`document.querySelector('.accompaniment-trigger.active') !== null && !document.querySelector('.accompaniment-trigger').disabled`);
-    assert.equal(sourceId, 'netease-test');
+    assert.equal(sourceId, 'process:501');
     await wait(`mixRms().then(value => value > 0.003)`);
     await wait(`document.querySelector('.user-card.is-speaking') !== null`);
     assert.equal(await run(`document.querySelector('[data-voice="mute"]').getAttribute('aria-pressed')`), 'true');
@@ -99,6 +99,7 @@ app.whenReady().then(async () => {
     await run(`document.querySelector('.accompaniment-more').click(); [...document.querySelectorAll('.accompaniment-more-list:not([inert]) button')].at(-1).click()`);
     await wait(`document.querySelector('.accompaniment-trigger.active') !== null`);
     assert.equal(sourceId, '__system__');
+    await wait(`mixRms().then(value => value > 0.002)`);
     await run(`(async () => { const { requestServer } = await import('./signaling.js'); const { switchChannel } = await import('./room.js'); const channel = (await requestServer('create-channel', { name: 'Music cleanup' })).channel; await switchChannel(channel.id); })()`);
     await wait(`!window.channelAccompaniment.active() && document.querySelector('audio[data-accompaniment-capture]') === null`);
     await run(`document.querySelector('#btnLeave').click(); toneContext.close()`);

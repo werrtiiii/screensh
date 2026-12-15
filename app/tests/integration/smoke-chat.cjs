@@ -4,7 +4,7 @@ const {createSignalingServer}=require('../../../server/server');
 const root=path.resolve(__dirname,'../..'),profile=path.join(root,'.runtime-probe','chat-'+process.pid);
 app.disableHardwareAcceleration();app.setPath('userData',profile);app.on('window-all-closed',()=>{});
 ipcMain.handle('get-hardware-acceleration',()=>false);ipcMain.handle('get-login-startup',()=>false);ipcMain.handle('lolping-get',()=>({config:{enabled:false}}));
-for(const name of ['lolping-sync','voice-stop','stop-sharing','leave-runtime'])ipcMain.handle(name,()=>{});
+for(const name of ['lolping-sync','stop-sharing','leave-runtime'])ipcMain.handle(name,()=>{});
 ipcMain.handle('open-web-link',(_event,url)=>url);
 let downloadedUrl;ipcMain.handle('download-chat-file',(_event,url)=>{downloadedUrl=url;});
 app.whenReady().then(async()=>{

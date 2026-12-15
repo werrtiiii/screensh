@@ -22,7 +22,7 @@ ipcMain.handle('get-login-startup',()=>false);
 ipcMain.handle('start-easytier', () => '10.144.1.1');
 let pendingStart,startedResolve,stopCount=0;
 ipcMain.handle('start-sharing',()=>new Promise(resolve=>{pendingStart=resolve;startedResolve?.();}));
-ipcMain.handle('stop-sharing', () => {stopCount++;pendingStart?.({width:1280,height:720});pendingStart=null;}); ipcMain.handle('leave-runtime', () => {}); ipcMain.handle('voice-stop', () => {});
+ipcMain.handle('stop-sharing', () => {stopCount++;pendingStart?.({width:1280,height:720});pendingStart=null;}); ipcMain.handle('leave-runtime', () => {});
 app.whenReady().then(async () => {
   const { server, io } = createSignalingServer({ initialPeers: 'test.example:11010' });
   let window, staleClient, blocked = false, connections = 0;

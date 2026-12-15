@@ -205,40 +205,36 @@ ipcMain.handle('download-and-install-update', async event => {
   return true;
 });
 const addresses = () => Object.values(os.networkInterfaces()).flat().filter(Boolean).map(i => i.address);
-let voiceRuntime;
-function getVoiceRuntime() {
-  if (!voiceRuntime) {
-    const { VoiceRuntime } = require('./main/voice-runtime.cjs');
-    voiceRuntime = new VoiceRuntime(path.join(app.getPath('userData'), 'voice-obs'), resource('mediamtx.exe'), app.isPackaged ? resource('mediamtx.yml') : path.join(__dirname, "./mediamtx.yml"), message => mainWindow?.webContents.send('voice-error', message));
-  }
-  return voiceRuntime;
-}
-ipcMain.handle('voice-devices', () => getVoiceRuntime().devices());
-ipcMain.handle('voice-start', (_event, deviceId) => {
-  if (typeof deviceId !== 'string' || deviceId.length > 512) throw new Error('无效的麦克风');
-  return getVoiceRuntime().start(deviceId);
-});
-ipcMain.handle('voice-stop', () => voiceRuntime?.stop());
-let accompanimentRuntime;
 let processAudio;
+function logAudioFailure(reason) {
+  const directory = path.join(localStoragePaths?.root || app.getPath('userData'), 'logs');
+  const entry = new Date().toISOString() + ' 伴奏音源不可用，已提示用户重试或重选：' + reason + '\n';
+  fs.promises.mkdir(directory, { recursive: true })
+    .then(() => fs.promises.appendFile(path.join(directory, 'accompaniment.log'), entry))
+    .catch(error => console.warn('[Accompaniment]', entry, error));
+}
 function getProcessAudio() {
   if (!processAudio) {
     const { ProcessAudio } = require('./main/process-audio.cjs');
-    processAudio = new ProcessAudio(resource('screensh-process-audio.exe'), message => mainWindow?.webContents.send('accompaniment-pcm', message), message => mainWindow?.webContents.send('accompaniment-error', message));
+    processAudio = new ProcessAudio(resource('screensh-process-audio.exe'),
+      message => mainWindow?.webContents.send('accompaniment-pcm', message),
+      reason => {
+        logAudioFailure(reason);
+        mainWindow?.webContents.send('accompaniment-error', '伴奏采集已停止，请重新选择音源');
+      });
   }
   return processAudio;
 }
-ipcMain.handle('accompaniment-sources', () => getProcessAudio().list());
-ipcMain.handle('accompaniment-start', (_event, sourceId) => {
-  if (typeof sourceId !== 'string' || !sourceId || sourceId.length > 8192) throw new Error('无效的伴奏音源');
-  if (/^process:[1-9]\d{0,9}$/.test(sourceId)) return getProcessAudio().start(Number(sourceId.slice(8)));
-  if (!accompanimentRuntime) {
-    const { VoiceRuntime } = require('./main/voice-runtime.cjs');
-    accompanimentRuntime = new VoiceRuntime(path.join(app.getPath('userData'), 'accompaniment-obs'), resource('mediamtx.exe'), app.isPackaged ? resource('mediamtx.yml') : path.join(__dirname, "./mediamtx.yml"), message => mainWindow?.webContents.send('accompaniment-error', message), { httpPort: 8891, icePort: 8191, sourceType: 'accompaniment' });
-  }
-  return accompanimentRuntime.start(sourceId);
-});
-ipcMain.handle('accompaniment-stop', () => Promise.all([accompanimentRuntime?.stop(), processAudio?.stop()]));
+ipcMain.handle('accompaniment-sources', () => getProcessAudio().list().catch(error => {
+  logAudioFailure('--list: ' + error.message);
+  throw new Error('无法读取伴奏音源，请重新打开伴奏菜单。若仍然失败，请重启客户端');
+}));
+ipcMain.handle('accompaniment-start', (_event, sourceId) => getProcessAudio().startSource(sourceId).catch(error => {
+  // Never retry with unfiltered loopback: it would send peer audio back into the room.
+  logAudioFailure((sourceId === '__system__' ? '--system: ' : '--capture: ') + error.message);
+  throw new Error(sourceId === '__system__' ? '无法采集全部音源，请在伴奏菜单中选择播放音乐的程序' : '无法采集程序声音，请打开播放音乐的程序后重新选择音源');
+}));
+ipcMain.handle('accompaniment-stop', () => processAudio?.stop());
 // Expose virtual adapter candidates for the channel voice mesh.
 require('./main/realtime-policy.cjs').configureRealtimeScheduling(app.commandLine);
 
@@ -659,11 +655,10 @@ function leaveRuntime() {
   runtimeLeave = Promise.allSettled([
     Promise.resolve().then(() => lolping?.stop()),
     stopShare(),
-    Promise.resolve().then(() => voiceRuntime?.stop()),
     audioTiming.setActive(false),
-    Promise.resolve().then(() => Promise.all([accompanimentRuntime?.stop(), processAudio?.stop()])),
+    Promise.resolve().then(() => processAudio?.stop()),
     forwardCleanup.then(() => stopEasyTier()),
-  ]).then(results => checkCleanup(results, ['lolPing', '媒体', '语音', '语音计时', '伴奏', '虚拟网络']))
+  ]).then(results => checkCleanup(results, ['lolPing', '媒体', '语音计时', '伴奏', '虚拟网络']))
     .finally(() => { virtualIp = null; runtimeLeave = null; });
   return runtimeLeave;
 }

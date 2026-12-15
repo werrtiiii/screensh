@@ -127,14 +127,18 @@ public:
     SetEvent(event); return S_OK;
   }
 };
-void captureProcess(DWORD pid) {
+void captureProcess(DWORD pid, bool system) {
   HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
   if (!process) throw std::runtime_error("The audio source process is unavailable");
   HMODULE module = LoadLibraryW(L"Mmdevapi.dll");
   using Activate = HRESULT(WINAPI*)(LPCWSTR, REFIID, PROPVARIANT*, AudioCompletion*, AudioAsyncOperation**);
   auto activate = reinterpret_cast<Activate>(GetProcAddress(module, "ActivateAudioInterfaceAsync"));
   if (!activate) throw std::runtime_error("Process audio capture is unavailable on this Windows version");
-  struct Activation { DWORD type; DWORD process; DWORD mode; } params{1, pid, 0};
+  // Windows process loopback follows render streams across endpoint changes.
+  // Exclude the entire Electron tree, including Chromium's audio service.
+  // A raw device loopback would also send remote speakers back to the room.
+  constexpr DWORD includeTree = 0, excludeTree = 1;
+  struct Activation { DWORD type; DWORD process; DWORD mode; } params{1, pid, system ? excludeTree : includeTree};
   PROPVARIANT properties{}; properties.vt = VT_BLOB; properties.blob.cbSize = sizeof(params); properties.blob.pBlobData = reinterpret_cast<BYTE*>(&params);
   Com<AudioAsyncOperation> operation; Com<AudioCompletion> handler; auto completed = new Completion(); handler.p = completed;
   checked(activate(L"VAD\\Process_Loopback", kAudioClient, &properties, completed, operation.out()), "Process audio activation failed");
@@ -167,8 +171,10 @@ int main(int argc, char** argv) {
   try {
     checked(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "COM initialization failed");
     if (argc == 2 && std::string(argv[1]) == "--list") listSessions();
-    else if (argc == 3 && std::string(argv[1]) == "--capture") captureProcess(static_cast<DWORD>(std::stoul(argv[2])));
-    else throw std::runtime_error("Expected --list or --capture PID");
+    else if (argc == 3 && (std::string(argv[1]) == "--capture" || std::string(argv[1]) == "--system")) {
+      captureProcess(static_cast<DWORD>(std::stoul(argv[2])), std::string(argv[1]) == "--system");
+    }
+    else throw std::runtime_error("Expected --list, --capture PID or --system EXCLUDED_PID");
     CoUninitialize(); return 0;
   } catch (const std::exception& error) { std::fprintf(stderr, "%s\n", error.what()); return 1; }
 }

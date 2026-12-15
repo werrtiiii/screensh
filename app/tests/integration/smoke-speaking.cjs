@@ -12,9 +12,6 @@ for(const [name,value] of Object.entries({
   'get-update-settings':{enabled:false,status:'current'},'get-update-acceleration':{enabled:false,sources:[]},
   'lolping-sync':null,'lolping-get':{config:{enabled:false}},'save-server-password':null,'set-voice-timing':null,
 }))ipcMain.handle(name,()=>value);
-ipcMain.handle('voice-start', () => 'test-track');
-ipcMain.handle('voice-stop', () => true);
-ipcMain.handle('voice-devices', () => [{ id: 'default', name: '测试信号' }]);
 ipcMain.handle('get-hardware-acceleration', () => false);
 ipcMain.handle('get-tunnel-mode',()=> 'tun');
 ipcMain.handle('start-easytier', () => '10.144.1.1');

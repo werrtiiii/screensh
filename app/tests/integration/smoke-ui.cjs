@@ -17,14 +17,12 @@ let directStarts = 0, previewStarts = 0, previewStops = 0;
 let rawPreviewStarts = 0, rawPreviewStops = 0;
 const directStops = [];
 let hardwareAcceleration = false;
-ipcMain.handle('voice-stop', () => true);
 for (const [name, value] of Object.entries({
   'lolping-get': {config:{enabled:false}}, 'lolping-sync':null, 'get-login-startup':false,
   'get-update-settings':{enabled:true,status:'current',currentVersion:'1.5.7'},
   'get-update-acceleration':{enabled:true,source:'https://gh-proxy.com',customUrl:'',sources:['https://gh-proxy.com']},
   'confirm-startup':null,'set-voice-timing':null,'save-server-password':null,'get-saved-server-password':'','get-video-diagnostics':null,
 })) ipcMain.handle(name,()=>value);
-ipcMain.handle('voice-devices', () => [{ id: 'default', name: '测试麦克风' }]);
 ipcMain.handle('get-hardware-acceleration', () => hardwareAcceleration);
 ipcMain.handle('set-hardware-acceleration', (_event, enabled) => { hardwareAcceleration = enabled; return enabled; });
 ipcMain.handle('get-tunnel-mode',()=> 'tun');

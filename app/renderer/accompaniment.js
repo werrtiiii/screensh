@@ -1,7 +1,6 @@
 import { state } from './shared.js';
 import { animatePopupExit, cancelPopupExit } from './popup-exit.mjs';
 import { toast } from './toast.js';
-import { WhepSession } from './whep.mjs';
 import { createPCMSource } from './pcm-audio.mjs';
 
 const providers = [
@@ -10,7 +9,7 @@ const providers = [
   { name: '酷狗音乐', mark: 'K', color: '#268df5', pattern: /酷狗|kugou/i },
   { name: '汽水音乐', mark: '♪', color: '#20252a', pattern: /汽水|soda music/i },
 ];
-let selected = null, busy = false, generation = 0, cleanup, bridge, sink, mix, menu, sources = [];
+let selected = null, busy = false, generation = 0, cleanup, sink, mix, menu, sources = [];
 let menuTrigger, moreList;
 let pcmSource, pcmSession;
 let volume = Math.max(0, Math.min(1, Number(localStorage.getItem('accompanimentVolume') ?? '0.7')));
@@ -52,12 +51,12 @@ function positionMenu() {
 }
 async function stop() {
   if (cleanup) return cleanup;
-  const hadCapture = busy || selected || bridge || sink || mix || pcmSource;
+  const hadCapture = busy || selected || sink || mix || pcmSource;
   closeMenu();
   generation++; busy = false; selected = null;
   mix?.dispose(); mix = null;
   sink?.pause(); if (sink) { sink.srcObject = null; sink.remove(); } sink = null;
-  bridge?.close(); bridge = null; pcmSession = null;
+  pcmSession = null;
   const closingPCM = pcmSource?.dispose(); pcmSource = null; paint();
   if (!hadCapture) return;
   cleanup = Promise.all([window.electronAPI.accompanimentStop(), closingPCM, window.channelVoice?.accompanimentState(false)]).catch(error => { if (error?.code !== 'REQUEST_CANCELLED') toast(error.message, 'error'); }).finally(() => { cleanup = null; paint(); });
@@ -73,23 +72,10 @@ async function start(source) {
   busy = true; paint(); closeMenu();
   try {
     const result = await window.electronAPI.accompanimentStart(source.id); check();
-    let stream;
-    if (result?.kind === 'pcm') {
-      const sourcePCM = await createPCMSource();
-      if (token !== generation) { await sourcePCM.dispose(); return; }
-      pcmSource = sourcePCM; pcmSession = result.session; stream = sourcePCM.stream;
-    } else {
-      const url = result; stream = new MediaStream(); let ready, timer;
-      const trackReady = new Promise(resolve => { ready = resolve; });
-      bridge = new WhepSession(url, { iceServers: [] }, event => {
-        if (token !== generation || event.track.kind !== 'audio') return;
-        stream.addTrack(event.track);
-        if (event.track.muted) event.track.addEventListener('unmute', ready, { once: true }); else ready();
-      }, error => { if (token === generation) { toast(error.message, 'error'); void stop(); } }, { audioOnly: true, stereo: true });
-      await bridge.start(); check();
-      try { await Promise.race([trackReady, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('未收到伴奏音频，请确认音源程序正在播放')), 12000); })]); }
-      finally { clearTimeout(timer); }
-    }
+    const sourcePCM = await createPCMSource();
+    if (token !== generation) { await sourcePCM.dispose(); return; }
+    pcmSource = sourcePCM; pcmSession = result.session;
+    const stream = sourcePCM.stream;
     check();
     sink = new Audio(); sink.hidden = true; sink.volume = 0; sink.srcObject = stream; sink.dataset.accompanimentCapture = 'true'; document.body.append(sink); await sink.play(); check();
     const attachment = await window.channelVoice.mix(stream, volume);

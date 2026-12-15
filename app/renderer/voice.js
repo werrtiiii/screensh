@@ -25,8 +25,6 @@ let accompanimentInputs = 0, outgoingUpdates = Promise.resolve();
 const processingKeys = ['echoCancellation', 'noiseSuppression', 'autoGainControl'];
 const processingSettings = () => Object.fromEntries(processingKeys.map(key => [key, localStorage.getItem(`voiceProcessing.${key}`) === 'true']));
 const microphone = () => localStorage.getItem('voiceMicrophone') || 'default';
-// WASAPI endpoint identifiers from the former OBS backend aren't browser IDs.
-if (microphone().startsWith('{')) localStorage.setItem('voiceMicrophone', 'default');
 const speaker = () => localStorage.getItem('voiceSpeaker') || 'default';
 function announce(error) { if (error?.code !== 'REQUEST_CANCELLED') toast(error.message || String(error), 'error'); }
 async function voiceTiming(active){try{await window.electronAPI?.setVoiceTiming?.(active);}catch(error){console.warn('[Audio timing]',error.message);}}
@@ -550,6 +548,13 @@ export async function refreshVoiceDevices() {
   } catch (error) { announce(error); }
 }
 export function initVoice({ openVoiceSettings }) {
+  // OBS endpoint IDs cannot be translated to browser device IDs.
+  for (const [key, label] of [['voiceMicrophone', '麦克风'], ['voiceSpeaker', '扬声器']]) {
+    if (localStorage.getItem(key)?.startsWith('{')) {
+      localStorage.removeItem(key);
+      toast(`原来的${label}设置已失效，已改用系统默认设备。请在语音设置中重新选择${label}`, 'error');
+    }
+  }
   for (const input of document.querySelectorAll('[data-voice-processing]')) {
     input.checked = processingSettings()[input.dataset.voiceProcessing];
     input.onchange = () => void changeMicrophone(microphone(), { key: input.dataset.voiceProcessing, value: input.checked });

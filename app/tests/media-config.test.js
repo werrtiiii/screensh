@@ -10,9 +10,7 @@ test('installer excludes stock MediaMTX config and copies the application config
   assert.match(config,/^udpReadBufferSize: 2097152\r?$/m);
   assert.match(config,/^udpMaxPayloadSize: 1200\r?$/m);
 });
-test('screen and voice runtimes disable unused listener protocols independently of config file', () => {
-  for (const file of ['../main.js', '../main/voice-runtime.cjs']) {
-    const code = fs.readFileSync(require.resolve(file), 'utf8');
-    for (const protocol of ['RTSP', 'RTMP', 'HLS', 'SRT']) assert.ok(code.includes(`MTX_${protocol}: 'false'`));
-  }
+test('screen runtime disables unused listener protocols independently of config file', () => {
+  const code = fs.readFileSync(require.resolve('../main.js'), 'utf8');
+  for (const protocol of ['RTSP', 'RTMP', 'HLS', 'SRT']) assert.ok(code.includes(`MTX_${protocol}: 'false'`));
 });

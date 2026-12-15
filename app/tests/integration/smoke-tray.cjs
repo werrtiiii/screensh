@@ -5,7 +5,7 @@ const root = path.resolve(__dirname, "../..");
 app.disableHardwareAcceleration(); app.setPath('userData', path.join(root, '.runtime-probe', 'tray-images-' + process.pid));
 app.on('window-all-closed', () => {});
 ipcMain.handle('get-hardware-acceleration', () => false);
-for (const method of ['voice-stop', 'stop-sharing', 'leave-runtime']) ipcMain.handle(method, () => {});
+for (const method of ['stop-sharing', 'leave-runtime']) ipcMain.handle(method, () => {});
 app.whenReady().then(async () => {
   let win, tray, closing = false, quits = 0, showCalls = 0;
   try {

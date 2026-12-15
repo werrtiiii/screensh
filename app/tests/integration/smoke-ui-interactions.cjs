@@ -13,7 +13,7 @@ for (const [name, value] of Object.entries({
   'get-update-settings': { enabled: true, status: 'current', currentVersion: '1.5.7' },
   'get-update-acceleration': acceleration, 'confirm-startup': null,
   'get-easytier-settings': {}, 'stop-sharing': null, 'leave-runtime': null,
-  'voice-stop': true, 'set-voice-timing': null,
+  'set-voice-timing': null,
 })) ipcMain.handle(name, () => value);
 app.whenReady().then(async () => {
   const win = new BrowserWindow({ width: 960, height: 640, frame: false, show: false, webPreferences: { preload: path.join(root, 'preload.js'), contextIsolation: true, backgroundThrottling: false } });

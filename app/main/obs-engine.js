@@ -55,7 +55,6 @@ class ObsEngine {
     this.idleTimer.unref?.();
   }
   createSource(config) {
-    if (['voice', 'accompaniment'].includes(config.sourceType)) return this.osn.InputFactory.create('color_source_v3', `voice-canvas-${Date.now()}`, { width: 16, height: 16, color: 0xff000000 });
     if (config.sourceType === 'window') {
       return this.osn.InputFactory.create('window_capture', `window-${Date.now()}`, {
         window: config.sourceId, method: 2, priority: 0, cursor: true, capture_audio: false,
@@ -139,27 +138,7 @@ class ObsEngine {
       }, 250);
       timer.unref?.(); this.own(timer, clearInterval);
     }
-    if (config.sourceType === 'voice') {
-      const mic = this.own(o.InputFactory.create('wasapi_input_capture', `microphone-${Date.now()}`, {
-        device_id: config.microphoneId || 'default',
-        // Use OBS timestamps instead of the capture device's timestamps.
-        use_device_timing: false,
-      }), s => s.release());
-      // This bundled binding reads back zero after assigning mic.volume = 1.
-      // Use the native fader's linear multiplier and verify unity gain.
-      const fader = this.own(o.FaderFactory.create(0), f => { f.detach(); f.destroy(); });
-      fader.attach(mic); fader.mul = 1;
-      if (Math.abs(mic.volume - 1) > 0.001) throw new Error('OBS 麦克风音量初始化失败');
-      mic.muted = false; mic.audioMixers = 1;
-      o.Global.setOutputSource(1, mic);
-      if (process.env.SCREENSH_VOICE_DEBUG === '1') console.log('MIC_CONFIG', JSON.stringify({ settings: mic.settings, muted: mic.muted, enabled: mic.enabled, volume: mic.volume, mixers: mic.audioMixers, audio: o.AudioFactory.audioContext, legacy: o.AudioFactory.legacySettings }));
-    } else if (config.sourceType === 'accompaniment') {
-      const processAudio = config.sourceId !== '__system__';
-      if (processAudio && !o.InputFactory.types().includes('wasapi_process_output_capture')) throw new Error('当前系统不支持程序音频采集，请选择全部音源或更新 Windows');
-      const audio = this.own(o.InputFactory.create(processAudio ? 'wasapi_process_output_capture' : 'wasapi_output_capture', `accompaniment-${Date.now()}`, processAudio ? { window: config.sourceId, priority: 0 } : { device_id: 'default', use_device_timing: false }), s => s.release());
-      const fader = this.own(o.FaderFactory.create(0), f => { f.detach(); f.destroy(); }); fader.attach(audio); fader.mul = 1;
-      audio.muted = false; audio.audioMixers = 1; o.Global.setOutputSource(1, audio);
-    } else if (config.shareAudio) {
+    if (config.shareAudio) {
       // Keep window audio isolated from desktop loopback. Never fall back to system audio.
       const isWindow = config.sourceType === 'window';
       const audio = this.own(o.InputFactory.create(isWindow ? 'wasapi_process_output_capture' : 'wasapi_output_capture', `audio-${Date.now()}`, isWindow ? { window: config.sourceId, priority: 0 } : { device_id: 'default' }), s => s.release());
