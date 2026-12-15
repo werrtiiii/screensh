@@ -73,7 +73,7 @@ class PortableUpdater extends NsisUpdater {
             onProgress:progress=>this.emit('download-progress',progress),
             fetchRange:(pack,offset,length)=>{
               const packFile=provider.resolveFiles({...info,files:[pack],packages:undefined})[0];
-              return fetchUpdateRange(packFile.url,offset,length,pack.size,options.cancellationToken,(url,init)=>require('electron').net.fetch(url,init));
+              return fetchUpdateRange(packFile.url,offset,length,pack.size,options.cancellationToken,require('./update-fetch.cjs'));
             }});
           checkCancelled();
         }});

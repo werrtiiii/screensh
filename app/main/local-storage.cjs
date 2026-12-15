@@ -39,7 +39,7 @@ function configureLocalStorage(app,{developmentDir,legacyUpdates}={}){
 // Trim unbounded diagnostics at startup; never touches updates/ or user data.
 function pruneLocalData(root,{now=Date.now(),maxAge=7*86400000,logLimit=1048576}={}){
   try{const log=path.join(root,'logs','startup.log');if(fs.statSync(log).size>logLimit)fs.truncateSync(log,0);}catch{}
-  for(const [folder,keep] of [['logs/firewall',5],['crash-dumps',3],['temp',0]]){
+  for(const [folder,keep] of [['crash-dumps',3],['temp',0]]){
     const directory=path.join(root,...folder.split('/'));
     try{
       const entries=fs.readdirSync(directory).map(name=>{const file=path.join(directory,name);try{return {file,time:fs.statSync(file).mtimeMs};}catch{return null;}}).filter(Boolean).sort((a,b)=>b.time-a.time);

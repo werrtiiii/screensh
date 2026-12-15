@@ -182,14 +182,15 @@ ipcMain.handle('get-easytier-settings',async event=>{requireMainWindow(event);re
 ipcMain.handle('set-easytier-settings',async(event,value)=>{requireMainWindow(event);return (await getEasyTierSettings()).set(value);});
 const ipv6Network=require('./main/ipv6-network.cjs').createIpv6Network({getEasyTierDisabled:async()=>(await getEasyTierSettings()).get().disableIpv6});
 ipcMain.handle('try-enable-ipv6',event=>{requireMainWindow(event);return ipv6Network.run();});
-const updateAcceleration=require('./main/update-acceleration.cjs').createUpdateAcceleration({file:path.join(app.getPath('userData'),'update-acceleration.json'),repository:require('./update-config.json').repository,fetchFile:(url,options)=>require('electron').net.fetch(String(url),options)});
+const fetchUpdate=require('./main/update-fetch.cjs');
+const updateAcceleration=require('./main/update-acceleration.cjs').createUpdateAcceleration({file:path.join(app.getPath('userData'),'update-acceleration.json'),repository:require('./update-config.json').repository,fetchFile:fetchUpdate});
 ipcMain.handle('get-update-acceleration',event=>{requireMainWindow(event);return updateAcceleration.get();});
 ipcMain.handle('set-update-acceleration',(event,value)=>{requireMainWindow(event);return updateAcceleration.set(value);});
 ipcMain.handle('test-update-acceleration',(event,customUrl)=>{requireMainWindow(event);return updateAcceleration.test(customUrl);});
 let updateWindow;
 const updates = require('./main/auto-update.cjs').createAutoUpdate({
   file:path.join(app.getPath('userData'),'auto-update.json'), packaged:app.isPackaged, currentVersion:app.getVersion?.() || '', currentBuild:require('./package.json').screenshBuild, getUpdater,
-  downloadSource:require('./main/update-source.cjs').createUpdateSource(require('./update-config.json'),(url,options)=>require('electron').net.fetch(String(url),options),{getAcceleration:()=>updateAcceleration.get()}),
+  downloadSource:require('./main/update-source.cjs').createUpdateSource(require('./update-config.json'),fetchUpdate,{getAcceleration:()=>updateAcceleration.get()}),
   send:state=>{if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('update-state',state);updateWindow?.send(state);},
 });
 ipcMain.handle('get-update-settings', event => {requireMainWindow(event);return updates.get();});
@@ -681,6 +682,12 @@ if (!(localStoragePaths?.hasLock??app.requestSingleInstanceLock())) app.quit();
 else {
   app.on('second-instance', () => {updateWindow?.show();trayController?.show();});
   app.whenReady().then(async () => {
+    if (localStoragePaths?.hasLock) {
+      void easytierFirewall.pruneBackups();
+      setTimeout(() => {
+        void require('./main/storage-cleanup.cjs').clearLegacyCache(localStoragePaths.profile, require('electron').session.defaultSession);
+      }, 10000).unref();
+    }
     void externalObs.recoverPending().catch(() => {});
     updateWindow=require('./main/update-window.cjs').createUpdateWindow({BrowserWindow,ipcMain,updates,enter:enterMain,quit:()=>app.quit(),canQuit:()=>quitReady,install:async window=>{
       const theme=await window.webContents.executeJavaScript('document.documentElement.dataset.theme');const job=updates.beginInstall();
