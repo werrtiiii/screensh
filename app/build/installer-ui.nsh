@@ -22,7 +22,6 @@ Var screenshIcon
 Var screenshPrimary
 Var screenshFace
 Var screenshPrimaryBorder
-Var screenshCancelFace
 Var screenshCancelBorder
 Var screenshBrowseBorder
 Var screenshState
@@ -117,6 +116,15 @@ LangString screenshInvalidPath 1028 "請選擇有效的絕對安裝路徑，不�
   System::Call 'user32::InvalidateRect(p ${BORDER},p 0,i 1)'
 !macroend
 
+# Adjust only the horizontal bounds. $1 points to a scratch RECT.
+!macro screenshHorizontalBounds PARENT CONTROL LEFT WIDTH
+  System::Call 'user32::GetWindowRect(p ${CONTROL},p r1)'
+  System::Call 'user32::MapWindowPoints(p 0,p ${PARENT},p r1,i 2)'
+  System::Call '*$1(i,i.r3,i,i.r4)'
+  IntOp $4 $4 - $3
+  System::Call 'user32::SetWindowPos(p ${CONTROL},p 0,i ${LEFT},i r3,i ${WIDTH},i r4,i 0x14)'
+!macroend
+
 !macro screenshSetupFunctions
 # Use the page icon (or progress bar) as the left margin and mirror it
 # on the right. Keep MUI's vertical positions and scale with dialog units.
@@ -141,11 +149,7 @@ Function ScreenShAlignHeader
   StrCpy $5 1037
   ${Do}
     GetDlgItem $0 $HWNDPARENT $5
-    System::Call 'user32::GetWindowRect(p r0,p r1)'
-    System::Call 'user32::MapWindowPoints(p 0,p $HWNDPARENT,p r1,i 2)'
-    System::Call '*$1(i,i.r3,i,i.r4)'
-    IntOp $4 $4 - $3
-    System::Call 'user32::SetWindowPos(p r0,p 0,i r6,i r3,i r7,i r4,i 0x14)'
+    !insertmacro screenshHorizontalBounds $HWNDPARENT $0 $6 $7
     IntOp $5 $5 + 1
   ${LoopWhile} $5 <= 1038
   System::Free $1
@@ -245,18 +249,29 @@ Function ScreenShButtonState
   System::Store L
 FunctionEnd
 
+# The wizard owns Cancel across all three pages. MUI resets its text on
+# each transition, but its rounded border and caption only need creating once.
+Function ScreenShSetupCancel
+  GetDlgItem $0 $HWNDPARENT 2
+  ${NSD_SetText} $0 "$(screenshCancel)"
+  ${If} $screenshCancelBorder == ""
+    Call ScreenShButtonFace
+    StrCpy $screenshCancelBorder $8
+  ${Else}
+    SetCtlColors $screenshCancelBorder DFE2E8 DFE2E8
+    System::Call 'user32::InvalidateRect(p $screenshCancelBorder,p 0,i 1)'
+  ${EndIf}
+FunctionEnd
+
 Function ScreenShShowPage
   GetDlgItem $0 $HWNDPARENT 1
+  ShowWindow $0 ${SW_SHOW}
   StrCpy $screenshPrimary $0
   Call ScreenShButtonFace
   StrCpy $screenshFace $7
   StrCpy $screenshPrimaryBorder $8
   SetCtlColors $8 93B9E0 93B9E0
-  GetDlgItem $0 $HWNDPARENT 2
-  ${NSD_SetText} $0 "$(screenshCancel)"
-  Call ScreenShButtonFace
-  StrCpy $screenshCancelFace $7
-  StrCpy $screenshCancelBorder $8
+  Call ScreenShSetupCancel
   ${If} $screenshBrowse != 0
     StrCpy $0 $screenshBrowse
     Call ScreenShButtonFace
@@ -270,15 +285,10 @@ Function ScreenShShowPage
   ${NSD_KillTimer} ScreenShButtonState
   System::Call 'user32::DestroyWindow(p $screenshFace)'
   System::Call 'user32::DestroyWindow(p $screenshPrimaryBorder)'
-  System::Call 'user32::DestroyWindow(p $screenshCancelFace)'
-  System::Call 'user32::DestroyWindow(p $screenshCancelBorder)'
   ${NSD_FreeIcon} $screenshIcon
 FunctionEnd
 
 Function ScreenShSetupInit
-  # Windows 11: suppress the non-client outline and match the caption.
-  System::Call 'dwmapi::DwmSetWindowAttribute(p $HWNDPARENT,i 34,*i -2,i 4)'
-  System::Call 'dwmapi::DwmSetWindowAttribute(p $HWNDPARENT,i 35,*i 0xF6F4F3,i 4)'
   CreateFont $screenshTitleFont "Microsoft YaHei UI" 18 600
   CreateFont $screenshBodyFont "Microsoft YaHei UI" 10 400
   Call ScreenShSetupColors
@@ -288,6 +298,10 @@ Function ScreenShSetupColors
   GetDlgItem $0 $HWNDPARENT 1036
   ShowWindow $0 ${SW_HIDE}
   System::Call 'dwmapi::DwmSetWindowAttribute(p $HWNDPARENT, i 20, *i 0, i 4)'
+  # Set the Windows 11 frame after choosing light mode. DWM uses COLORREF.
+  System::Call 'dwmapi::DwmSetWindowAttribute(p $HWNDPARENT,i 34,*i -2,i 4)'
+  System::Call 'dwmapi::DwmSetWindowAttribute(p $HWNDPARENT,i 35,*i 0xF6F4F3,i 4)'
+  System::Call 'dwmapi::DwmSetWindowAttribute(p $HWNDPARENT,i 36,*i 0x29231F,i 4)'
   !insertmacro screenshColor $HWNDPARENT 1F2329 F3F4F6
   !insertmacro screenshColor $screenshPage 1F2329 F3F4F6
   !insertmacro screenshColor $screenshTitle 1F2329 F3F4F6
@@ -405,6 +419,23 @@ Function ScreenShSetupProgress
   Call ScreenShSetupResetControls
   SetAutoClose true
   !insertmacro MUI_HEADER_TEXT "$(screenshInstalling)" "$(screenshInstallingDetail)"
+  GetDlgItem $0 $HWNDPARENT 1
+  ShowWindow $0 ${SW_HIDE}
+  GetDlgItem $0 $HWNDPARENT 3
+  ShowWindow $0 ${SW_HIDE}
+  ShowWindow $mui.InstFilesPage.ShowLogButton ${SW_HIDE}
+  Call ScreenShSetupCancel
+  # Match the custom pages' 12u padding without hard-coding the DPI.
+  System::Call '*(i 12,i 0,i 0,i 0)p.r1'
+  System::Call 'user32::MapDialogRect(p $mui.InstFilesPage,p r1)'
+  System::Call '*$1(i.r6)'
+  System::Call 'user32::GetClientRect(p $mui.InstFilesPage,p r1)'
+  System::Call '*$1(i,i,i.r7)'
+  IntOp $7 $7 - $6
+  IntOp $7 $7 - $6
+  !insertmacro screenshHorizontalBounds $mui.InstFilesPage $mui.InstFilesPage.Text $6 $7
+  !insertmacro screenshHorizontalBounds $mui.InstFilesPage $mui.InstFilesPage.ProgressBar $6 $7
+  System::Free $1
   StrCpy $0 $mui.InstFilesPage.ProgressBar
   Call ScreenShAlignHeader
   Call ScreenShSetupColors
