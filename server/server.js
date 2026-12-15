@@ -822,7 +822,7 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
 }
 if (require.main === module) {
   const { server,io,stopMediaRelay } = createSignalingServer({ stateFile: process.env.SCREENSH_STATE_FILE || path.join(__dirname, 'data', 'server-state.json') });
-  server.listen(process.env.PORT || 31012, () => console.log('ScreenSh 服务器运行于端口 ' + server.address().port));
+  server.listen(process.env.PORT || 31012, () => console.log('Nook 服务器运行于端口 ' + server.address().port));
   let stopping=false;
   const shutdown=async()=>{if(stopping)return;stopping=true;await stopMediaRelay();io.close(()=>process.exit(0));};
   process.on('SIGTERM',()=>void shutdown());process.on('SIGINT',()=>void shutdown());

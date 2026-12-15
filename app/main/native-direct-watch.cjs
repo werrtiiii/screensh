@@ -25,7 +25,7 @@ function createNativeDirectWatch({ utilityProcess, MessageChannelMain, forwarder
   function spawnReceiver() {
     const trace=process.env.SCREENSH_TRACE==='1';
     const child=utilityProcess.fork(path.join(__dirname,'direct-watch-worker.cjs'),[],{
-      serviceName:'ScreenSh Direct Receiver', ...(trace ? {stdio:['ignore','inherit','pipe']} : {}),
+      serviceName:'Nook Direct Receiver', ...(trace ? {stdio:['ignore','inherit','pipe']} : {}),
     });
     if (trace) child.stderr?.on('data',data=>process.stderr.write(data));
     return child;
