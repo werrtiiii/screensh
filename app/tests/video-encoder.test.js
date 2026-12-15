@@ -35,6 +35,9 @@ test('silent WHIP shares omit the audio encoder and select the video-only output
     assert.deepEqual(audioEncoders, [audioExpected ? 'ffmpeg_opus' : 'ffmpeg_aac']);
     assert.equal(streamAudio.id, audioExpected ? 'ffmpeg_opus' : 'ffmpeg_aac');
     assert.equal(serviceSettings.video_only, !audioExpected);
+    assert.equal(serviceSettings.bearer_token,undefined);
+    await engine.startOutput('__web_share__',{shareAudio,webShareToken:'bridge-token'},'https://example.test/web-share/whip');
+    assert.equal(serviceSettings.bearer_token,'bridge-token');
   }
 });
 test('bundled native factory receives AMD/QSV aliases and verifies returned OBS IDs', () => {

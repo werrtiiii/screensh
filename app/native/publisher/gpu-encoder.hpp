@@ -31,14 +31,14 @@ public:
         else if (requestedEncoder == "nvenc-av1") { candidates = {"av1_nvenc"}; codecType_ = kVideoCodecAV1; }
         else if (requestedEncoder == "amf") { candidates = {"h264_amf", "h264_mf", "libx264"}; codecType_ = kVideoCodecH264; }
         else if (requestedEncoder == "amf-av1") { candidates = {"av1_amf"}; codecType_ = kVideoCodecAV1; }
-        else if (requestedEncoder == "qsv") { candidates = {"h264_qsv", "h264_mf", "libx264"}; codecType_ = kVideoCodecH264; }
+        else if (requestedEncoder == "qsv") { candidates = {"h264_qsv", "libx264"}; codecType_ = kVideoCodecH264; }
         else if (requestedEncoder == "qsv-av1") { candidates = {"av1_qsv"}; codecType_ = kVideoCodecAV1; }
         else if (requestedEncoder == "nvenc-hevc") { candidates = {"hevc_nvenc", "hevc_mf"}; codecType_ = kVideoCodecH265; }
         else if (requestedEncoder == "amf-hevc") { candidates = {"hevc_amf", "hevc_mf"}; codecType_ = kVideoCodecH265; }
         else if (requestedEncoder == "qsv-hevc") { candidates = {"hevc_qsv", "hevc_mf"}; codecType_ = kVideoCodecH265; }
         else if (requestedEncoder == "x264") { candidates = {"libx264"}; codecType_ = kVideoCodecH264; }
         else {
-            outError = "Encoder uses OBS fallback: " + requestedEncoder;
+            outError = "Unknown encoder: " + requestedEncoder;
             return false;
         }
 
@@ -60,9 +60,15 @@ public:
                 (isAmf && adapterVendorId == 0x1002) ||
                 (isQsv && adapterVendorId == 0x8086);
             if (sameGpu && tryOpenEncoder(name, true, lastErr)) return true;
-            if (isQsv) continue; // QSV opens zero-copy via AV_HWDEVICE_TYPE_QSV, otherwise fall back to *_mf
+            if (isQsv) {
+                if (!avcodec_find_encoder_by_name(name.c_str())) lastErr = "FFmpeg encoder not registered: " + name;
+                else if (!sameGpu) lastErr = "QSV requires Intel capture adapter";
+                std::fprintf(stderr, "[NativePub] %s\n", lastErr.c_str());
+                continue;
+            }
             // Cross-GPU laptops (e.g. RTX dGPU + Radeon iGPU) or zero-copy init failure: feed CPU NV12 to the HW encoder.
             if (tryOpenEncoder(name, false, lastErr)) return true;
+            std::fprintf(stderr, "[NativePub] %s\n", lastErr.c_str());
         }
         outError = lastErr.empty() ? ("No available encoder for " + requestedEncoder) : lastErr;
         return false;

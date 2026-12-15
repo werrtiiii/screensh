@@ -198,7 +198,9 @@ class ObsEngine {
       if (this.outputs.get(id) !== output || output.stopping) throw Error('OBS 推流已取消');
       const o = this.osn;
       const {ve,ae} = this.encoders ??= this.prepareEncoders(config, result.bitrate);
-      const service = output.service = o.ServiceFactory.create('whip_custom',`whip-${id}-${Date.now()}`,{server:url,video_only:config.shareAudio === false});
+      const settings = {server:url,video_only:config.shareAudio === false};
+      if (id === '__web_share__') settings.bearer_token = config.webShareToken;
+      const service = output.service = o.ServiceFactory.create('whip_custom',`whip-${id}-${Date.now()}`,settings);
       const stream = output.stream = o.SimpleStreamingFactory.create();
       stream.service = service; stream.video = video; stream.videoEncoder = ve; stream.audioEncoder = ae;
       if (id !== 'main') {

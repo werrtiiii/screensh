@@ -16,7 +16,7 @@ export class LocalScenePreview {
   rows() {
     const stats = this.stats();
     return [
-      ['播放路径', 'OBS 场景 · 编码前纹理'],
+      ['播放路径', '本机共享 · 编码前纹理'],
       ['实际分辨率', stats?.sourceWidth ? `${stats.sourceWidth} × ${stats.sourceHeight}` : '等待画面…'],
       ['已显示帧', stats?.displayed ?? 0],
     ];
@@ -51,7 +51,7 @@ export class LocalScenePreview {
     await window.electronAPI.openLocalScenePreview(this.id, this.config);
     if (!this.closed) this.timer = setInterval(() => {
       if (this.lastFrame !== undefined && performance.now() - this.lastFrame > 8000)
-        fail(Error('OBS 场景画面持续停滞'));
+        fail(Error('本机共享画面持续停滞'));
     }, 1000);
   }
   close() {

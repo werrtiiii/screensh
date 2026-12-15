@@ -51,6 +51,7 @@ LicenseBuilder([out], [label]).generate_license_text(target)
 
 function build() {
   if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('Windows x64 required');
+  require('./ffmpeg-runtime.cjs').stageFfmpeg(app);
   if (!fs.existsSync(source)) throw Error('WebRTC m144 source not found. Set SCREENSH_WEBRTC_SOURCE to the synced checkout.');
   if (run('git', ['rev-parse', 'HEAD'], true) !== revision) throw Error(`Expected WebRTC revision ${revision}`);
   if (!fs.existsSync(path.join(ffmpeg, 'libavutil', 'avconfig.h'))) throw Error('Build the FFmpeg direct decoder first');

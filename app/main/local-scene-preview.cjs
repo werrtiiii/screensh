@@ -12,6 +12,7 @@ function createLocalScenePreview(runtime) {
     if (!active || (id !== undefined && active.id !== id)) return stopping;
     const session = active;
     active = null;
+    clearTimeout(session.disconnectTimer);
     session.abort.abort(Error('本机预览已取消'));
     session.socket?.destroy();
     session.server.close();
@@ -21,13 +22,13 @@ function createLocalScenePreview(runtime) {
     return stopping = cleanup;
   }
 
-  async function open({ id, config, sender, externalSource = false }) {
+  async function open({ id, config, sender }) {
     const bridge = createDirectTextureBridge(sender);
     if (!bridge) throw Error('原始画面预览需要启用硬件加速');
     const previous = close();
     const server = net.createServer();
     const session = active = { id, server, abort:new AbortController() };
-    const signal = AbortSignal.any([session.abort.signal, AbortSignal.timeout(5500)]);
+    const signal = session.abort.signal;
     const fail = error => {
       if (active !== session) return;
       if (session.ready && !sender.isDestroyed()) sender.send('native-direct-ended', {id, message:error.message});
@@ -40,6 +41,7 @@ function createLocalScenePreview(runtime) {
     server.on('connection', socket => {
       if (active !== session || session.socket) { socket.destroy(); return; }
       session.socket = socket;
+      const token = runtime.previewToken;
       let latest, sending = false, authenticated = false;
       let remainder = Buffer.alloc(0);
       socket.setTimeout(1000, () => socket.destroy());
@@ -51,7 +53,7 @@ function createLocalScenePreview(runtime) {
         sending = true;
         void bridge(id, unit, release).then(firstFrame, error => {
           release();
-          fail(Error('OBS 场景纹理导入失败：' + error.message));
+          fail(Error('本机画面纹理导入失败：' + error.message));
         }).finally(() => {
           sending = false;
           sendLatest();
@@ -61,10 +63,11 @@ function createLocalScenePreview(runtime) {
         const frames = remainder.length ? Buffer.concat([remainder, chunk]) : chunk;
         let offset = 0;
         if (!authenticated) {
-          offset = runtime.previewToken.length;
+          offset = token.length;
           if (frames.length < offset) { remainder = frames; return; }
-          if (!frames.subarray(0, offset).equals(runtime.previewToken)) { socket.destroy(); return; }
+          if (!frames.subarray(0, offset).equals(token)) { socket.destroy(); return; }
           authenticated = true;
+          clearTimeout(session.disconnectTimer);
           socket.setTimeout(0);
         }
         for (; offset + FRAME_BYTES <= frames.length; offset += FRAME_BYTES) {
@@ -75,7 +78,7 @@ function createLocalScenePreview(runtime) {
           const slot = frame.readUInt32LE(28), format = frame.readUInt32LE(32);
           if (!handle || !pid || slot >= SLOT_COUNT || !width || !height || width > 8192 || height > 8192 ||
               !Number.isSafeInteger(timestampUs) || (format !== 1 && format !== 2)) {
-            fail(Error('OBS 场景预览收到无效纹理'));
+            fail(Error('本机画面预览收到无效纹理'));
             return;
           }
           let released = false;
@@ -85,32 +88,48 @@ function createLocalScenePreview(runtime) {
             socket.write(Buffer.from([slot]));
           };
           latest?.release();
-          latest = { release, unit:{ width, height, timestampUs, due:timestampUs / 1000,
+          // Native TimeMicros is monotonic. The renderer compares due with Date.now().
+          latest = { release, unit:{ width, height, timestampUs, due:Date.now(),
             generation:0, flags:0, texture:{ pid,handle,codedWidth:width,codedHeight:height,
               pixelFormat:format === 1 ? 'bgra' : 'rgba' } } };
         }
         remainder = frames.subarray(offset);
         sendLatest();
       });
-      socket.once('error', error => { if (authenticated) fail(error); });
+      // A native crash may close the pipe just before the child exit event.
+      // Give the owner time to rebind this subscription to the OBS pipe.
+      socket.once('error', () => socket.destroy());
       socket.once('close', () => {
-        if (session.socket === socket) session.socket = null;
-        if (authenticated) fail(Error('OBS 场景预览已断开'));
+        if (session.socket !== socket) return;
+        session.socket = null;
+        if (authenticated && active === session) session.disconnectTimer = setTimeout(()=>fail(Error('本机画面预览已断开')),300);
       });
     });
+    const listen = async () => {
+      signal.throwIfAborted();
+      await once(server.listen(runtime.previewPipe), 'listening', {signal});
+    };
+    function reopen(ready) {
+      clearTimeout(session.disconnectTimer);
+      const socket = session.socket;
+      session.socket = null;
+      socket?.destroy();
+      server.close();
+      void ready.then(listen).catch(fail);
+    }
     try {
       await previous;
       signal.throwIfAborted();
-      const result = externalSource ? {} : await runtime.startPreview(id, config);
-      signal.throwIfAborted();
-      await once(server.listen(runtime.previewPipe), 'listening', {signal});
-      await Promise.race([displayed, once(signal, 'abort').then(() => { throw signal.reason; })]);
+      const result = await runtime.startPreview(id, config, reopen);
+      await listen();
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(5500)]);
+      await Promise.race([displayed, once(deadline, 'abort').then(() => { throw deadline.reason; })]);
       signal.throwIfAborted();
       session.ready = true;
       return result;
     } catch (error) {
       await close(id);
-      if (error.name === 'TimeoutError') throw Error('未收到 OBS 原始画面，请检查显卡与共享来源');
+      if (error.name === 'TimeoutError') throw Error('未收到原始画面，请检查显卡与共享来源');
       throw error;
     }
   }

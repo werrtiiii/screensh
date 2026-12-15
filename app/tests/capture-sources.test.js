@@ -11,3 +11,14 @@ test('OBS enumeration associates scaled display labels with preview display IDs 
  let released=0;const o={InputFactory:{create:type=>({properties:{get:key=>type==='monitor_capture'&&key==='monitor_id'?{details:{items:[{name:'Monitor: 1920x1080 @ 0,0',value:'guid'}]}}:null},release(){released++;}})}};
  const result=listCaptureSources(o,[{id:42,bounds:{x:0,y:0},size:{width:1920,height:1080},scaleFactor:1.5}]);assert.equal(result[0].displayId,'42');assert.match(result[0].name,/2880×1620/);assert.equal(released,2);
 });
+
+test('desktop fallback maps physical monitor bounds and HWND without guessing missing displays',()=>{
+ const result=require('../main/capture-sources').desktopSources([
+   {id:'screen:0:0',display_id:'87',name:'screen'},
+   {id:'screen:1:0',display_id:'99',name:'gone'},
+   {id:'window:1234:0',name:'window'}
+ ],[{id:87,bounds:{x:-1280,y:0,width:1280,height:720}}],()=>({x:-1920,y:0,width:1920,height:1080}));
+ assert.equal(result.length,2);
+ assert.equal(result[0].id,'bounds:-1920,0,1920,1080');
+ assert.equal(result[1].hwnd,1234);
+});

@@ -24,6 +24,25 @@
 using namespace screensh_direct;
 
 int main(int argc, char** argv) {
+    if (argc == 3 && std::strcmp(argv[1], "--probe-encoder") == 0) {
+        ComPtr<ID3D11Device> device;
+        ComPtr<ID3D11DeviceContext> context;
+        if (!createD3D11(nullptr, device, context)) return 2;
+        GpuEncoder probe;
+        std::string error;
+        if (!probe.init(device.Get(), context.Get(), argv[2], 1280, 720, 30, 2500, true, error)) {
+            std::fprintf(stderr, "%s\n", error.c_str());
+            return 3;
+        }
+        std::puts(probe.actualEncoder().c_str());
+        return 0;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "--list-encoders") == 0) {
+        for (auto name : {"h264_nvenc","hevc_nvenc","av1_nvenc","h264_amf","hevc_amf","av1_amf",
+                          "h264_qsv","hevc_qsv","av1_qsv","h264_mf","hevc_mf","libx264"})
+            if (avcodec_find_encoder_by_name(name)) std::puts(name);
+        return 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "--list-sources") == 0) {
         return listSourcesJson();
     }
@@ -54,7 +73,7 @@ int main(int argc, char** argv) {
     const std::string sourceId = jsonGetString(*startMsg, "sourceId").value_or("");
     const int64_t sourceHwndNum = jsonGetInt(*startMsg, "sourceHwnd").value_or(0);
     const std::string captureMethod = jsonGetString(*startMsg, "captureMethod").value_or("auto");
-    const std::string videoEncoder = jsonGetString(*startMsg, "videoEncoder").value_or("nvenc");
+    std::string videoEncoder = jsonGetString(*startMsg, "videoEncoder").value_or("nvenc");
     const int reqW = static_cast<int>(jsonGetInt(*startMsg, "width").value_or(0));
     const int reqH = static_cast<int>(jsonGetInt(*startMsg, "height").value_or(0));
     const int fps = static_cast<int>(std::clamp<int64_t>(jsonGetInt(*startMsg, "frameRate").value_or(60), 15, 240));
@@ -86,7 +105,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<CaptureSource> capture;
     GpuEncoder encoder;
 
-    if (!obsMode) {
+    auto prepareVideo = [&]() -> std::string {
         if (sourceType == "window") {
             if (sourceHwndNum > 0) {
                 HWND candidate = reinterpret_cast<HWND>(static_cast<uintptr_t>(sourceHwndNum));
@@ -96,7 +115,7 @@ int main(int argc, char** argv) {
                 }
             }
             if (!targetHwnd) targetHwnd = findObsWindow(sourceId, targetPid);
-            if (!targetHwnd) { sendFallback("无法定位目标窗口"); return 0; }
+            if (!targetHwnd) { return "无法定位目标窗口"; }
             RECT r{};
             if (IsIconic(targetHwnd)) {
                 WINDOWPLACEMENT wp{sizeof(wp)};
@@ -113,17 +132,14 @@ int main(int argc, char** argv) {
             findMonitorAdapter("", adapter, tmpOut, tmpMon, mw, mh, monitor);
         } else if (sourceType == "screen") {
             if (!findMonitorAdapter(sourceId, adapter, output, monitor, srcW, srcH)) {
-                sendFallback("无法定位显示器");
-                return 0;
+                return "无法定位显示器";
             }
         } else {
-            sendFallback("不支持的采集源类型");
-            return 0;
+            return "不支持的采集源类型";
         }
 
         if (!createD3D11(adapter.Get(), d3dDevice, d3dCtx)) {
-            sendFallback("无法创建 D3D11 设备");
-            return 0;
+            return "无法创建 D3D11 设备";
         }
 
         HMONITOR activeMon = (sourceType == "window" && targetHwnd)
@@ -152,10 +168,10 @@ int main(int argc, char** argv) {
                     capture = std::move(dxgi);
                 }
             } else if (!(sourceType == "window" && targetHwnd && IsIconic(targetHwnd))) {
-                sendFallback("原生画面采集初始化失败");
-                return 0;
+                return "原生画面采集初始化失败";
             }
         }
+        if (!capture && sourceType == "screen") return "显示器采集初始化失败";
         std::fprintf(stderr, "[NativePub] capture=%s hdr=%d sdrWhiteScale=%.2f\n",
             capture ? capture->backendName() : "none", hdrInfo.isHdr ? 1 : 0, hdrInfo.sdrWhiteScale);
 
@@ -170,16 +186,21 @@ int main(int argc, char** argv) {
 
         std::string encErr;
         if (!encoder.init(d3dDevice.Get(), d3dCtx.Get(), videoEncoder, encW, encH, fps, bitrate, dynamicBitrate, encErr)) {
-            sendFallback(encErr);
-            return 0;
+            return encErr;
         }
+        return {};
+    };
+    if (!obsMode) {
+        const auto error = prepareVideo();
+        if (!error.empty()) { sendFallback(error); return 0; }
     }
+    const auto codec = obsMode ? kVideoCodecH264 : encoder.codecType();
 
     KeyframeHub keyHub;
     BweBitrateHub bweHub(obsMode ? bitrate : encoder.bitrateKbps(),
                          [&](int kbps) { if (!obsMode) encoder.updateBitrate(kbps); });
     UdpFecServer udpServer(keyHub, bweHub,
-        obsMode ? kVideoCodecH264 : encoder.codecType(),
+        codec,
         [&]() { return obsMode ? bitrate : encoder.bitrateKbps(); },
         effectiveShareAudio, audioBitrate);
     if (obsMode) udpServer.setObsMode(true);
@@ -241,11 +262,10 @@ int main(int argc, char** argv) {
         obsMode ? TestAudioDeviceModule::CreateDiscardRenderer(48000, 2) : nullptr);
     deps.audio_encoder_factory = CreateAudioEncoderFactory<StereoOpusEncoder>();
     deps.audio_decoder_factory = CreateAudioDecoderFactory<AudioDecoderOpus>();
-    std::atomic<int> ignorePliPeers{0};
     deps.video_encoder_factory = std::make_unique<PublisherVideoEncoderFactory>(
         keyHub, bweHub,
-        [&]() { return obsMode ? udpServer.codecType() : encoder.codecType(); },
-        ignorePliPeers, &webrtcInitEpoch);
+        [&]() { return obsMode ? udpServer.codecType() : codec; },
+        &webrtcInitEpoch);
     if (obsMode) {
         deps.video_decoder_factory = std::make_unique<PassthroughVideoDecoderFactory>(
             keyHub, udpServer, encodedFrames, obsWidth, obsHeight,
@@ -301,11 +321,16 @@ int main(int argc, char** argv) {
     } highResTimer;
 
     // 4. Decoupled capture thread + GPU encode/fan-out thread (3-slot triple-buffered mailbox)
+    // Keep the PeerConnections and audio thread alive across D3D generations.
+    // Only the control thread may replace the device, after both users have joined.
+    std::atomic<bool> rebuild{false}, software{false};
+    std::thread captureThread, encodeThread;
     PreviewPipe previewPipe(previewPipeName, previewToken, previewGpu);
 
     constexpr uint32_t kBlackW = 320, kBlackH = 180;
     ComPtr<ID3D11Texture2D> blackTex;
-    if (!obsMode && d3dDevice) {
+    auto createBlackTexture = [&] {
+        if (!d3dDevice) return;
         std::vector<uint32_t> blackPixels(kBlackW * kBlackH, 0xFF000000u);
         D3D11_TEXTURE2D_DESC bdesc{};
         bdesc.Width = kBlackW;
@@ -320,7 +345,7 @@ int main(int argc, char** argv) {
         binit.pSysMem = blackPixels.data();
         binit.SysMemPitch = kBlackW * 4;
         d3dDevice->CreateTexture2D(&bdesc, &binit, &blackTex);
-    }
+    };
 
     struct FrameSlot {
         ComPtr<ID3D11Texture2D> tex;
@@ -439,14 +464,7 @@ int main(int argc, char** argv) {
     const double frameIntervalUs = queryOutputFrameIntervalUs(output.Get());
 
     std::atomic<float> sdrWhiteScale{1.0f};
-    std::thread captureThread;
-    if (!obsMode) {
-        HMONITOR initMon = (sourceType == "window" && targetHwnd)
-            ? MonitorFromWindow(targetHwnd, MONITOR_DEFAULTTONEAREST)
-            : monitor;
-        MonitorHdrInfo initHdr = queryMonitorHdrInfo(initMon);
-        sdrWhiteScale.store(initHdr.sdrWhiteScale, std::memory_order_relaxed);
-        captureThread = std::thread([&, initHdr] {
+    auto captureLoop = [&](MonitorHdrInfo initHdr) {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED);
         ComPtr<IDXGIFactory1> dxgiFactory;
@@ -463,7 +481,11 @@ int main(int argc, char** argv) {
         int screenErrCount = 0;
         const int64_t capMinIntervalUs = static_cast<int64_t>(frameIntervalUs * 0.75);
 
-        while (running) {
+        while (running && !rebuild) {
+            if (FAILED(d3dDevice->GetDeviceRemovedReason())) {
+                rebuild = true;
+                break;
+            }
             const int64_t loopNowUs = TimeMicros();
             if ((loopNowUs - lastTopologyCheckUs) >= 1000000) {
                 lastTopologyCheckUs = loopNowUs;
@@ -558,8 +580,7 @@ int main(int argc, char** argv) {
                     keyHub.requestImmediate();
                     continue;
                 }
-                sendFallback("检测到 HDR 画面且 WGC 切换失败，自动回退 OBS");
-                running = false;
+                rebuild = true;
                 mailbox.notifyAll();
                 break;
             }
@@ -581,12 +602,6 @@ int main(int argc, char** argv) {
                 Sleep(std::min(200, 30 * screenErrCount));
                 capture.reset();
                 syncThreadDesktop();
-                if (d3dDevice && FAILED(d3dDevice->GetDeviceRemovedReason())) {
-                    sendFallback("显卡设备重置，自动回退 OBS");
-                    running = false;
-                    mailbox.notifyAll();
-                    break;
-                }
                 ComPtr<IDXGIAdapter1> newAdapter;
                 ComPtr<IDXGIOutput1> newOutput;
                 HMONITOR newMon = nullptr;
@@ -628,12 +643,9 @@ int main(int argc, char** argv) {
             }
         }
         SetThreadExecutionState(ES_CONTINUOUS);
-        });
-    }
+    };
 
-    std::thread encodeThread;
-    if (!obsMode) {
-        encodeThread = std::thread([&] {
+    auto encodeLoop = [&] {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         const double minIntervalUs = frameIntervalUs;
         constexpr int64_t kIdleHeartbeatUs = 200000; // 5 fps keepalive for minimized/static sources
@@ -652,8 +664,9 @@ int main(int argc, char** argv) {
         uint64_t lastEncodedSeq = 0;
         std::vector<uint8_t> encodedBytes;
         HdrToneMapper hdrToneMapper;
+        int failures = 0;
 
-        while (running) {
+        while (running && !rebuild) {
             if (udpServer.congestionBacklog()) {
                 Sleep(2);
                 continue;
@@ -737,7 +750,15 @@ int main(int argc, char** argv) {
                 std::lock_guard lock(mailbox.mu);
                 mailbox.readingIdx = -1;
             }
-            if (!ok || encodedBytes.empty()) continue;
+            if (!ok || encodedBytes.empty()) {
+                // A few delayed packets are normal during hardware encoder startup.
+                if (++failures >= 15) {
+                    software = codec == kVideoCodecH264;
+                    rebuild = true;
+                }
+                continue;
+            }
+            failures = 0;
 
             lastEncodeUs = nowUs;
             if (isNew && !isBlack) {
@@ -791,8 +812,58 @@ int main(int argc, char** argv) {
                 videoSource->push(frame);
             }
         }
-        });
-    }
+    };
+
+    auto startVideo = [&] {
+        if (obsMode) return;
+        createBlackTexture();
+        const auto hdr = queryMonitorHdrInfo(monitor);
+        sdrWhiteScale.store(hdr.sdrWhiteScale, std::memory_order_relaxed);
+        captureThread = std::thread(captureLoop, hdr);
+        encodeThread = std::thread(encodeLoop);
+    };
+    auto joinVideo = [&] {
+        mailbox.notifyAll();
+        if (captureThread.joinable()) captureThread.join();
+        if (encodeThread.joinable()) encodeThread.join();
+    };
+    startVideo();
+    int attempts = 0;
+    int64_t lastReset = 0;
+    auto recoverVideo = [&] {
+        joinVideo();
+        const auto now = TimeMillis();
+        if (now - lastReset > 30000) attempts = 0;
+        lastReset = now;
+        if (++attempts > 3) {
+            sendFallback("显卡或编码器连续重建失败");
+            running = false;
+            return;
+        }
+        if (software || (attempts > 1 && codec == kVideoCodecH264)) videoEncoder = "x264";
+        previewPipe.close();
+        for (auto& slot : mailbox.slots) slot = {};
+        mailbox.latestIdx = mailbox.readingIdx = -1;
+        mailbox.black = mailbox.needImmediateBlack = false;
+        blackTex.Reset();
+        capture.reset();
+        encoder.close();
+        d3dCtx.Reset();
+        d3dDevice.Reset();
+        output.Reset();
+        adapter.Reset();
+        monitor = nullptr;
+        const auto error = prepareVideo();
+        if (!error.empty()) {
+            std::fprintf(stderr, "[NativePub] rebuild failed: %s\n", error.c_str());
+            return; // next stats tick retries
+        }
+        std::fprintf(stderr, "[NativePub] device/encoder rebuilt, encoder=%s\n", encoder.actualEncoder().c_str());
+        out.send("{\"type\":\"rebuilt\",\"actualEncoder\":\"" + jsonEscape(encoder.actualEncoder()) + "\"}");
+        keyHub.requestImmediate();
+        rebuild = false;
+        startVideo();
+    };
 
     // 5. Signaling control loop on stdin
     std::map<std::string, std::unique_ptr<ViewerPeer>> peers;
@@ -813,9 +884,23 @@ int main(int argc, char** argv) {
         if (!msg) break;
         const std::string type = jsonGetString(*msg, "type").value_or("");
         if (type == "stop") break;
-        if (type == "updateBitrate") {
+        if (type == "rebuildVideo" && !obsMode) {
+            software = codec == kVideoCodecH264 && jsonGetBool(*msg, "software", false);
+            rebuild = true;
+            recoverVideo();
+        } else if (type == "updateBitrate") {
             if (auto kbps = jsonGetInt(*msg, "bitrate")) bweHub.setUserTarget(static_cast<int>(*kbps));
+        } else if (type == "checkFirstFrame") {
+            const auto id = jsonGetString(*msg, "peerId").value_or("");
+            signaling->PostTask([&, id] {
+                auto it = peers.find(id);
+                if (it == peers.end() || !it->second->pc) return;
+                auto pc = it->second->pc;
+                if (pc->peer_connection_state() == PeerConnectionInterface::PeerConnectionState::kConnected)
+                    pc->GetStats(make_ref_counted<FirstFrameStats>(out, id).get());
+            });
         } else if (type == "stats") {
+            if (rebuild) recoverVideo();
             out.send("{\"type\":\"stats\",\"encodedFrames\":" + std::to_string(encodedFrames.load()) +
                 ",\"configuredBitrate\":" + std::to_string(obsMode ? bitrate : encoder.bitrateKbps()) + "}");
         } else if (type == "obsReference" && obsMode) {
@@ -826,9 +911,8 @@ int main(int argc, char** argv) {
         } else if (type == "openPeer") {
             const std::string peerId = jsonGetString(*msg, "peerId").value_or("");
             const bool loopback = jsonGetBool(*msg, "loopback", false);
-            const bool ignorePli = jsonGetBool(*msg, "ignorePli", false);
             if (peerId.empty()) continue;
-            signaling->PostTask([&, peerId, loopback, ignorePli] {
+            signaling->PostTask([&, peerId, loopback] {
                 closePeerOnSignaling(peerId, "");
                 auto postFail = [&](std::string id, std::string reason) {
                     signaling->PostTask([&, id = std::move(id), reason = std::move(reason)] {
@@ -838,7 +922,7 @@ int main(int argc, char** argv) {
                 const uint32_t udpSid = udpServer.port() ? udpServer.registerPeer(peerId) : 0;
                 auto peer = std::make_unique<ViewerPeer>(peerId, loopback, out, postFail,
                     udpSid, udpServer.port(), udpServer.isAv1(), udpServer.hasAudio(), udpServer.isHevc(),
-                    &activeWebrtcPeers, ignorePli, &ignorePliPeers);
+                    &activeWebrtcPeers);
                 PeerConnectionInterface::RTCConfiguration config;
                 config.bundle_policy = PeerConnectionInterface::kBundlePolicyMaxBundle;
                 config.tcp_candidate_policy = PeerConnectionInterface::kTcpCandidatePolicyDisabled;
@@ -918,9 +1002,7 @@ int main(int argc, char** argv) {
     }
 
     running = false;
-    mailbox.notifyAll();
-    if (captureThread.joinable()) captureThread.join();
-    if (encodeThread.joinable()) encodeThread.join();
+    joinVideo();
     if (whipIngress) whipIngress->stop();
     if (wasapi) wasapi->stop();
     previewPipe.close();

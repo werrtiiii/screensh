@@ -112,7 +112,7 @@ async function run(){
       reply=>outputs.accept({id:data.id,sdp:reply.sdp}),
       ()=>outputs.accept({id:data.id,sdp:null}),
     );
-  },nodes[0].forwarder);
+  },nodes[0].forwarder,{legacy:config.sourceId==='fixture'});
   cleanup.push(async()=>{await outputs.stop();await engine.shutdown();});
   const requests=[];
   host.on('direct-share-request',({id,virtualIp})=>{
