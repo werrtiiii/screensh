@@ -21,7 +21,10 @@ Var screenshBodyFont
 Var screenshIcon
 Var screenshPrimary
 Var screenshFace
+Var screenshPrimaryBorder
 Var screenshCancelFace
+Var screenshCancelBorder
+Var screenshBrowseBorder
 Var screenshState
 Var screenshFocus
 
@@ -88,20 +91,68 @@ LangString screenshInvalidPath 1028 "請選擇有效的絕對安裝路徑，不�
   ${EndIf}
 !macroend
 
+# Unlike NSD_CreateLabel, paint the solid page background with the text
+# so redraws and PrintWindow don't depend on a second transparent paint.
+!macro screenshLabel X Y WIDTH HEIGHT CAPTION
+  nsDialogs::CreateControl STATIC ${DEFAULT_STYLES} 0 ${X} ${Y} ${WIDTH} ${HEIGHT} "${CAPTION}"
+!macroend
+
 # Resource 103 is the installerIcon (assets/branding/icon.ico).
 !macro screenshHeading CAPTION
   ${NSD_CreateIcon} 12u 9u 22u 22u ""
   Pop $0
   ${NSD_SetIconFromInstaller} $0 $screenshIcon
-  ${NSD_CreateLabel} 38u 8u 249u 24u "${CAPTION}"
+  Call ScreenShAlignHeader
+  !insertmacro screenshLabel 38u 8u 249u 24u "${CAPTION}"
   Pop $screenshTitle
   SendMessage $screenshTitle ${WM_SETFONT} $screenshTitleFont 1
 !macroend
 
+!macro screenshFocusBorder BUTTON BORDER
+  ${If} $screenshFocus == ${BUTTON}
+    SetCtlColors ${BORDER} 2563A6 2563A6
+  ${Else}
+    SetCtlColors ${BORDER} DFE2E8 DFE2E8
+  ${EndIf}
+  System::Call 'user32::InvalidateRect(p ${BORDER},p 0,i 1)'
+!macroend
+
 !macro screenshSetupFunctions
-# Clip both the native button and its caption. Inset the focused caption
-# just enough to show the keyboard focus border of the button underneath.
-Function ScreenShRoundButton
+# Use the page icon (or progress bar) as the left margin and mirror it
+# on the right. Keep MUI's vertical positions and scale with dialog units.
+Function ScreenShAlignHeader
+  System::Alloc 16
+  Pop $1
+  System::Call 'user32::GetWindowRect(p r0,p r1)'
+  System::Call 'user32::MapWindowPoints(p 0,p $HWNDPARENT,p r1,i 2)'
+  System::Call '*$1(i.r6)'
+  System::Call 'user32::GetClientRect(p $HWNDPARENT,p r1)'
+  System::Call '*$1(i,i,i.r7)'
+  IntOp $7 $7 - $6
+  GetDlgItem $0 $HWNDPARENT 1039
+  System::Call 'user32::GetWindowRect(p r0,p r1)'
+  System::Call 'user32::MapWindowPoints(p 0,p $HWNDPARENT,p r1,i 2)'
+  System::Call '*$1(i.r2,i.r3,i.r4)'
+  IntOp $7 $7 - $4
+  IntOp $7 $7 + $2
+  System::Call 'user32::SetWindowPos(p r0,p 0,i r7,i r3,i 0,i 0,i 0x15)'
+  IntOp $7 $7 - $6
+  IntOp $7 $7 - 8
+  StrCpy $5 1037
+  ${Do}
+    GetDlgItem $0 $HWNDPARENT $5
+    System::Call 'user32::GetWindowRect(p r0,p r1)'
+    System::Call 'user32::MapWindowPoints(p 0,p $HWNDPARENT,p r1,i 2)'
+    System::Call '*$1(i,i.r3,i,i.r4)'
+    IntOp $4 $4 - $3
+    System::Call 'user32::SetWindowPos(p r0,p 0,i r6,i r3,i r7,i r4,i 0x14)'
+    IntOp $5 $5 + 1
+  ${LoopWhile} $5 <= 1038
+  System::Free $1
+FunctionEnd
+
+# $0 is the control, $4 the inset in pixels. Windows owns the applied region.
+Function ScreenShRoundControl
   System::Alloc 16
   Pop $1
   System::Call 'user32::GetClientRect(p r0, p r1)'
@@ -112,31 +163,44 @@ Function ScreenShRoundButton
   IntOp $3 $3 + 1
   IntOp $2 $2 - $4
   IntOp $3 $3 - $4
-  System::Call 'gdi32::CreateRoundRectRgn(i r4,i r4,i r2,i r3,i 10,i 10)p.r1'
+  # CreateRoundRectRgn expects a diameter, not a radius.
+  IntOp $6 10 - $4
+  IntOp $6 $6 * 2
+  System::Call 'gdi32::CreateRoundRectRgn(i r4,i r4,i r2,i r3,i r6,i r6)p.r1'
   System::Call 'user32::SetWindowRgn(p r0,p r1,i 1)'
 FunctionEnd
 
 # A non-notifying STATIC returns HTTRANSPARENT. The original button continues
 # to handle clicks, dialog navigation, default actions and accessibility.
 Function ScreenShButtonFace
+  System::Call 'user32::GetParent(p r0)p.r9'
   System::Alloc 16
   Pop $1
   System::Call 'user32::GetWindowRect(p r0, p r1)'
-  System::Call 'user32::MapWindowPoints(p 0, p $HWNDPARENT, p r1, i 2)'
+  System::Call 'user32::MapWindowPoints(p 0, p r9, p r1, i 2)'
   System::Call '*$1(i.r2,i.r3,i.r4,i.r5)'
   System::Free $1
   IntOp $4 $4 - $2
   IntOp $5 $5 - $3
   ${NSD_GetText} $0 $6
   # WS_CHILD | WS_CLIPSIBLINGS | SS_CENTER | SS_CENTERIMAGE
-  System::Call 'user32::CreateWindowExW(i 0,w "STATIC",w r6,i 0x44000201,i r2,i r3,i r4,i r5,p $HWNDPARENT,p 0,p 0,p 0)p.r7'
+  System::Call 'user32::CreateWindowExW(i 0,w "STATIC",w "",i 0x44000000,i r2,i r3,i r4,i r5,p r9,p 0,p 0,p 0)p.r8'
+  SetCtlColors $8 DFE2E8 DFE2E8
+  System::Call 'user32::CreateWindowExW(i 0,w "STATIC",w r6,i 0x44000201,i r2,i r3,i r4,i r5,p r9,p 0,p 0,p 0)p.r7'
   SendMessage $0 ${WM_GETFONT} 0 0 $6
   SendMessage $7 ${WM_SETFONT} $6 0
   System::Call 'user32::GetWindowLongW(p r0,i -16)i.r6'
   IntOp $6 $6 | 0x04000000 # WS_CLIPSIBLINGS
   System::Call 'user32::SetWindowLongW(p r0,i -16,i r6)'
   StrCpy $4 0
-  Call ScreenShRoundButton
+  Call ScreenShRoundControl
+  StrCpy $0 $8
+  Call ScreenShRoundControl
+  System::Call 'user32::SetWindowPos(p r8,p 0,i 0,i 0,i 0,i 0,i 0x53)'
+  StrCpy $0 $7
+  StrCpy $4 1
+  Call ScreenShRoundControl
+  SetCtlColors $7 1F2329 FFFFFF
   # Place the caption above its button without taking focus.
   System::Call 'user32::SetWindowPos(p r7,p 0,i 0,i 0,i 0,i 0,i 0x53)'
 FunctionEnd
@@ -171,14 +235,12 @@ Function ScreenShButtonState
     ${If} $5 == $screenshPrimary
       StrCpy $4 2
     ${EndIf}
-    Call ScreenShRoundButton
+    Call ScreenShRoundControl
     GetDlgItem $0 $HWNDPARENT 2
-    StrCpy $4 0
-    ${If} $5 == $0
-      StrCpy $4 2
+    !insertmacro screenshFocusBorder $0 $screenshCancelBorder
+    ${If} $screenshBrowse != 0
+      !insertmacro screenshFocusBorder $screenshBrowse $screenshBrowseBorder
     ${EndIf}
-    StrCpy $0 $screenshCancelFace
-    Call ScreenShRoundButton
   ${EndIf}
   System::Store L
 FunctionEnd
@@ -188,10 +250,18 @@ Function ScreenShShowPage
   StrCpy $screenshPrimary $0
   Call ScreenShButtonFace
   StrCpy $screenshFace $7
+  StrCpy $screenshPrimaryBorder $8
+  SetCtlColors $8 93B9E0 93B9E0
   GetDlgItem $0 $HWNDPARENT 2
+  ${NSD_SetText} $0 "$(screenshCancel)"
   Call ScreenShButtonFace
   StrCpy $screenshCancelFace $7
-  SetCtlColors $screenshCancelFace 1F2329 FFFFFF
+  StrCpy $screenshCancelBorder $8
+  ${If} $screenshBrowse != 0
+    StrCpy $0 $screenshBrowse
+    Call ScreenShButtonFace
+    StrCpy $screenshBrowseBorder $8
+  ${EndIf}
   StrCpy $screenshState -1
   StrCpy $screenshFocus -1
   Call ScreenShButtonState
@@ -199,17 +269,24 @@ Function ScreenShShowPage
   nsDialogs::Show
   ${NSD_KillTimer} ScreenShButtonState
   System::Call 'user32::DestroyWindow(p $screenshFace)'
+  System::Call 'user32::DestroyWindow(p $screenshPrimaryBorder)'
   System::Call 'user32::DestroyWindow(p $screenshCancelFace)'
+  System::Call 'user32::DestroyWindow(p $screenshCancelBorder)'
   ${NSD_FreeIcon} $screenshIcon
 FunctionEnd
 
 Function ScreenShSetupInit
+  # Windows 11: suppress the non-client outline and match the caption.
+  System::Call 'dwmapi::DwmSetWindowAttribute(p $HWNDPARENT,i 34,*i -2,i 4)'
+  System::Call 'dwmapi::DwmSetWindowAttribute(p $HWNDPARENT,i 35,*i 0xF6F4F3,i 4)'
   CreateFont $screenshTitleFont "Microsoft YaHei UI" 18 600
   CreateFont $screenshBodyFont "Microsoft YaHei UI" 10 400
   Call ScreenShSetupColors
 FunctionEnd
 
 Function ScreenShSetupColors
+  GetDlgItem $0 $HWNDPARENT 1036
+  ShowWindow $0 ${SW_HIDE}
   System::Call 'dwmapi::DwmSetWindowAttribute(p $HWNDPARENT, i 20, *i 0, i 4)'
   !insertmacro screenshColor $HWNDPARENT 1F2329 F3F4F6
   !insertmacro screenshColor $screenshPage 1F2329 F3F4F6
@@ -253,21 +330,33 @@ Function ScreenShSetupWelcome
     Abort
   ${EndIf}
   !insertmacro screenshHeading "$(screenshWelcome)"
-  ${NSD_CreateLabel} 12u 36u 275u 18u "$(screenshIntro)"
+  !insertmacro screenshLabel 12u 36u 275u 18u "$(screenshIntro)"
   Pop $screenshSubtitle
   SendMessage $screenshSubtitle ${WM_SETFONT} $screenshBodyFont 1
-  ${NSD_CreateLabel} 12u 61u 270u 12u "$(screenshLocation)"
+  !insertmacro screenshLabel 12u 61u 270u 12u "$(screenshLocation)"
   Pop $screenshPathLabel
-  ${NSD_CreateDirRequest} 12u 78u 214u 13u "$INSTDIR"
+  # Put the border and padding behind a native, borderless directory edit.
+  nsDialogs::CreateControl STATIC ${DEFAULT_STYLES} 0 12u 76u 214u 17u ""
+  Pop $0
+  SetCtlColors $0 DFE2E8 DFE2E8
+  StrCpy $4 0
+  Call ScreenShRoundControl
+  nsDialogs::CreateControl STATIC ${DEFAULT_STYLES} 0 12u 76u 214u 17u ""
+  Pop $0
+  SetCtlColors $0 FFFFFF FFFFFF
+  StrCpy $4 1
+  Call ScreenShRoundControl
+  System::Call 'user32::SetWindowPos(p r0,p 0,i 0,i 0,i 0,i 0,i 0x13)'
+  ${NSD_CreateDirRequest} 18u 80u 202u 11u "$INSTDIR"
   Pop $screenshPath
+  System::Call 'user32::SetWindowLongW(p $screenshPath,i -20,i 0)'
+  System::Call 'user32::SetWindowPos(p $screenshPath,p 0,i 0,i 0,i 0,i 0,i 0x33)'
   SendMessage $screenshPath ${WM_SETFONT} $screenshBodyFont 1
   ${NSD_CreateBrowseButton} 232u 76u 55u 17u "$(screenshBrowseText)"
   Pop $screenshBrowse
   ${NSD_OnClick} $screenshBrowse ScreenShSetupBrowse
   GetDlgItem $0 $HWNDPARENT 1
   ${NSD_SetText} $0 "$(screenshInstall)"
-  GetDlgItem $0 $HWNDPARENT 2
-  ${NSD_SetText} $0 "$(screenshCancel)"
   GetDlgItem $0 $HWNDPARENT 3
   ShowWindow $0 ${SW_HIDE}
   Call ScreenShSetupColors
@@ -316,6 +405,8 @@ Function ScreenShSetupProgress
   Call ScreenShSetupResetControls
   SetAutoClose true
   !insertmacro MUI_HEADER_TEXT "$(screenshInstalling)" "$(screenshInstallingDetail)"
+  StrCpy $0 $mui.InstFilesPage.ProgressBar
+  Call ScreenShAlignHeader
   Call ScreenShSetupColors
   !insertmacro screenshColor $mui.InstFilesPage 1F2329 F3F4F6
   !insertmacro screenshColor $mui.InstFilesPage.Text 646A73 F3F4F6
@@ -332,12 +423,11 @@ Function ScreenShSetupFinish
   nsDialogs::Create 1018
   Pop $screenshPage
   !insertmacro screenshHeading "$(screenshComplete)"
-  ${NSD_CreateLabel} 12u 51u 270u 30u "$(screenshCompleteDetail)"
+  !insertmacro screenshLabel 12u 51u 270u 30u "$(screenshCompleteDetail)"
   Pop $screenshSubtitle
   SendMessage $screenshSubtitle ${WM_SETFONT} $screenshBodyFont 1
   ${NSD_CreateCheckbox} 12u 98u 270u 20u "$(screenshLaunch)"
   Pop $screenshRun
-  System::Call 'uxtheme::SetWindowTheme(p $screenshRun, w "", w "")'
   ${NSD_Check} $screenshRun
   GetDlgItem $0 $HWNDPARENT 1
   ${NSD_SetText} $0 "$(screenshFinish)"
