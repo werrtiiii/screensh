@@ -19,3 +19,23 @@ test('Opus stereo negotiation preserves other codecs, FEC and CRLF and is idempo
   assert.equal(channelVoiceBitrate([{id:'main',voiceBitrate:64}],'main'),64);
   assert.equal(channelVoiceBitrate([{id:'main',voiceBitrate:48}],'main'),32);
 });
+
+test('RED precedes Opus without removing fallback codecs or changing video', async () => {
+  const { preferVoiceRed } = await import('../renderer/voice-encoding.mjs');
+  const opus = { mimeType: 'audio/opus', channels: 2, clockRate: 48000 };
+  const red = { ...opus, mimeType: 'audio/red' };
+  const other = { mimeType: 'audio/PCMU' };
+  const codecs = Object.freeze([opus, other, red]);
+  const calls = [];
+  const transceiver = kind => ({ sender: { track: { kind } }, setCodecPreferences: order => calls.push([kind, order]) });
+  const pc = { getTransceivers: () => [transceiver('video'), transceiver('audio')] };
+  const apply = list => preferVoiceRed(pc, { getCapabilities: () => ({ codecs: list }) });
+  apply([opus, other]);
+  apply([red, other]);
+  apply([opus, { ...red, clockRate: 8000 }]);
+  assert.deepEqual(calls, []);
+  apply(codecs);
+  assert.deepEqual(calls, [['audio', [red, opus, other]]]);
+  pc.getTransceivers = () => [{ ...transceiver('audio'), setCodecPreferences() { throw Error('Unsupported'); } }];
+  assert.doesNotThrow(() => apply(codecs));
+});
