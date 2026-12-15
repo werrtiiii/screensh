@@ -1,7 +1,9 @@
 // Tiny NSIS fixture: bootstrap and migrate a legacy uninstaller without a shell.
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),assert=require('node:assert/strict');
 const {execFileSync,spawnSync}=require('node:child_process');
-const app=path.resolve(__dirname,'../..'),base=path.join(app,'.runtime-probe','native-installer-'+crypto.randomUUID());fs.mkdirSync(base,{recursive:true});
+const app=path.resolve(__dirname,'../..');
+const probe=path.join(app,'.runtime-probe');fs.mkdirSync(probe,{recursive:true});
+const base=path.join(fs.realpathSync.native(probe),'native-installer-'+crypto.randomUUID());fs.mkdirSync(base,{recursive:true});
 const root=path.join(base,"installation ' & 中文"),key='Software\\ScreenShNativeTest\\'+crypto.randomUUID();
 const nsis=path.join(process.env.LOCALAPPDATA,'electron-builder/Cache/nsis/nsis-3.0.4.1');
 const csc=path.join(process.env.SystemRoot,'Microsoft.NET/Framework64/v4.0.30319/csc.exe');
@@ -44,6 +46,7 @@ InstallDir "${root}"
 RequestExecutionLevel user
 SilentInstall silent
 Function .onInit
+ !insertmacro preInit
  !insertmacro customInit
 FunctionEnd
 Section

@@ -155,7 +155,8 @@ namespace ScreenSh.Windows
         {
             try
             {
-                return !Process.GetProcessById(pid).HasExited;
+                using (var process = Process.GetProcessById(pid))
+                    return !process.HasExited;
             }
             catch (ArgumentException) { return false; }
         }
@@ -198,14 +199,24 @@ namespace ScreenSh.Windows
             }
             try
             {
+                // The app may have shut down its children since enumeration.
+                // Check the same kernel object throughout, even after a failed call.
+                if (WaitForSingleObject(h, 0) == 0) return;
                 var name = new StringBuilder(32768);
                 int size = name.Capacity;
-                if (!QueryFullProcessImageName(h, 0, name, ref size) || !CI.Equals(Full(name.ToString()), Full(expected)))
+                if (!QueryFullProcessImageName(h, 0, name, ref size))
+                {
+                    if (WaitForSingleObject(h, 15000) == 0) return;
+                    throw new IOException("Cannot inspect running process");
+                }
+                if (!CI.Equals(Full(name.ToString()), Full(expected)))
+                {
+                    if (WaitForSingleObject(h, 0) == 0) return;
                     throw new IOException("Process identity changed");
-                if (!TerminateProcess(h, 1) && Alive(pid))
-                    throw new IOException("Cannot stop owned process");
+                }
+                bool stopped = TerminateProcess(h, 1);
                 if (WaitForSingleObject(h, 15000) != 0)
-                    throw new IOException("Owned process did not finish exiting");
+                    throw new IOException(stopped ? "Owned process did not finish exiting" : "Cannot stop owned process");
             }
             finally { CloseHandle(h); }
         }

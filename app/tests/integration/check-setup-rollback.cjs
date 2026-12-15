@@ -1,6 +1,8 @@
 // Real NSIS upgrade hooks and native helpers, using disposable applications only.
 const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process'),crypto=require('node:crypto'),assert=require('node:assert/strict');
-const app=path.resolve(__dirname,'../..'),base=path.join(app,'.runtime-probe','setup-rollback-'+crypto.randomUUID());
+const app=path.resolve(__dirname,'../..'),probe=path.join(app,'.runtime-probe');
+fs.mkdirSync(probe,{recursive:true});
+const base=path.join(fs.realpathSync.native(probe),'setup-rollback-'+crypto.randomUUID());
 fs.mkdirSync(base,{recursive:true});
 const csc=path.join(process.env.SystemRoot,'Microsoft.NET/Framework64/v4.0.30319/csc.exe');
 function compile(name,version){
@@ -15,6 +17,7 @@ function readJournal(file){try{return JSON.parse(fs.readFileSync(file,'utf8'));}
   const compiler=await require('app-builder-lib/out/toolsets/windows').getMakeNsisPath();
   function makensis(name,text){const file=path.join(base,name+'.nsi');fs.writeFileSync(file,'\ufeff'+text);cp.execFileSync(compiler.path,['/V2',file],{windowsHide:true,env:{...process.env,...compiler.env},stdio:'pipe'});}
   for(const scenario of ['failed-exit','incomplete-success','wrong-version','killed','early-confirm-failure','early-confirm-success','legacy-location','second-installation','success']){
+    if(process.argv.length>2&&!process.argv.slice(2).includes(scenario))continue;
     const root=path.join(base,scenario+" 安装 ' &"),key='Software\\ScreenShRollbackTest\\'+crypto.randomUUID(),uninstallKey=key+'\\Uninstall';
     const oldRoot=['legacy-location','second-installation'].includes(scenario)?root+'-old':root;
     const setup=path.join(base,scenario+'.exe'),uninstaller=path.join(base,scenario+'-uninstall.exe'),builder=path.join(base,scenario+'-builder.exe');

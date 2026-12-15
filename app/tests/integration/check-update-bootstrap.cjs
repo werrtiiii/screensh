@@ -14,6 +14,7 @@ RequestExecutionLevel user
 SilentInstall silent
 Function .onInit
 StrCpy $INSTDIR "${install}"
+!insertmacro preInit
 !insertmacro customInit
 FunctionEnd
 Section

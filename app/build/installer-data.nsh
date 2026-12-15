@@ -1,4 +1,13 @@
 !ifdef VERSION
+  # electron-builder's VERSION omits our same-version hotfix build.
+  !define SCREENSH_UPDATE_KEY "${VERSION}"
+  !ifdef PROJECT_DIR
+    !searchparse /file "${PROJECT_DIR}\package.json" '"screenshBuild":' SCREENSH_BUILD ','
+    !define /math SCREENSH_BUILD_NUMBER ${SCREENSH_BUILD} + 0
+    !if ${SCREENSH_BUILD_NUMBER} > 1
+      !define /redef SCREENSH_UPDATE_KEY "${VERSION}-b${SCREENSH_BUILD_NUMBER}"
+    !endif
+  !endif
   # Change NSIS captions only. Keep PRODUCT_FILENAME and APP_FILENAME for
   # the executables and install directory used by existing installations.
   !define /redef PRODUCT_NAME "Nook"
@@ -9,7 +18,17 @@
   Var screenshSetupTransaction
 !endif
 
-!macro customInit
+!macro preInit
+  # Run before electron-builder takes its single-instance mutex. Only the
+  # staged copy may hold it while the silent launcher waits for the result.
+  !ifndef BUILD_UNINSTALLER
+    ${If} ${Silent}
+      !insertmacro screenshBootstrap
+    ${EndIf}
+  !endif
+!macroend
+
+!macro screenshBootstrap
   !ifndef BUILD_UNINSTALLER
     # Old clients launch setup from data/updates and pass data/temp as TEMP.
     # Restart outside the install root before invoking their old uninstaller.
@@ -37,12 +56,8 @@
         SetErrorLevel 2
         Quit
       File /oname=$R8\updater.exe "${BUILD_RESOURCES_DIR}\..\res\screensh-updater.exe"
-      StrCpy $R5 "false"
       StrCpy $R4 "false"
       StrCpy $R3 "false"
-      ${If} ${Silent}
-        StrCpy $R5 "true"
-      ${EndIf}
       ClearErrors
       ${GetOptions} $R6 "--updated" $R7
       ${IfNot} ${Errors}
@@ -54,15 +69,24 @@
         StrCpy $R3 "true"
       ${EndIf}
       ClearErrors
-      Exec '"$R8\updater.exe" --bootstrap "$R8" "$INSTDIR" $0 $R5 $R4 $R3'
+      ${If} ${Silent}
+        ExecWait '"$R8\updater.exe" --bootstrap "$R8" "$INSTDIR" 0 true $R4 $R3' $0
+      ${Else}
+        Exec '"$R8\updater.exe" --bootstrap "$R8" "$INSTDIR" $0 false $R4 $R3'
+        StrCpy $0 0
+      ${EndIf}
       ${If} ${Errors}
         SetErrorLevel 2
         Quit
       ${EndIf}
-      SetErrorLevel 0
+      SetErrorLevel $0
       Quit
     ${EndIf}
   !endif
+!macroend
+
+!macro customInit
+  !insertmacro screenshBootstrap
   !ifndef BUILD_UNINSTALLER
     # Fallback handoff does not use the independent updater. The NSIS installer
     # itself signals readiness, then waits before it may stop the old client.
@@ -175,11 +199,18 @@
     !ifdef VERSION
       File /oname=$PLUGINSDIR\screensh-updater.exe "${BUILD_RESOURCES_DIR}\..\res\screensh-updater.exe"
       System::Call 'kernel32::GetCurrentProcessId()i.r0'
-      nsExec::ExecToStack '"$PLUGINSDIR\screensh-platform.exe" prepare-setup "$INSTDIR" "${VERSION}" $0 "$PLUGINSDIR\screensh-updater.exe" "${INSTALL_REGISTRY_KEY}" "${UNINSTALL_REGISTRY_KEY}" "$PLUGINSDIR\native-uninstaller.exe" --installer-report "$PLUGINSDIR\installer-detail.txt"'
+      Delete "$PLUGINSDIR\installer-detail.txt"
+      nsExec::ExecToStack '"$PLUGINSDIR\screensh-platform.exe" prepare-setup "$INSTDIR" "${SCREENSH_UPDATE_KEY}" $0 "$PLUGINSDIR\screensh-updater.exe" "${INSTALL_REGISTRY_KEY}" "${UNINSTALL_REGISTRY_KEY}" "$PLUGINSDIR\native-uninstaller.exe" --installer-report "$PLUGINSDIR\installer-detail.txt"'
       Pop $0
       Pop $1
       !insertmacro screenshReadInstallerDetail
       ${If} $0 != 0
+        ClearErrors
+        FileOpen $R9 "$INSTDIR\data\logs\installer-check.log" a
+        ${IfNot} ${Errors}
+          !insertmacro screenshWriteInstallerLog "prepare-setup"
+          FileClose $R9
+        ${EndIf}
         MessageBox MB_OK|MB_ICONEXCLAMATION "无法备份旧版本，安装已停止。$\r$\n$1" /SD IDOK
         SetErrorLevel 2
         Quit
