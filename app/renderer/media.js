@@ -335,8 +335,14 @@ export async function startScreenCapture() {
         externalObsSessionId = prep?.externalObsSessionId || null;
         directCodec = prep?.codec || 'h264';
         shareAudio = null;
-      } else if (config.videoEncoder === 'qsv-av1') {
-        try { await window.electronAPI.checkVideoEncoder(config.videoEncoder); }
+      } else if (directCodec !== 'h264') {
+        try {
+          const selected = await window.electronAPI.checkVideoEncoder(config.videoEncoder);
+          if (selected === 'x264') {
+            config.videoEncoder = selected;
+            directCodec = 'h264';
+          }
+        }
         catch (error) {
           if (current === sharingGeneration) toast(`所选编码方式不可用：${error.message}`, 'error');
           return;

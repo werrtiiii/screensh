@@ -10,7 +10,7 @@ ipcMain.handle('open-web-link',async (_event,value)=>{
   const url=new URL(value);if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw new Error('仅支持 HTTP 或 HTTPS 网页地址');
   await shell.openExternal(url.href);
 });
-const { listCaptureSources, attachCapturePreviews } = require('./main/capture-sources');
+const { desktopSources, attachCapturePreviews } = require('./main/capture-sources');
 const path = require('path');
 const os = require('os');
 const fs = require('fs');
@@ -356,6 +356,8 @@ ipcMain.handle('start-easytier', async (_event, roomId, configuredPeers, network
 });
 
 const capturePreviews=types=>desktopCapturer.getSources({types,thumbnailSize:{width:320,height:180},fetchWindowIcons:false});
+const nativePublisher = require('./main/native-direct-publisher.cjs');
+const legacyPublisher = nativePublisher.useLegacyPublisher();
 const platformSourceLister=require('./main/platform-sources.cjs').createPlatformSourceLister();
 let cachedSources = null, cachedSourcesAt = 0, pendingSources = null;
 const cachedPreviews = new Map(), pendingPreviews = new Map();
@@ -374,10 +376,11 @@ async function listFastSources(maxAgeMs = 1200) {
       const nativeList = await listNativeCaptureSources(displays);
       if (nativeList.length) { cachedSources = nativeList; cachedSourcesAt = Date.now(); return nativeList; }
     } catch {}
-    const obsList = await obs.sources(displays);
-    cachedSources = obsList;
+    cachedSources = legacyPublisher ? await obs.sources(displays) : desktopSources(
+      await desktopCapturer.getSources({types:['window','screen'],thumbnailSize:{width:0,height:0}}),
+      displays, bounds => screen.dipToScreenRect(null,bounds));
     cachedSourcesAt = Date.now();
-    return obsList;
+    return cachedSources;
   })().finally(() => { pendingSources = null; });
   return pendingSources;
 }
@@ -423,27 +426,31 @@ ipcMain.handle('get-screens', async (event, previewType) => {
 ipcMain.handle('check-video-encoder', (event,encoder) => {
   requireMainWindow(event);
   if (!require('./main/video-encoder').isVideoEncoder(encoder)) throw Error('视频编码器选项无效');
-  return obs.checkVideoEncoder(encoder);
+  return legacyPublisher ? obs.checkVideoEncoder(encoder) : nativePublisher.probeEncoder(encoder);
 });
 ipcMain.handle('get-encoder-recommendations', async event => {
   requireMainWindow(event);
   const all = ['nvenc', 'nvenc-av1', 'nvenc-hevc', 'amf', 'amf-av1', 'amf-hevc', 'qsv', 'qsv-av1', 'qsv-hevc', 'x264'];
   if (process.platform !== 'win32') return { available: ['x264'], recommended: 'x264', primaryVendor: '' };
   try {
+    const registered = legacyPublisher ? all : await nativePublisher.registeredEncoders(all);
     const info = await app.getGPUInfo('basic');
     const devices = Array.isArray(info?.gpuDevice) ? info.gpuDevice : [];
     const vendorName = id => id === 0x10DE ? 'nvidia' : id === 0x1002 ? 'amd' : id === 0x8086 ? 'intel' : '';
     const vendors = [...new Set(devices.map(d => vendorName(Number(d?.vendorId))).filter(Boolean))];
-    if (!vendors.length) return { available: all, recommended: 'x264', primaryVendor: '' };
+    if (!vendors.length) return { available: registered, recommended: 'x264', primaryVendor: '' };
     const activeDev = devices.find(d => d?.active && vendorName(Number(d.vendorId)));
     const primaryVendor = vendorName(Number(activeDev?.vendorId)) || vendors[0];
     const orderedVendors = [primaryVendor, ...vendors.filter(v => v !== primaryVendor)];
     const byVendor = { nvidia: ['nvenc', 'nvenc-av1', 'nvenc-hevc'], amd: ['amf', 'amf-av1', 'amf-hevc'], intel: ['qsv', 'qsv-av1', 'qsv-hevc'] };
-    const available = [...orderedVendors.flatMap(v => byVendor[v] || []), 'x264'];
-    const recommended = byVendor[primaryVendor]?.[0] || 'x264';
+    const available = [...orderedVendors.flatMap(v => byVendor[v] || []), 'x264'].filter(id => registered.includes(id));
+    const recommended = available[0] || 'x264';
+    if (vendors.includes('intel') && !registered.includes('qsv'))
+      console.warn('[Native publisher] FFmpeg has no QSV encoders. Using', recommended);
     return { available, recommended, primaryVendor };
-  } catch {
-    return { available: all, recommended: 'x264', primaryVendor: '' };
+  } catch (error) {
+    console.warn('[Encoder probe]',error.message);
+    return { available: legacyPublisher ? all : ['x264'], recommended: 'x264', primaryVendor: '' };
   }
 });
 
@@ -518,12 +525,18 @@ function stopShare() {
 function getDirectOutputs() {
   return directOutputs ||= require('./main/direct-share-outputs.cjs').createDirectShareOutputs(obs,(channel,payload)=>{
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel,payload);
-  },tunnelForwarder);
+  },tunnelForwarder,{legacy:legacyPublisher});
 }
 async function publishShare(config, url) {
   if (config.sourceType === 'obs') return externalObs.start(url);
-  if (require('./main/native-direct-publisher.cjs').canUseNativeDirectPublisher(config)) {
+  if (!legacyPublisher) {
+    if (!nativePublisher.canUseNativeDirectPublisher(config)) throw Error('原生发布组件不可用，请重新安装');
     const current = generation;
+    if (/-(av1|hevc)$/.test(config.videoEncoder)) {
+      const videoEncoder = await nativePublisher.probeEncoder(config.videoEncoder);
+      if (current !== generation) throw Error('共享启动已取消');
+      config = {...config,videoEncoder};
+    }
     return getDirectOutputs().startWhip(config, url, message => {
       if (current !== generation) return;
       mainWindow?.webContents.send('share-ended', {native:true, message});
@@ -635,17 +648,13 @@ ipcMain.handle('update-direct-share-bitrate', (event, bitrate) => {
     throw Error('无法调整直连共享码率');
   return directOutputs.updateBitrate(bitrate);
 });
-let localScenePreview, previewRuntime;
+let localScenePreview;
 ipcMain.handle('open-local-scene-preview', (event, id, config) => {
   requireMainWindow(event); validateConfig(config);
   if (runtimeLeave || quitting || shareStop || !virtualIp || shareStart || externalObs.active ||
     config.sourceType === 'obs' || typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw Error('无法订阅本机共享画面');
-  const runtime = require('./main/native-direct-publisher.cjs').canUseNativeDirectPublisher(config) ? getDirectOutputs() : obs;
-  if (runtime !== previewRuntime) {
-    void localScenePreview?.close()?.catch(console.error);
-    previewRuntime = runtime;
-    localScenePreview = require('./main/local-scene-preview.cjs').createLocalScenePreview(runtime);
-  }
+  localScenePreview ??= require('./main/local-scene-preview.cjs').createLocalScenePreview(
+    legacyPublisher ? obs : getDirectOutputs());
   return localScenePreview.open({id,config,sender:event.sender});
 });
 ipcMain.handle('close-local-scene-preview', (event,id) => {

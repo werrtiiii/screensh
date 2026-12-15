@@ -45,4 +45,19 @@ function attachCapturePreviews(sources, previews, quality = 75) {
     return source;
   });
 }
-module.exports = { listCaptureSources, attachCapturePreviews };
+// Chromium screen indices are not DXGI output indices. Resolve by display
+// identity and physical bounds so a missing monitor never selects another one.
+function desktopSources(items, displays, physicalBounds) {
+  return items.flatMap(item => {
+    const window = /^window:(\d+):/.exec(item.id);
+    if (window) {
+      const hwnd = Number(window[1]);
+      return hwnd > 0 && Number.isSafeInteger(hwnd) ? [{type:'window',id:item.id,name:item.name,hwnd}] : [];
+    }
+    const display = displays.find(d => String(d.id) === item.display_id);
+    if (!display || !item.id.startsWith('screen:')) return [];
+    const {x,y,width,height} = physicalBounds(display.bounds);
+    return [{type:'screen',id:'bounds:' + [x,y,width,height].join(','),displayId:item.display_id,name:item.name}];
+  });
+}
+module.exports = { listCaptureSources, attachCapturePreviews, desktopSources };

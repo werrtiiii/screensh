@@ -198,7 +198,7 @@ async function startSource(store) {
 
 async function startPublisher({ hwnd, bitrate }) {
   const child = spawn(path.join(appDir, 'res/screensh-direct-publisher.exe'), [], {
-    cwd: path.dirname(require.resolve('obs-studio-node/package.json')),
+    cwd: path.join(appDir,'res/ffmpeg'),
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe'],
   });

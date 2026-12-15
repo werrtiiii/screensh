@@ -13,8 +13,14 @@ app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 app.whenReady().then(async()=>{
   const mtx = new ManagedProcess('MTX');
   const obs = new ScreenObsRuntime(path.join(profile,'obs'),console.error);
-  const outputs = createDirectShareOutputs(obs,console.error);
-  const legacy = process.env.SCREENSH_DISABLE_NATIVE_PUBLISHER==='1';
+  let publisher;
+  const outputs = createDirectShareOutputs(obs,console.error,null,{
+    createPublisher(options) {
+      publisher = require('../../main/native-direct-publisher.cjs').createNativeDirectPublisher(options);
+      return publisher;
+    },
+  });
+  const legacy = require('../../main/native-direct-publisher.cjs').useLegacyPublisher();
   const raw = createLocalScenePreview(legacy ? obs : outputs);
   const guard = setTimeout(()=>{mtx.child?.kill();app.exit(1);},29000);
   try {
@@ -46,6 +52,13 @@ app.whenReady().then(async()=>{
     console.log('WHEP', result.framesDecoded, result.rgb, result.audioEnergy);
     assert.ok(result.framesDecoded>0 && result.rgb[2]>100 && result.rgb[2]>result.rgb[0]);
     assert.equal(result.audioEnergy!==undefined,config.shareAudio);
+    if (!legacy && process.env.SCREENSH_TEST_REBUILD === '1') {
+      publisher.rebuildVideo(true);
+      const recovered = await viewer.webContents.executeJavaScript('verifyStream()');
+      console.log('REBUILT',info.actualEncoder,recovered.framesDecoded);
+      assert.equal(info.actualEncoder,'libx264');
+      assert.ok(recovered.framesDecoded>5);
+    }
     await preview();
     if (!legacy) assert.ok(outputs.publishing);
   } catch(error) {console.error(error.stack,mtx.output);process.exitCode=1;}

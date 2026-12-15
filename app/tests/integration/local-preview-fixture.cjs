@@ -24,7 +24,7 @@ async function verifyLocalPreview(directory, multipleRemote = false) {
     fs.writeFileSync(path.join(profile,'synthetic.wav'),tone);
   }
   const engine = new ScreenObsRuntime(profile,(message,id)=>outputs.fail(id,message));
-  const outputs = createDirectShareOutputs(engine,(channel,data)=>clients.get(data.id)?.send(channel,data));
+  const outputs = createDirectShareOutputs(engine,(channel,data)=>clients.get(data.id)?.send(channel,data),null,{legacy:true});
   const raw = process.env.SCREENSH_TEST_RAW_PREVIEW === 'true';
   const scenePreview = raw && createLocalScenePreview(engine);
   let remote;

@@ -66,7 +66,7 @@ test('direct sharing stops before server registration when qsv-av1 fails encoder
   assert.equal(r.state.isSharing,false);assert.equal(r.state.startingShare,false);
   assert.ok(r.notifications.some(message=>message.includes('所选编码方式不可用')&&message.includes('AV1')));
 });
-test('direct sharing registers after qsv-av1 preflight and skips OBS preflight for native direct encoders', async()=>{
+test('direct sharing probes advanced codecs before signaling and skips H264 preflight', async()=>{
   const checked=[],requests=[];
   const r=renderer({checkVideoEncoder:async encoder=>{checked.push(encoder);}},async(name,payload)=>{requests.push({name,payload});return {};});
   Object.assign(r.state,{isSharing:false,selectedSourceId:'window-1',selectedSourceType:'window',preferDirectShare:true,directShareSupported:true,videoEncoder:'qsv-av1'});
@@ -78,7 +78,8 @@ test('direct sharing registers after qsv-av1 preflight and skips OBS preflight f
     await r.stopSharing();
     Object.assign(r.state,{selectedSourceId:'window-1',selectedSourceType:'window',videoEncoder});
     await r.startScreenCapture();
-    assert.deepEqual(checked,['qsv-av1']);
+    if (directCodec === 'h264') assert.deepEqual(checked,['qsv-av1']);
+    else assert.equal(checked.at(-1),videoEncoder);
     assert.equal(requests.at(-1)?.name,'start-sharing');
     assert.equal(requests.at(-1)?.payload.directCodec,directCodec);
     assert.equal(r.state.isSharing,true);
@@ -213,4 +214,15 @@ test('renderer revokes server publication only after native output cleanup finis
   const gate=deferred(),r=renderer({stopSharing:()=>gate.promise});
   const pending=r.stopSharing();await tick();assert.equal(r.emitted.some(([event])=>event==='stop-sharing'),false);
   gate.resolve();await pending;assert.equal(r.emitted.filter(([event])=>event==='stop-sharing').length,1);
+});
+
+test('unavailable AV1 signals H264 before starting the first viewer',async()=>{
+  const r=renderer({checkVideoEncoder:async()=> 'x264'},async(name,payload)=>{
+    assert.equal(payload.directCodec,'h264');
+    return {};
+  });
+  Object.assign(r.state,{isSharing:false,selectedSourceId:'window-1',selectedSourceType:'window',preferDirectShare:true,directShareSupported:true,videoEncoder:'qsv-av1'});
+  await r.startScreenCapture();
+  assert.equal(r.state.isSharing,true);
+  assert.equal(r.getActiveShareConfig().videoEncoder,'x264');
 });

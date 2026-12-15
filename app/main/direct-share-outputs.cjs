@@ -1,14 +1,14 @@
 const { createDirectSharePublisher } = require('./direct-share-publisher.cjs');
-const { createNativeDirectPublisher, canUseNativeDirectPublisher } = require('./native-direct-publisher.cjs');
+const { createNativeDirectPublisher, canUseNativeDirectPublisher, useLegacyPublisher } = require('./native-direct-publisher.cjs');
 
 const { randomUUID, randomBytes } = require('node:crypto');
 
-function createDirectShareOutputs(engine, notify, forwarder, createPublisher = createNativeDirectPublisher) {
+function createDirectShareOutputs(engine, notify, forwarder, {createPublisher = createNativeDirectPublisher, legacy = useLegacyPublisher()} = {}) {
   const previewPipe = '\\\\.\\pipe\\screensh-native-' + randomUUID();
   const previewToken = Buffer.from(randomBytes(16).toString('hex'));
-  let previewId, whip;
+  let previewId, whip, draining;
 
-  function publisher() {
+  function getNativePublisher() {
     if (nativePub) return nativePub;
     const pub = nativePub = createPublisher({
       forwarder, previewPipe, previewToken,
@@ -16,7 +16,7 @@ function createDirectShareOutputs(engine, notify, forwarder, createPublisher = c
         if (nativePub !== pub) return;
         nativePub = null;
         console.warn('[Native publisher]', reason);
-        void pub.stop().catch(console.error);
+        draining = pub.stop().catch(console.error);
         fail(undefined, reason);
         whip?.end(reason);
         if (webShareActive) {
@@ -32,12 +32,12 @@ function createDirectShareOutputs(engine, notify, forwarder, createPublisher = c
     clearHealth();
     const pub = nativePub;
     nativePub = null;
-    await pub?.stop();
+    await Promise.all([pub?.stop(),draining]);
   }
 
   const outputs = new Map();
   let stopping, recovery, healthTimer, stalledSince, recoveryCount=0, fallbackEncoder;
-  let nativePub, nativeDisabled = false, externalObsPrepared = false, webShareActive = false;
+  let nativePub, externalObsPrepared = false, webShareActive = false;
   const encoderFrames = new Map();
   function clearHealth() {
     clearInterval(healthTimer);
@@ -99,8 +99,9 @@ function createDirectShareOutputs(engine, notify, forwarder, createPublisher = c
     previewPipe, previewToken,
     async startPreview(id, config) {
       if (stopping || previewId) throw Error('本机预览无法启动');
+      if (legacy) throw Error('原生预览已关闭');
       previewId = id;
-      try { return await publisher().ensureStarted(config); }
+      try { return await getNativePublisher().ensureStarted(config); }
       catch (error) { await this.stopPreview(id); throw error; }
     },
     async stopPreview(id) {
@@ -113,13 +114,13 @@ function createDirectShareOutputs(engine, notify, forwarder, createPublisher = c
       const session = whip = {
         id:randomUUID(),
         end(message) {
-          if (session !== whip || !session.started) return;
+          if (session !== whip) return;
           whip = null;
-          onEnd(message);
+          if (session.started) onEnd(message);
           void releaseIdle().catch(console.error);
         },
       };
-      const pub = publisher();
+      const pub = getNativePublisher();
       try {
         const info = await pub.ensureStarted(config);
         if (session !== whip) throw Error('共享启动已取消');
@@ -156,27 +157,21 @@ function createDirectShareOutputs(engine, notify, forwarder, createPublisher = c
         if (isObsSource && (!externalObsPrepared || !nativePub?.active)) {
           throw Error('外部 OBS 直连未就绪');
         }
-        const tryNative = isObsSource || (!nativeDisabled && !engine.outputs?.size && canUseNativeDirectPublisher({...config, videoEncoder:encoder}));
-        if (tryNative) {
-          try {
-            const pub = publisher();
-            const info = await pub.ensureStarted({...config, videoEncoder:encoder});
-            if (output.stopping) return info;
-            output.native = true;
-            await pub.openPeer({
-              peer, virtualIp, noTun,
-              sendOffer: offer => notify(local ? 'local-preview-offer' : 'direct-share-local-offer', offer),
-              onEnd: msg => fail(peer.id, local ? '本机预览连接中断' : (msg || '媒体连接已中断')),
-            });
-            return info;
-          } catch (error) {
-            if (isObsSource || !error?.fallback || output.stopping) throw error;
-            console.warn('[Native publisher] falling back to OBS:', error.message);
-            nativeDisabled = true;
-            const pub = nativePub; nativePub = null;
-            await pub?.stop().catch(()=>{});
-          }
+        if (isObsSource || !legacy) {
+          if (!isObsSource && !canUseNativeDirectPublisher({...config,videoEncoder:encoder}))
+            throw Error('原生发布组件不可用，请重新安装');
+          const pub = getNativePublisher();
+          const info = await pub.ensureStarted({...config, videoEncoder:encoder});
+          if (output.stopping) return info;
+          output.native = true;
+          await pub.openPeer({
+            peer, virtualIp, noTun,
+            sendOffer: offer => notify(local ? 'local-preview-offer' : 'direct-share-local-offer', offer),
+            onEnd: msg => fail(peer.id, local ? '本机预览连接中断' : (msg || '媒体连接已中断')),
+          });
+          return info;
         }
+        // Explicit legacy mode keeps the OBS WHIP adapter and its recovery policy.
         if (!healthTimer && engine.outputFrameCount) {
           healthTimer=setInterval(()=>{try{pollEncoder();}catch(error){console.error('[Direct encoder]',error.message);}},1000);
           healthTimer.unref?.();
@@ -198,8 +193,7 @@ function createDirectShareOutputs(engine, notify, forwarder, createPublisher = c
       externalObsPrepared = true;
       let obsResult;
       try {
-        publisher();
-        const readyInfo = await nativePub.ensureStarted(config, {
+        const readyInfo = await getNativePublisher().ensureStarted(config, {
           onWhipReady: async whipUrl => {
             obsResult = await startExternalObs(whipUrl);
           },
@@ -227,7 +221,7 @@ function createDirectShareOutputs(engine, notify, forwarder, createPublisher = c
         throw Error('当前编码或共享来源不支持直连网页分享补推');
       if (webShareActive) throw Error('网页分享已启动');
       webShareActive = true;
-      const pub = publisher();
+      const pub = getNativePublisher();
       try {
         await pub.ensureStarted(config);
         if (!webShareActive || nativePub !== pub) throw Error('网页分享已取消');
@@ -259,14 +253,13 @@ function createDirectShareOutputs(engine, notify, forwarder, createPublisher = c
     stop() {
       clearHealth();
       fallbackEncoder=undefined;
-      nativeDisabled=false;
       externalObsPrepared=false;
       webShareActive=false;
       recoveryCount=0;
       whip = previewId = null;
       const pub = nativePub;
       nativePub = null;
-      return stopping ||= Promise.allSettled([...outputs.keys()].map(stopOutput).concat(pub ? [pub.closePeer('__web_share__').catch(() => {}).then(() => pub.stop())] : [])).then(results=>{
+      return stopping ||= Promise.allSettled([...outputs.keys()].map(stopOutput).concat(draining, pub?.stop())).then(results=>{
         const errors=results.filter(result=>result.status==='rejected').map(result=>result.reason);
         if (errors.length) throw new AggregateError(errors,errors.map(error=>error.message).join('；'));
       }).finally(()=>{stopping=null;});

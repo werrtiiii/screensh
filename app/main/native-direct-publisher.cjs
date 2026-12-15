@@ -7,17 +7,47 @@ function resource(name) {
   return fs.existsSync(packaged) ? packaged : path.resolve(__dirname, '../res', name);
 }
 
+function useLegacyPublisher() {
+  return process.env.SCREENSH_USE_OBS_PUBLISHER === '1' || process.env.SCREENSH_DISABLE_NATIVE_PUBLISHER === '1';
+}
+
+async function encoderQuery(...args) {
+  const exe = resource('screensh-direct-publisher.exe');
+  const {stdout} = await require('node:util').promisify(execFile)(exe,args,{
+    cwd:path.join(path.dirname(exe),'ffmpeg'),windowsHide:true,timeout:4500,
+  });
+  return stdout.trim();
+}
+async function registeredEncoders(options) {
+  const names = new Set((await encoderQuery('--list-encoders')).split(/\s+/));
+  return options.filter(id => {
+    const [vendor, codec = 'h264'] = id.split('-');
+    return names.has(id === 'x264' ? 'libx264' : codec + '_' + vendor);
+  });
+}
+async function probeEncoder(encoder) {
+  try {
+    const actual = await encoderQuery('--probe-encoder',encoder);
+    if (actual !== 'libx264' || encoder === 'x264') return encoder;
+    console.warn('[Native publisher]', encoder, 'unavailable, using libx264');
+  } catch (error) {
+    if (encoder === 'x264') throw error;
+    console.warn('[Native publisher]', encoder, error.message, 'retrying libx264');
+    await encoderQuery('--probe-encoder','x264');
+  }
+  return 'x264';
+}
+
 function hasNativeDirectPublisher() {
   return process.platform === 'win32' &&
-    process.env.SCREENSH_DISABLE_NATIVE_PUBLISHER !== '1' &&
     fs.existsSync(resource('screensh-direct-publisher.exe'));
 }
 
 function canUseNativeDirectPublisher(config) {
   if (!hasNativeDirectPublisher()) return false;
   if (config?.sourceType === 'obs') return true;
-  if (!['screen', 'window'].includes(config?.sourceType)) return false;
-  return ['nvenc', 'nvenc-av1', 'nvenc-hevc', 'amf', 'amf-av1', 'amf-hevc', 'qsv', 'qsv-hevc', 'x264'].includes(config?.videoEncoder);
+  if (useLegacyPublisher() || !['screen', 'window'].includes(config?.sourceType ?? 'screen')) return false;
+  return require('./video-encoder').isVideoEncoder(config?.videoEncoder ?? 'x264');
 }
 
 function stripWhipSdp(sdp) {
@@ -33,7 +63,7 @@ function stripWhipSdp(sdp) {
 
 function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onFallback }) {
   let child, closed = false, starting, readyInfo, tunnelModules;
-  let encodedFrames = 0, statsTimer;
+  let encodedFrames = 0, statsTimer, stalledTicks = 0;
   const peers = new Map(), deleting = new Set();
 
   const imports = () => tunnelModules ??= Promise.all([
@@ -113,10 +143,8 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
     closed = false;
     starting = (async () => {
       const executable = resource('screensh-direct-publisher.exe');
-      const obs = path.dirname(require.resolve('obs-studio-node/package.json'))
-        .replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
       const proc = child = spawn(executable, [], {
-        cwd: obs, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+        cwd: path.join(path.dirname(executable), 'ffmpeg'), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
       });
       proc.stdin.on('error', () => {}); // exit owns teardown, including a broken pipe during stop
       let readyResolve, readyReject, settled = false;
@@ -156,16 +184,33 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
               width: msg.width, height: msg.height, bitrate: msg.bitrate,
               actualEncoder: msg.actualEncoder, codec: msg.codec, captureBackend: msg.captureBackend,
             };
+            const actual = msg.actualEncoder;
+            const requested = config.videoEncoder || 'x264';
+            const expected = requested === 'x264' ? 'libx264' : '_' + requested.split('-')[0];
+            if (actual && !actual.endsWith(expected))
+              console.warn('[Native publisher] requested',requested,'selected',actual,stderr.trim());
             statsTimer = setInterval(() => sendJson({ type: 'stats' }), 1000);
             statsTimer.unref?.();
             readyResolve(readyInfo);
+          } else if (msg.type === 'rebuilt') {
+            if (readyInfo) readyInfo.actualEncoder = msg.actualEncoder;
+            console.warn('[Native publisher] rebuilt after device loss or encoder failure:',msg.actualEncoder);
           } else if (msg.type === 'fallback') {
             clearTimeout(startTimer);
             const err = Object.assign(Error(msg.reason || '原生共享不支持当前环境'), { fallback: true });
             if (!settled) readyReject(err);
             else onFallback?.(msg.reason);
           } else if (msg.type === 'stats') {
-            if (Number.isFinite(msg.encodedFrames)) encodedFrames = msg.encodedFrames;
+            if (!Number.isFinite(msg.encodedFrames)) continue;
+            // Static or minimized native sources emit a heartbeat. External OBS
+            // owns its encoder and can legitimately pause indefinitely.
+            stalledTicks = encodedFrames === msg.encodedFrames ? stalledTicks + 1 : 0;
+            encodedFrames = msg.encodedFrames;
+            if (config.sourceType !== 'obs' && stalledTicks === 5) {
+              console.warn('[Native publisher] no encoded video for 5s, rebuilding capture and encoder');
+              sendJson({type:'rebuildVideo',software:true});
+              stalledTicks = 0;
+            }
           } else if (msg.type === 'offer') {
             const entry = peers.get(msg.peerId);
             if (!entry) continue;
@@ -228,11 +273,11 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
       try { previewGpu = await require('./direct-texture-bridge.cjs').getActiveGpuAdapterId(); } catch {}
       sendJson({
         type: 'start',
-        sourceType: config.sourceType,
+        sourceType: config.sourceType || 'screen',
         sourceId: String(config.sourceId ?? ''),
         sourceHwnd: Number.isSafeInteger(config.sourceHwnd) && config.sourceHwnd > 0 ? config.sourceHwnd : 0,
         captureMethod: config.captureMethod || 'auto',
-        videoEncoder: config.videoEncoder || 'nvenc',
+        videoEncoder: config.videoEncoder || 'x264',
         width: res[0] || 0,
         height: res[1] || 0,
         frameRate: config.frameRate || 60,
@@ -263,6 +308,10 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
         closeTunnelScope: id => forwarder.close(id),
       });
       advertise = sdp => advertiseDirectShare(tunnel, { type: 'offer', sdp }, virtualIp);
+    }
+    if (closed || !child) {
+      await tunnel?.close();
+      throw Error('共享已停止');
     }
     const entry = { peer, tunnel, loopback, advertise, sendOffer, onEnd };
     peers.set(peer.id, entry);
@@ -314,6 +363,9 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
     openWhipRelay,
     acceptPeer,
     closePeer,
+    rebuildVideo(software = false) {
+      sendJson({type:'rebuildVideo',software});
+    },
     requestKeyframe() {
       if (!child || closed) return false;
       sendJson({ type: 'requestKeyframe' });
@@ -335,10 +387,8 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
 function listNativeCaptureSources(displays = []) {
   const executable = resource('screensh-direct-publisher.exe');
   if (process.platform !== 'win32' || !fs.existsSync(executable)) return Promise.reject(Error('原生枚举组件不可用'));
-  const obs = path.dirname(require.resolve('obs-studio-node/package.json'))
-    .replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
   return new Promise((resolve, reject) => {
-    execFile(executable, ['--list-sources'], { cwd: obs, windowsHide: true, timeout: 2500, maxBuffer: 2 * 1024 * 1024 }, (error, stdout) => {
+    execFile(executable, ['--list-sources'], { cwd: path.join(path.dirname(executable), 'ffmpeg'), windowsHide: true, timeout: 2500, maxBuffer: 2 * 1024 * 1024 }, (error, stdout) => {
       if (error) return reject(error);
       try {
         const raw = JSON.parse(stdout);
@@ -361,4 +411,4 @@ function listNativeCaptureSources(displays = []) {
   });
 }
 
-module.exports = { createNativeDirectPublisher, hasNativeDirectPublisher, canUseNativeDirectPublisher, listNativeCaptureSources, stripWhipSdp };
+module.exports = { useLegacyPublisher, registeredEncoders, probeEncoder, createNativeDirectPublisher, hasNativeDirectPublisher, canUseNativeDirectPublisher, listNativeCaptureSources, stripWhipSdp };

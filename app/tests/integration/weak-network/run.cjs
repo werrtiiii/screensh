@@ -101,7 +101,7 @@ async function startProxy(args) {
 // Speaks the same stdin/stdout protocol as main/native-direct-publisher.cjs.
 async function startPublisher({ hwnd, bitrate }) {
   const child = spawn(path.join(app, 'res/screensh-direct-publisher.exe'), [], {
-    cwd:path.dirname(require.resolve('obs-studio-node/package.json')), windowsHide:true, stdio:['pipe', 'pipe', 'pipe'] });
+    cwd:path.join(app,'res/ffmpeg'), windowsHide:true, stdio:['pipe', 'pipe', 'pipe'] });
   const stats = [], offers = new Map();
   let stderr = '', buffer = Buffer.alloc(0), timer;
   const send = message => {

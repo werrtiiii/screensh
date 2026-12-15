@@ -9,7 +9,7 @@ test('a stalled shared encoder is reopened and then falls back to software H264'
     outputFrameCount:id=>frames.get(id),
     async startOutput(id,config){frames.set(id,0);encoders.push(config.videoEncoder);},
     async stopOutput(id){frames.delete(id);},
-  },(event,payload)=>ended.push({event,...payload}));
+  },(event,payload)=>ended.push({event,...payload}),undefined,{legacy:true});
   t.after(()=>outputs.stop());
   const start=id=>outputs.start({
     peer:{id,virtualIp:'127.0.0.1'},virtualIp:'127.0.0.1',local:true,config:{videoEncoder:'nvenc'},
@@ -39,7 +39,7 @@ test('a stalled shared encoder is reopened and then falls back to software H264'
 
 test('preview and WHIP share capture until the last subscriber leaves', async () => {
   let instances=0, stops=0, session, failure;
-  const outputs=createDirectShareOutputs({},()=>{},null,({previewPipe,previewToken})=>{
+  const outputs=createDirectShareOutputs({},()=>{},null,{createPublisher:({previewPipe,previewToken})=>{
     assert.ok(previewPipe.includes('screensh-native-'));
     assert.equal(previewToken.toString().length,32);
     instances++;
@@ -47,7 +47,7 @@ test('preview and WHIP share capture until the last subscriber leaves', async ()
       ensureStarted:async()=>({width:640}), openWhipRelay:async value=>{session=value;},
       stop:async()=>{stops++;}, closePeer:async()=>{},
     };
-  });
+  }});
   await outputs.startPreview('raw',{});
   const result=await outputs.startWhip({},'http://localhost/live/whip',message=>{failure=message;});
   assert.equal(result.width,640);
@@ -64,12 +64,29 @@ test('preview and WHIP share capture until the last subscriber leaves', async ()
 test('WHIP first-frame failure releases publisher and permits a new session', async()=>{
   let stops=0;
   const ids=new Set();
-  const outputs=createDirectShareOutputs({},()=>{},null,()=>({
+  const outputs=createDirectShareOutputs({},()=>{},null,{createPublisher:()=>({
     ensureStarted:async()=>({}), openWhipRelay:async({id})=>{ids.add(id);throw Error('timeout');},
     stop:async()=>{stops++;},
-  }));
+  })});
   for(let i=0;i<2;i++) await assert.rejects(outputs.startWhip({},'url',()=>{}),/timeout/);
   assert.equal(ids.size,2);
   assert.equal(stops,2);
   assert.equal(outputs.active,false);
+});
+
+test('a native direct viewer and raw preview share the same publisher', {skip:process.platform!=='win32'},async()=>{
+  let starts=0,stops=0,peers=0;
+  const outputs=createDirectShareOutputs({},()=>{},null,{createPublisher:()=>{
+    starts++;
+    return {ensureStarted:async()=>({}),openPeer:async()=>{peers++;},closePeer:async()=>{},stop:async()=>{stops++;}};
+  }});
+  const config={sourceType:'window',videoEncoder:'x264'};
+  await outputs.startPreview('raw',config);
+  await outputs.start({peer:{id:'watch'},config});
+  assert.equal(peers,1);
+  assert.equal(starts,1);
+  await outputs.stopOutput('watch');
+  assert.equal(stops,0);
+  await outputs.stopPreview('raw');
+  assert.equal(stops,1);
 });

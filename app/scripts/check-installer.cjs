@@ -74,10 +74,13 @@ if (process.argv.includes('--files-only')) {
   console.log('RELEASE_FILES_OK; runtime tests skipped by release request');
   process.exit(0);
 }
-const directWebrtc = spawnSync(path.join(resources, 'screensh-direct-webrtc.exe'), ['--self-test'], {
-  cwd:path.join(resources, 'app.asar.unpacked', 'node_modules', 'obs-studio-node'), windowsHide:true, timeout:15000,
-});
-if (directWebrtc.status !== 0) throw directWebrtc.error || Error(`Packaged libwebrtc receiver failed to load (${directWebrtc.status})`);
+for (const name of ['screensh-direct-webrtc.exe', 'screensh-direct-publisher.exe','screensh-direct-decoder.exe']) {
+  const check = spawnSync(path.join(resources,name), name.includes('decoder') ? ['opus'] : ['--self-test'], {
+    cwd:path.join(resources,'ffmpeg'), input:Buffer.alloc(0), windowsHide:true, timeout:15000,
+    env:{SystemRoot:process.env.SystemRoot,Path:path.join(process.env.SystemRoot,'System32')},
+  });
+  if (check.status !== 0) throw check.error || Error(name + ' failed to load (' + check.status + ')');
+}
 const helper = spawnSync(path.join(resources,'lolping-hook-helper.exe'), ['--simulate'], {
   input: '{"type":"shutdown"}\n', windowsHide: true, encoding: 'utf8', timeout: 10000,
 });

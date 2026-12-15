@@ -40,7 +40,9 @@ inline bool findMonitorAdapter(const std::string& sourceId, ComPtr<IDXGIAdapter1
             }
             bool matched = (targetMonitor && desc.Monitor == targetMonitor) ||
                 (targetIndex >= 0 && idx == targetIndex) ||
-                (!wSourceId.empty() && wSourceId == desc.DeviceName);
+                (!wSourceId.empty() && wSourceId == desc.DeviceName) ||
+                (sourceId == "bounds:" + std::to_string(desc.DesktopCoordinates.left) + "," +
+                             std::to_string(desc.DesktopCoordinates.top) + "," + std::to_string(w) + "," + std::to_string(h));
             if (!matched && !wSourceId.empty()) {
                 DISPLAY_DEVICEW dd{};
                 dd.cb = sizeof(dd);
@@ -55,7 +57,7 @@ inline bool findMonitorAdapter(const std::string& sourceId, ComPtr<IDXGIAdapter1
             ++idx;
         }
     }
-    if (fallbackOutput) {
+    if (fallbackOutput && !targetMonitor && (sourceId.empty() || sourceId == "Auto")) {
         outAdapter = fallbackAdapter; outOutput = fallbackOutput; outMon = fallbackMon; outW = fbW; outH = fbH;
         return true;
     }

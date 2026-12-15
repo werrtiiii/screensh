@@ -147,6 +147,7 @@ public:
         staging_.Reset();
         targetCtx_.Reset();
         targetDev_.Reset();
+        targetChecked_ = crossGpu_ = false;
     }
 
 private:

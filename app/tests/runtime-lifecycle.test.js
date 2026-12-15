@@ -70,8 +70,15 @@ function runtime(options={}) {
     electron, './main/capture-sources': {}, './main/managed-process': { ManagedProcess: FakeProcess },
     './main/screen-obs-runtime.cjs': { ScreenObsRuntime: FakeObs }, './main/peer-test': { createPeerTester: () => ({ stop: async () => {} }) },
     './main/relay-publisher.cjs': {createRelayPublisher:async()=>options.publisher},
-    './main/native-direct-publisher.cjs': {canUseNativeDirectPublisher:()=>false},
+    './main/native-direct-publisher.cjs': {useLegacyPublisher:()=>!options.native,canUseNativeDirectPublisher:()=>!!options.native},
     './main/platform-sources.cjs': {createPlatformSourceLister:()=>({warmup:async()=>{},close(){}})},
+  };
+  if (options.native) dependencies['./main/direct-share-outputs.cjs'] = {
+    createDirectShareOutputs(engine, notify, forwarder) {
+      return require('../main/direct-share-outputs.cjs').createDirectShareOutputs(engine,notify,forwarder,{
+        legacy:false, createPublisher:()=>options.native,
+      });
+    },
   };
   const context = vm.createContext({
     require: name => Object.hasOwn(dependencies, name) ? dependencies[name] : require('node:module').createRequire(path.join(__dirname,'../main.js'))(name),
@@ -90,6 +97,33 @@ function runtime(options={}) {
     address: context.roomAddress, obs, media: processes.get('MediaMTX'), network: processes.get('EasyTier'),
   };
 }
+
+test('native WHIP uses the relay bridge or local live endpoint and stops before bridge cleanup',async()=>{
+  const calls=[];
+  const native={
+    async ensureStarted(){return {actualEncoder:'libx264'};},
+    async openWhipRelay({whipUrl}){calls.push(whipUrl);},
+    async stop(){calls.push('native stopped');},
+  };
+  const r=runtime({native,publisher:{url:'http://127.0.0.1:3333/bridge/whip',close:async()=>{calls.push('bridge stopped');}}});
+  await r.start({videoRelay:{host:'10.0.0.1'}});
+  assert.equal(r.media.startCalls,0);
+  await r.stop();
+  await r.start();
+  assert.equal(r.media.startCalls,1);
+  await r.stop();
+  assert.equal(r.obs.startCalls,0);
+  assert.deepEqual(calls,['http://127.0.0.1:3333/bridge/whip','native stopped','bridge stopped',
+    'http://127.0.0.1:8889/live/whip','native stopped']);
+});
+
+test('native initialization error does not start OBS without explicit legacy mode',async()=>{
+  const native={async ensureStarted(){throw Object.assign(Error('no device'),{fallback:true});},async stop(){}};
+  const r=runtime({native});
+  await assert.rejects(r.start(), /no device/);
+  assert.equal(r.obs.startCalls,0);
+  assert.equal(r.media.child,null);
+});
 
 test('only-direct capture starts and stops without MediaMTX', async () => {
   const r = runtime();

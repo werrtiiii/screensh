@@ -10,7 +10,7 @@ const {allocateRpcPortal}=require('../../main/member-routes.cjs'),{createRelayPu
 const root=path.resolve(__dirname,'../..'),directory=path.join(root,'.runtime-probe','relay-media-'+process.pid);
 
 const windowSource = process.env.SCREENSH_TEST_NATIVE === '1';
-const native = windowSource && process.env.SCREENSH_DISABLE_NATIVE_PUBLISHER !== '1';
+const native = windowSource && !require('../../main/native-direct-publisher.cjs').useLegacyPublisher();
 if (!windowSource) app.disableHardwareAcceleration();
 app.setPath('userData',path.join(directory,'profile'));app.on('window-all-closed',()=>{});
 const audioBufferBaseline=process.env.SCREENSH_TEST_AUDIO_BUFFER_STRESS==='baseline';
@@ -90,6 +90,15 @@ app.whenReady().then(async()=>{let outputs,runtime,manager,bridge,obs,win,front,
     const connectViewer=videoOnly=>win.webContents.executeJavaScript(`(async()=>{const {WhepSession}=await import('./whep.mjs');window.relayTestError='';window.relayTestVideo=document.createElement('video');relayTestVideo.muted=true;relayTestVideo.autoplay=true;document.body.append(relayTestVideo);window.relaySession=new WhepSession('http://${testHost}:${httpPort}/${view.path}/whep',${JSON.stringify(config)},event=>{relayTestVideo.srcObject??=new MediaStream();relayTestVideo.srcObject.addTrack(event.track);void relayTestVideo.play();},error=>{relayTestError=error.message;},{videoOnly:${videoOnly},getToken:async()=>${JSON.stringify(view.token)},tunnel:${tunnel},virtualIp:'10.144.0.2'});await relaySession.start();})()`,true);
     await connectViewer(false);
     const deadline=Date.now()+15000;let frames=0;while(Date.now()<deadline){const result=await win.webContents.executeJavaScript(`({error:relayTestError,frames:relayTestVideo.getVideoPlaybackQuality().totalVideoFrames})`);if(result.error)throw Error(result.error);frames=result.frames;if(frames>3)break;await new Promise(r=>setTimeout(r,100));}assert.ok(frames>3,'viewer decodes real relayed video');
+    if(native){
+      const codecs=await win.webContents.executeJavaScript(`(async()=>{
+        const report=await relaySession.pc.getStats();
+        return [...report.values()].filter(r=>r.type==='inbound-rtp'&&r.packetsReceived>0)
+          .map(r=>report.get(r.codecId)?.mimeType.toLowerCase()).sort();
+      })()`);
+      console.log('WHIP_TRACKS',codecs);
+      assert.deepEqual(codecs,process.env.SCREENSH_TEST_AUDIO==='1'?['audio/opus','video/h264']:['video/h264']);
+    }
     if(realNetwork||process.env.SCREENSH_TEST_SUSTAINED==='true'){
       const duration=Math.min(30000,Number(process.env.SCREENSH_TEST_DURATION)||8000);await new Promise(resolve=>setTimeout(resolve,duration));
       const stats=await win.webContents.executeJavaScript(`(async()=>{const rows=[...(await relaySession.pc.getStats()).values()];const v=rows.find(r=>r.type==='inbound-rtp'&&r.kind==='video');return {frames:v?.framesDecoded,received:v?.packetsReceived,lost:v?.packetsLost,freezes:v?.totalFreezesDuration,error:relayTestError};})()`);

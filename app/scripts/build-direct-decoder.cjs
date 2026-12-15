@@ -8,14 +8,14 @@ const sdk = path.join(app, '.runtime-probe', 'ffmpeg-sdk');
 const version = '7.1.1';
 const archive = path.join(sdk, `ffmpeg-${version}.tar.xz`);
 const headers = path.join(sdk, `ffmpeg-${version}`);
-const obs = path.join(app, '../obs-studio-node');
+const runtime = require('./ffmpeg-runtime.cjs').stageFfmpeg(app);
 const output = path.join(app, 'res', 'screensh-direct-decoder.exe');
 const source = path.join(app, 'native', 'receiver', 'direct-decoder-main.cpp');
 const toneMapSource = path.join(app, 'native', 'common', 'hdr-tone-map.hpp');
 const decoderHeaders = ['decoder-protocol.hpp', 'direct-decoder.hpp'].map(name => path.join(app, 'native', 'receiver', name));
 const textureSource = path.join(app, 'native', 'shared-texture-handle.cpp');
 const textureAddon = path.join(app, 'res', 'screensh-shared-texture.node');
-const libraries = ['avcodec-61.dll', 'avutil-59.dll'].map(name => path.join(obs, name));
+const libraries = ['avcodec-61.dll', 'avutil-59.dll'].map(name => path.join(runtime, name));
 const digest = '733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1';
 
 async function build() {

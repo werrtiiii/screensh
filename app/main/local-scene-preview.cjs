@@ -85,6 +85,7 @@ function createLocalScenePreview(runtime) {
             socket.write(Buffer.from([slot]));
           };
           latest?.release();
+          // Native TimeMicros is monotonic. The renderer compares due with Date.now().
           latest = { release, unit:{ width, height, timestampUs, due:Date.now(),
             generation:0, flags:0, texture:{ pid,handle,codedWidth:width,codedHeight:height,
               pixelFormat:format === 1 ? 'bgra' : 'rgba' } } };

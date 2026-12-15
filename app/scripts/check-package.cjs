@@ -30,15 +30,13 @@ for (const name of ['easytier-core.exe', 'mediamtx.exe']) {
   }
   console.log('PACKAGED_CLI_OK', name, result.stdout.trim());
 }
-const decoder = spawnSync(path.join(resources,'screensh-direct-decoder.exe'), ['opus'], {
-  cwd:obsDirectory, env:cleanEnv,
-  input:Buffer.alloc(0), windowsHide:true, timeout:15000,
-});
-if (decoder.status !== 0) throw decoder.error || Error(`Packaged FFmpeg decoder failed to load (${decoder.status})`);
-const directWebrtc = spawnSync(path.join(resources, 'screensh-direct-webrtc.exe'), ['--self-test'], {
-  cwd:obsDirectory, env:cleanEnv, windowsHide:true, timeout:15000,
-});
-if (directWebrtc.status !== 0) throw directWebrtc.error || Error(`Packaged libwebrtc receiver failed to load (${directWebrtc.status})`);
+for (const name of ['screensh-direct-webrtc.exe', 'screensh-direct-publisher.exe','screensh-direct-decoder.exe']) {
+  const check = spawnSync(path.join(resources,name), name.includes('decoder') ? ['opus'] : ['--self-test'], {
+    cwd:path.join(resources,'ffmpeg'), input:Buffer.alloc(0), windowsHide:true, timeout:15000,
+    env:cleanEnv,
+  });
+  if (check.status !== 0) throw check.error || Error(name + ' failed to load (' + check.status + ')');
+}
 const probe = `
   const { createRequire } = require('module');
   const load = createRequire(${JSON.stringify(path.join(appDir, 'package.json'))});

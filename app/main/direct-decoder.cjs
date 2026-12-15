@@ -12,9 +12,8 @@ function openPipe(executable, args, codec, onFrame, onFailure, gpu) {
     console.warn('[Direct decoder] 缺少 FFmpeg 直连解码组件：', executable);
     throw Error('播放组件缺失，请重新安装软件');
   }
-  const obs = path.dirname(require.resolve('obs-studio-node/package.json')).replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
   const child = spawn(executable, args, {
-    cwd:obs, windowsHide:true, stdio:['pipe','pipe','pipe'],
+    cwd:path.join(path.dirname(executable), 'ffmpeg'), windowsHide:true, stdio:['pipe','pipe','pipe'],
   });
   let closed = false, stderr = '', frame;
   // Read fixed-size headers followed by a bounded payload. Pipe reads can split
