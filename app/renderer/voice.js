@@ -5,6 +5,7 @@ import { attachVoiceStats } from './voice-stats.mjs';
 import { toast } from './toast.js';
 import { channelVoiceBitrate, allowOpusStereo, setVoiceBitrate } from './voice-encoding.mjs';
 import { preferVoicePacketTime, preferVoiceReceiveLatency } from './voice-latency.mjs';
+import { liveAudioBuffer } from './video-latency.mjs';
 import { voiceIcon } from './voice-icons.mjs';
 import { createMediaTunnel } from './media-tunnel.mjs';
 
@@ -217,7 +218,8 @@ function remoteMeter(peer, id) {
 }
 function ensurePeer(user) {
   if (peers.has(user.socketId)) return peers.get(user.socketId);
-  const pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' });
+  // Cap the jitter buffer so one network spike cannot leave voice hundreds of ms behind.
+  const pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle', ...liveAudioBuffer });
   const audio = document.createElement('audio'); audio.autoplay = true; audio.hidden = true; document.body.append(audio);
   const peer = { pc, audio, tunnel:createMediaTunnel(user.virtualIp,state.noTun), queued: [], chain: Promise.resolve() }; peers.set(user.socketId, peer);
   outgoing.getAudioTracks().forEach(track => pc.addTrack(track, outgoing));
