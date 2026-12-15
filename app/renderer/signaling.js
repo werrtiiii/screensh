@@ -83,13 +83,13 @@ export function applyServerState(data, restoring = false) {
   state.channelId = me.channelId;
   saveChannelPreference(data.serverId, { lastChannel: me.channelId });
   state.channels = data.channels;
-  document.dispatchEvent(new CustomEvent('chat-context', {detail:{serverId:state.roomId,name:data.serverName||'0091 Server',channelId:me.channelId,members:data.memberHistory||data.users,meId:me.profileId||me.memberId,myRole:me.role}}));
+  document.dispatchEvent(new CustomEvent('chat-context', {detail:{serverId:state.roomId,name:data.serverName||'Nook 服务器',channelId:me.channelId,members:data.memberHistory||data.users,meId:me.profileId||me.memberId,myRole:me.role}}));
   document.dispatchEvent(new CustomEvent('server-stats-updated', { detail: data.serverStats }));
   state.passwordRequired = !!data.passwordRequired;
   state.serverIcon = data.serverIcon || null;
-  state.serverName = data.serverName || '0091 Server';
+  state.serverName = data.serverName || 'Nook 服务器';
   $('#roomServerName').textContent = state.serverName;
-  const roomIcon = $('#roomServerIcon'); if (roomIcon) { roomIcon.style.backgroundImage = state.serverIcon ? `url("${state.serverIcon}")` : ''; roomIcon.classList.toggle('has-image', !!state.serverIcon); roomIcon.textContent = state.serverIcon ? '' : 'S'; }
+  const roomIcon = $('#roomServerIcon'); if (roomIcon) { roomIcon.style.backgroundImage = state.serverIcon ? `url("${state.serverIcon}")` : ''; roomIcon.classList.toggle('has-image', !!state.serverIcon); roomIcon.textContent = ''; }
   document.dispatchEvent(new CustomEvent('server-icon-updated', { detail: state.serverIcon }));
   document.dispatchEvent(new CustomEvent('server-bookmark-updated', { detail: {
     url: connectedServerUrl, name: state.serverName, icon: state.serverIcon,

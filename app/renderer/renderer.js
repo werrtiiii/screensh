@@ -585,7 +585,7 @@ function renderBookmarks() {
   const bookmarks = readBookmarks();
   const render = (selector, compact = false) => {
     const list = $(selector); if (!list) return;
-    list.innerHTML = bookmarks.map((item, index) => `<button class="bookmark-item" data-bookmark-index="${index}" aria-label="${escapeBookmark(item.name)}"><span class="bookmark-icon">S${item.icon ? `<img src="${escapeBookmark(item.icon)}" alt="" onerror="this.remove()" />` : ''}</span><span><b>${escapeBookmark(item.name)}</b><small>${escapeBookmark(item.url)}</small></span></button>`).join('');
+    list.innerHTML = bookmarks.map((item, index) => `<button class="bookmark-item" data-bookmark-index="${index}" aria-label="${escapeBookmark(item.name)}"><span class="bookmark-icon">${item.icon ? `<img src="${escapeBookmark(item.icon)}" alt="" onerror="this.remove()" />` : ''}</span><span><b>${escapeBookmark(item.name)}</b><small>${escapeBookmark(item.url)}</small></span></button>`).join('');
     list.querySelectorAll('[data-bookmark-index]').forEach(button => button.addEventListener('click', () => {
       const item = bookmarks[Number(button.dataset.bookmarkIndex)];
       $('#serverUrl').value = item.url; localStorage.setItem('serverUrl', item.url);

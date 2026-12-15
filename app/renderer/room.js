@@ -253,7 +253,7 @@ $('#channelBitrateForm').onsubmit = async event => {
 $('#btnServerSettings').addEventListener('click', () => {
   if (!state.roomId) return;
   $('#autoJoinChannelCheckbox').checked = readChannelPreferences(state.roomId).autoJoin;
-  $('#serverNameInput').value = state.serverName || '0091 Server';
+  $('#serverNameInput').value = state.serverName || 'Nook 服务器';
   $('#serverNameError').textContent = '';
   $('#serverSettingsDialog').classList.remove('hidden'); $('#btnCloseServerSettings').focus();
 });
@@ -378,13 +378,13 @@ export function enterRoom(roomId) {
   $('#room').classList.add('active');
   renderCurrentChannel(null);
   const serverUrl = $('#serverUrl').value.trim();
-  $('#roomServerName').textContent = state.serverName || '0091 Server';
+  $('#roomServerName').textContent = state.serverName || 'Nook 服务器';
   $('#roomServerAddress').textContent = serverUrl;
   const icon = state.serverIcon;
   const iconNode = $('#roomServerIcon');
   iconNode.style.backgroundImage = icon ? `url("${icon}")` : '';
   iconNode.classList.toggle('has-image', !!icon);
-  iconNode.textContent = icon ? '' : 'S';
+  iconNode.textContent = '';
   $('#roomUserName').value = localStorage.getItem('userName') || '';
   updateSharingUI(false);
   $('#userCardsView').classList.remove('hidden');
@@ -411,7 +411,7 @@ export async function leaveRoom() {
   roomUsers.clear();
   state.roomId = null; state.channelId = null; state.channels = []; state.serverUsers = [];
   state.videoRelay=null;state.networkSettings=null;state.activeShareRelay=null;state.directShareSupported=false;document.dispatchEvent(new Event('video-relay-state'));
-  state.serverName = '0091 Server';
+  state.serverName = 'Nook 服务器';
   state.virtualIp = null;
   state.noTun = false;
   state.activeSharerId = null;

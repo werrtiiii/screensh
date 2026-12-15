@@ -35,7 +35,7 @@ function createSignalingServer({ stateFile = null, initialPeers = process.env.SC
   if (!saved.userProfiles || typeof saved.userProfiles !== 'object' || Array.isArray(saved.userProfiles)) saved.userProfiles = {};
   if (!Number.isFinite(saved.createdAt) || saved.createdAt <= 0) saved.createdAt = Date.now();
   if (!saved.memberHistory || typeof saved.memberHistory !== 'object' || Array.isArray(saved.memberHistory)) saved.memberHistory = {};
-  if (typeof saved.serverName !== 'string' || !saved.serverName.trim()) saved.serverName = '0091 Server';
+  if (typeof saved.serverName !== 'string' || !saved.serverName.trim()) saved.serverName = 'Nook 服务器';
   if(typeof saved.videoRelayEnabled!=='boolean')saved.videoRelayEnabled=true;
   if(!saved.networkSettings)saved.networkSettings={name:'screensh-'+saved.serverId,secret:process.env.SCREENSH_NETWORK_SECRET||'screensh-p2p',dhcp:false,relayHost:'',relayPort:8889,publicUrl:process.env.SCREENSH_PUBLIC_URL||''};
   if(saved.networkSettings.publicUrl===undefined)saved.networkSettings.publicUrl=process.env.SCREENSH_PUBLIC_URL||'';

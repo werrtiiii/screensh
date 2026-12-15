@@ -8,7 +8,7 @@ export const state = {
   serverUsers: [],
   passwordRequired: false,
   serverIcon: null,
-  serverName: '0091 Server',
+  serverName: 'Nook 服务器',
   userAvatar: typeof localStorage !== 'undefined' ? (localStorage.getItem('userAvatar') || null) : null,
   easytierPeers: [],
   networkSettings:null,

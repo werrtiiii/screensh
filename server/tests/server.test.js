@@ -322,7 +322,7 @@ test('server name defaults and persists, only owner can rename, and deafen is in
   const f = await fixture(t, { stateFile }), host = await f.client(), admin = await f.client(), outsider = await f.client();
   const hostIdentity = identity();
   const joined = await request(host, 'join-server', { userName: 'Host', virtualIp: '10.144.6.1', identity: hostIdentity, voiceDeafened: true });
-  assert.equal(joined.serverName, '0091 Server'); assert.equal(joined.users[0].voiceDeafened, true);
+  assert.equal(joined.serverName, 'Nook 服务器'); assert.equal(joined.users[0].voiceDeafened, true);
   await request(admin, 'join-server', { userName: 'Admin', virtualIp: '10.144.6.2', identity: identity() });
   assert.equal((await request(admin, 'set-server-name', { name: 'Denied' })).ok, false);
   await request(host, 'set-admin', { socketId: admin.id, enabled: true });
@@ -346,7 +346,7 @@ test('server name defaults and persists, only owner can rename, and deafen is in
   await g.close(); const saved = JSON.parse(fs.readFileSync(stateFile)); delete saved.serverName; fs.writeFileSync(stateFile, JSON.stringify(saved));
   const h = await fixture(t, { stateFile }), returning = await h.client();
   const restored = await request(returning, 'join-server', { userName: 'Host', virtualIp: '10.144.6.1', identity: hostIdentity });
-  assert.equal(restored.serverName, '0091 Server'); assert.equal(restored.users[0].role, 'host');
+  assert.equal(restored.serverName, 'Nook 服务器'); assert.equal(restored.users[0].role, 'host');
 });
 
 test('interactions validate membership, target, channel and enforce a shared one-second cooldown', async t => {

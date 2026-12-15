@@ -603,3 +603,6 @@ body:has(#settingsModal:not(.hidden)) #btnConnect { background: var(--surface2);
     transition: opacity 140ms ease-out, display 140ms allow-discrete;
   }
 }
+
+/* Servers without their own icon show the app icon. */
+.server-icon:not(.has-image), .bookmark-icon { background: url("../assets/branding/icon.png") center / cover no-repeat; }

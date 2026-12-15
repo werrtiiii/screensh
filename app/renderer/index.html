@@ -73,7 +73,7 @@
     <!-- ===== Room ===== -->
     <div id="room" class="screen workspace-screen">
       <aside class="workspace-sidebar room-sidebar">
-        <div class="server-current"><span id="roomServerIcon" class="server-icon" aria-hidden="true">S</span><div><strong id="roomServerName">0091 Server</strong><small id="roomServerAddress"></small></div><button id="btnLeave" class="icon-btn" title="断开连接">×</button></div>
+        <div class="server-current"><span id="roomServerIcon" class="server-icon" aria-hidden="true"></span><div><strong id="roomServerName">Nook 服务器</strong><small id="roomServerAddress"></small></div><button id="btnLeave" class="icon-btn" title="断开连接">×</button></div>
         <div class="room-bookmarks">
           <div class="nav-section-title"><span>书签</span><div class="section-actions"><button id="btnRoomBookmark" class="icon-btn" title="保存当前服务器">☆</button><button id="btnCollapseRoomBookmarks" class="icon-btn" title="收起书签">⌃</button></div></div>
           <form id="roomBookmarkAddForm" class="bookmark-add-form hidden"><span>＋</span><input id="roomBookmarkUrlInput" type="text" placeholder="书签地址" autocomplete="off" /><button type="submit" class="icon-btn" title="保存">↵</button></form>
@@ -278,7 +278,7 @@
         <div class="server-setting-row"><label for="autoJoinChannelCheckbox">自动进入频道</label><input id="autoJoinChannelCheckbox" type="checkbox" role="switch" checked /></div>
         <form id="serverNameForm" class="server-name-form server-owner-setting">
           <label for="serverNameInput">服务器名称</label>
-          <div class="server-name-controls"><input id="serverNameInput" class="form-control" type="text" maxlength="40" required placeholder="0091 Server" /><button id="btnSaveServerName" type="submit" class="btn btn-primary btn-sm">保存</button></div>
+          <div class="server-name-controls"><input id="serverNameInput" class="form-control" type="text" maxlength="40" required placeholder="Nook 服务器" /><button id="btnSaveServerName" type="submit" class="btn btn-primary btn-sm">保存</button></div>
           <p id="serverNameError" class="dialog-error" role="alert"></p>
         </form>
         <div class="server-setting-row server-owner-setting"><span>EasyTier 组网节点</span><button id="btnServerPeers" class="btn btn-outline btn-sm">配置节点</button></div>
