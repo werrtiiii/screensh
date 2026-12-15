@@ -89,7 +89,7 @@ export function applyServerState(data, restoring = false) {
   state.serverIcon = data.serverIcon || null;
   state.serverName = data.serverName || 'Nook 服务器';
   $('#roomServerName').textContent = state.serverName;
-  const roomIcon = $('#roomServerIcon'); if (roomIcon) { roomIcon.style.backgroundImage = state.serverIcon ? `url("${state.serverIcon}")` : ''; roomIcon.classList.toggle('has-image', !!state.serverIcon); roomIcon.textContent = ''; }
+  const roomIcon = $('#roomServerIcon'); if (roomIcon) { roomIcon.style.backgroundImage = state.serverIcon ? `url("${state.serverIcon}")` : ''; roomIcon.classList.toggle('has-image', !!state.serverIcon); roomIcon.textContent = state.serverIcon ? '' : 'N'; }
   document.dispatchEvent(new CustomEvent('server-icon-updated', { detail: state.serverIcon }));
   document.dispatchEvent(new CustomEvent('server-bookmark-updated', { detail: {
     url: connectedServerUrl, name: state.serverName, icon: state.serverIcon,

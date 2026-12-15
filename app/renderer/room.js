@@ -384,7 +384,7 @@ export function enterRoom(roomId) {
   const iconNode = $('#roomServerIcon');
   iconNode.style.backgroundImage = icon ? `url("${icon}")` : '';
   iconNode.classList.toggle('has-image', !!icon);
-  iconNode.textContent = '';
+  iconNode.textContent = icon ? '' : 'N';
   $('#roomUserName').value = localStorage.getItem('userName') || '';
   updateSharingUI(false);
   $('#userCardsView').classList.remove('hidden');
