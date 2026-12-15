@@ -1,6 +1,8 @@
 // Real NSIS gate + parent process. All payloads and profiles are isolated fixtures.
 const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process'),crypto=require('node:crypto'),assert=require('node:assert/strict');
-const app=path.resolve(__dirname,'../..'),base=path.join(app,'.runtime-probe','setup-fallback-'+crypto.randomUUID());fs.mkdirSync(base,{recursive:true});
+const app=path.resolve(__dirname,'../..');
+const probe=path.join(app,'.runtime-probe');fs.mkdirSync(probe,{recursive:true});
+const base=path.join(fs.realpathSync.native(probe),'setup-fallback-'+crypto.randomUUID());fs.mkdirSync(base,{recursive:true});
 const nsis=path.join(process.env.LOCALAPPDATA,'electron-builder/Cache/nsis/nsis-3.0.4.1'),macro=path.join(app,'build/installer-data.nsh');
 const setup=path.join(base,'fixture.exe'),source=path.join(base,'fixture.nsi');
 fs.writeFileSync(source,'\ufeff'+`Unicode true
@@ -13,6 +15,7 @@ OutFile "${setup}"
 RequestExecutionLevel user
 SilentInstall silent
 Function .onInit
+ !insertmacro preInit
  !insertmacro customInit
 FunctionEnd
 Section

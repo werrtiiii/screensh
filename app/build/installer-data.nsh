@@ -9,7 +9,17 @@
   Var screenshSetupTransaction
 !endif
 
-!macro customInit
+!macro preInit
+  # Run before electron-builder takes its single-instance mutex. Only the
+  # staged copy may hold it while the silent launcher waits for the result.
+  !ifndef BUILD_UNINSTALLER
+    ${If} ${Silent}
+      !insertmacro screenshBootstrap
+    ${EndIf}
+  !endif
+!macroend
+
+!macro screenshBootstrap
   !ifndef BUILD_UNINSTALLER
     # Old clients launch setup from data/updates and pass data/temp as TEMP.
     # Restart outside the install root before invoking their old uninstaller.
@@ -37,12 +47,8 @@
         SetErrorLevel 2
         Quit
       File /oname=$R8\updater.exe "${BUILD_RESOURCES_DIR}\..\res\screensh-updater.exe"
-      StrCpy $R5 "false"
       StrCpy $R4 "false"
       StrCpy $R3 "false"
-      ${If} ${Silent}
-        StrCpy $R5 "true"
-      ${EndIf}
       ClearErrors
       ${GetOptions} $R6 "--updated" $R7
       ${IfNot} ${Errors}
@@ -54,15 +60,24 @@
         StrCpy $R3 "true"
       ${EndIf}
       ClearErrors
-      Exec '"$R8\updater.exe" --bootstrap "$R8" "$INSTDIR" $0 $R5 $R4 $R3'
+      ${If} ${Silent}
+        ExecWait '"$R8\updater.exe" --bootstrap "$R8" "$INSTDIR" 0 true $R4 $R3' $0
+      ${Else}
+        Exec '"$R8\updater.exe" --bootstrap "$R8" "$INSTDIR" $0 false $R4 $R3'
+        StrCpy $0 0
+      ${EndIf}
       ${If} ${Errors}
         SetErrorLevel 2
         Quit
       ${EndIf}
-      SetErrorLevel 0
+      SetErrorLevel $0
       Quit
     ${EndIf}
   !endif
+!macroend
+
+!macro customInit
+  !insertmacro screenshBootstrap
   !ifndef BUILD_UNINSTALLER
     # Fallback handoff does not use the independent updater. The NSIS installer
     # itself signals readiness, then waits before it may stop the old client.

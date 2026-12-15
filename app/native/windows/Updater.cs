@@ -459,7 +459,9 @@ namespace ScreenSh.Windows
                 throw new IOException("Invalid bootstrap directory");
             Common.Tree(stage);
             Common.WaitParent(pid, 60000);
-            var info = new ProcessStartInfo(Path.Combine(stage, "setup.exe"), "--screensh-staged" + (silent ? " /S" : "") + (updated ? " --updated" : "") + (force ? " --force-run" : "") + " /D=" + root) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = stage };
+            // Before initMultiUser, only an explicit /D may have set the target.
+            // Leave default directory selection to the staged installer.
+            var info = new ProcessStartInfo(Path.Combine(stage, "setup.exe"), "--screensh-staged" + (silent ? " /S" : "") + (updated ? " --updated" : "") + (force ? " --force-run" : "") + (String.IsNullOrEmpty(root) ? "" : " /D=" + root)) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = stage };
             info.EnvironmentVariables["TEMP"] = temp;
             info.EnvironmentVariables["TMP"] = temp;
             try
