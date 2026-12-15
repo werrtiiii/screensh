@@ -1,6 +1,6 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {portableArtifact,PortableUpdater}=require('../main/portable-updater.cjs');
-const {confirmPortableStartup}=require('../main/portable-confirm.cjs');
+const {confirmPortableStartup,syncInstalledVersion}=require('../main/portable-confirm.cjs');
 const artifact={url:'ScreenSh-9.0.0-Update.zip',size:1234,sha512:'A'.repeat(86)+'=='};
 test('explicit startup fallback downloads only the complete EXE through checked NSIS transport',async()=>{
  const setup={url:'ScreenSh-9.0.0-Setup.exe',size:2000,sha512:artifact.sha512};let task;
@@ -28,6 +28,33 @@ test('only a matching version in an applied transaction can confirm successful s
  const journal={root,version:'9.0.0',phase:'applied'};fs.writeFileSync(path.join(dir,'journal.json'),JSON.stringify(journal));
  confirmPortableStartup(root,'8.0.0');assert.equal(fs.existsSync(path.join(dir,'confirmed')),false);
  confirmPortableStartup(root,'9.0.0');assert.equal(fs.readFileSync(path.join(dir,'confirmed'),'utf8'),'9.0.0');
+});
+test('Windows version sync waits for committed inventory and keeps the NSIS version format',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'portable-version-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const dir=path.join(root,'data/updates'),inventory=path.join(dir,'installed-files.json');
+ fs.mkdirSync(dir,{recursive:true});
+ const calls=[],run=async(exe,args,options)=>{assert.match(exe,/screensh-platform\.exe$/);assert.ok(options.windowsHide);calls.push(args);};
+ await syncInstalledVersion(root,'9.0.0',[],run);
+ fs.writeFileSync(inventory,JSON.stringify({version:'8.0.0'}));
+ await syncInstalledVersion(root,'9.0.0',[],run);
+ assert.deepEqual(calls,[]);
+ const sync=syncInstalledVersion(root,'9.0.0-b2',['transaction'],run);
+ await new Promise(resolve=>setTimeout(resolve,25));
+ assert.deepEqual(calls,[]);
+ fs.writeFileSync(inventory,JSON.stringify({version:'9.0.0-b2'}));
+ await sync;
+ assert.deepEqual(calls,[['sync-installed-version','9.0.0']]);
+});
+test('version sync skips rolled-back builds and can retry after a failed registry write',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'portable-retry-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const dir=path.join(root,'data/updates');fs.mkdirSync(dir,{recursive:true});
+ fs.writeFileSync(path.join(dir,'installed-files.json'),JSON.stringify({version:'9.0.0-b2'}));
+ const denied=async()=>{throw Error('access denied');};
+ await syncInstalledVersion(root,'9.0.0-b3',[],denied);
+ await assert.rejects(syncInstalledVersion(root,'9.0.0-b2',[],denied),/access denied/);
+ let attempts=0;
+ await syncInstalledVersion(root,'9.0.0-b2',[],async()=>{attempts++;});
+ assert.equal(attempts,1);
 });
 test('only a higher build is offered within the same version and old builds cannot confirm it',async t=>{
  const updater={currentVersion:{version:'9.0.0'},currentBuild:2,isUpdateSupported:async()=>true};

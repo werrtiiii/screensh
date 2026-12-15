@@ -402,6 +402,27 @@ namespace ScreenSh.Windows
             using (var search = new ManagementObjectSearcher("root\\StandardCimv2", text))
                 return search.Get().Cast<ManagementObject>().ToList();
         }
+        // electron-builder's per-machine NSIS key for com.screensh.app.
+        const string UninstallKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\0dceff48-137b-5d0c-89c8-5c11b0ac8620";
+        internal static void SyncInstalledVersion(string version)
+        {
+            string root = Path.GetDirectoryName(Path.GetDirectoryName(Common.Self));
+            string exe = Path.Combine(root, "ScreenSh.exe");
+            if (!File.Exists(exe) || !File.Exists(Path.Combine(root, "Uninstall ScreenSh.exe"))) return;
+            var info = FileVersionInfo.GetVersionInfo(exe);
+            if (info.ProductName != "ScreenSh" || version != String.Format("{0}.{1}.{2}", info.ProductMajorPart, info.ProductMinorPart, info.ProductBuildPart))
+                throw new IOException("Installed ScreenSh version does not match");
+            using (var key = Registry.LocalMachine.OpenSubKey(UninstallKey, true))
+                if (key != null) UpdateUninstallEntry(key, root, version);
+        }
+        internal static void UpdateUninstallEntry(RegistryKey key, string root, string version)
+        {
+            string command = Common.Quote(Path.Combine(root, "Uninstall ScreenSh.exe")) + " /allusers";
+            if (!Common.CI.Equals(command, key.GetValue("UninstallString") as string)) return;
+            string name = "ScreenSh " + version;
+            if (key.GetValue("DisplayName") as string != name) key.SetValue("DisplayName", name);
+            if (key.GetValue("DisplayVersion") as string != version) key.SetValue("DisplayVersion", version);
+        }
         internal static object Ipv6(bool enable)
         {
             bool blocked = false;

@@ -150,7 +150,16 @@ function createAutoUpdate({file, packaged, currentVersion, currentBuild, getUpda
     confirmStartup(){
       if(cleaning)return cleaning;
       if(!packaged||checking||downloading||ready)return null;
-      cleaning=Promise.resolve().then(()=>require('./portable-confirm.cjs').confirmPortableStartup(path.resolve(path.dirname(file),'../..'),installed)).then(async confirming=>{const root=path.resolve(path.dirname(file),'../..'),cleanup=require('./update-cleanup.cjs');await cleanup.cleanupTransactions(root,installed,confirming);await cleanup.cleanupFallbackStages(root,installed);return pendingUpdates.confirmInstalled?.(updater(),installed);}).catch(error=>{console.warn('[Updater cleanup]',error.message);return null;}).finally(()=>{cleaning=null;});return cleaning;
+      cleaning=Promise.resolve().then(async()=>{
+        const root=path.resolve(path.dirname(file),'../..'),cleanup=require('./update-cleanup.cjs');
+        const {confirmPortableStartup,syncInstalledVersion}=require('./portable-confirm.cjs');
+        const confirming=confirmPortableStartup(root,installed);
+        if(process.platform==='win32' && process.versions.electron && !process.defaultApp)
+          void syncInstalledVersion(root,installed,confirming).catch(error=>installLog({stage:'version-sync-failed',code:String(error.code||'unknown')}));
+        await cleanup.cleanupTransactions(root,installed,confirming);
+        await cleanup.cleanupFallbackStages(root,installed);
+        return pendingUpdates.confirmInstalled?.(updater(),installed);
+      }).catch(error=>{console.warn('[Updater cleanup]',error.message);return null;}).finally(()=>{cleaning=null;});return cleaning;
     },
     async restoreAtStartup() {
       if (!packaged || !enabled) return false;

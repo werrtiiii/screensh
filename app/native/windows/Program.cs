@@ -80,6 +80,11 @@ namespace ScreenSh.Windows
                     Console.WriteLine("{\"runtime\":\"windows\",\"version\":1}");
                     return 0;
                 }
+                if (args.Length == 2 && args[0] == "sync-installed-version")
+                {
+                    Platform.SyncInstalledVersion(args[1]);
+                    return 0;
+                }
                 if (args.Length == 2 && args[0] == "ipv6")
                 {
                     Console.WriteLine(Common.Json.Serialize(Platform.Ipv6(args[1] == "enable")));

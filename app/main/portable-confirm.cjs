@@ -30,4 +30,20 @@ function confirmPortableStartup(root, version) {
   }
   return confirming;
 }
-module.exports = {confirmPortableStartup};
+// The old updater writes the inventory only after accepting the new app's
+// startup confirmation. Never publish a pending or rolled-back version.
+async function syncInstalledVersion(root, installed, confirming, run = require('node:util').promisify(require('node:child_process').execFile)) {
+  const inventory = path.join(root, 'data/updates/installed-files.json');
+  const {version} = require('./update-identity.cjs').parseUpdateKey(installed);
+  for (let attempt = 0; ; attempt++) {
+    require('./update-blocks.cjs').noLinks(inventory);
+    const raw = await fs.promises.readFile(inventory, 'utf8').catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (raw && JSON.parse(raw.replace(/^\uFEFF/, '')).version === installed) break;
+    if (!confirming.length || attempt >= 20) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  await run(require('./windows-helper.cjs').windowsHelper(), ['sync-installed-version', version], {windowsHide:true, timeout:5000});
+}
+module.exports = {confirmPortableStartup, syncInstalledVersion};
