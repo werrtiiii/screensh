@@ -30,3 +30,19 @@ export async function setVoiceBitrate(pc, kbps) {
     await sender.setParameters(parameters);
   }
 }
+
+// Chromium advertises RED after Opus by default. Keep Opus and the remaining
+// codecs for peers without RED. At equal Opus quality the extra frame roughly
+// doubles payload size. Keep the sender cap so Chromium can adapt quality.
+export function preferVoiceRed(pc, senderApi = globalThis.RTCRtpSender) {
+  try {
+    const codecs = senderApi?.getCapabilities?.('audio')?.codecs ?? [];
+    const find = name => codecs.find(c => c.mimeType.toLowerCase() === 'audio/' + name && c.clockRate === 48000 && c.channels === 2);
+    const red = find('red'), opus = find('opus');
+    if (!red || !opus) return;
+    const order = [red, opus, ...codecs.filter(c => c !== red && c !== opus)];
+    for (const t of pc.getTransceivers()) {
+      if (t.sender.track?.kind === 'audio') t.setCodecPreferences?.(order);
+    }
+  } catch { /* Older engines may reject codec preferences. Keep defaults. */ }
+}

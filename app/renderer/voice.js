@@ -3,7 +3,7 @@ import { socket, requestServer } from './signaling.js';
 import { captureMicrophone } from './microphone-capture.mjs';
 import { attachVoiceStats } from './voice-stats.mjs';
 import { toast } from './toast.js';
-import { channelVoiceBitrate, allowOpusStereo, setVoiceBitrate } from './voice-encoding.mjs';
+import { channelVoiceBitrate, allowOpusStereo, setVoiceBitrate, preferVoiceRed } from './voice-encoding.mjs';
 import { preferVoicePacketTime, preferVoiceReceiveLatency } from './voice-latency.mjs';
 import { liveAudioBuffer } from './video-latency.mjs';
 import { voiceIcon } from './voice-icons.mjs';
@@ -223,6 +223,7 @@ function ensurePeer(user) {
   const audio = document.createElement('audio'); audio.autoplay = true; audio.hidden = true; document.body.append(audio);
   const peer = { pc, audio, tunnel:createMediaTunnel(user.virtualIp,state.noTun), queued: [], chain: Promise.resolve() }; peers.set(user.socketId, peer);
   outgoing.getAudioTracks().forEach(track => pc.addTrack(track, outgoing));
+  preferVoiceRed(pc);
   pc.onicecandidate = event => {
     if(event.candidate)void peer.tunnel.localCandidate(event.candidate.toJSON(),state.virtualIp).then(candidate=>{if(candidate&&peers.get(user.socketId)===peer)return signal(user.socketId,{candidate});}).catch(announce);
   };
