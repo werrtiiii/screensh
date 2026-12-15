@@ -1,11 +1,11 @@
-﻿!ifndef BUILD_UNINSTALLER
+!ifndef BUILD_UNINSTALLER
 !include "nsDialogs.nsh"
 !include "FileFunc.nsh"
 SetFont "Microsoft YaHei UI" 9
 
-!define MUI_BGCOLOR "FBFBFB"
-!define MUI_TEXTCOLOR "242424"
-!define MUI_INSTALLCOLORS "0F6CBD EDEDED"
+!define MUI_BGCOLOR "F3F4F6"
+!define MUI_TEXTCOLOR "1F2329"
+!define MUI_INSTALLCOLORS "2563A6 E9EBEF"
 !define MUI_INSTFILESPAGE_PROGRESSBAR "colored smooth"
 !define MUI_CUSTOMFUNCTION_GUIINIT ScreenShSetupInit
 
@@ -18,6 +18,12 @@ Var screenshBrowse
 Var screenshRun
 Var screenshTitleFont
 Var screenshBodyFont
+Var screenshIcon
+Var screenshPrimary
+Var screenshFace
+Var screenshCancelFace
+Var screenshState
+Var screenshFocus
 
 LangString screenshWelcome 1033 "Install Nook"
 LangString screenshWelcome 2052 "安装 Nook"
@@ -82,7 +88,121 @@ LangString screenshInvalidPath 1028 "請選擇有效的絕對安裝路徑，不�
   ${EndIf}
 !macroend
 
+# Resource 103 is the installerIcon (assets/branding/icon.ico).
+!macro screenshHeading CAPTION
+  ${NSD_CreateIcon} 12u 9u 22u 22u ""
+  Pop $0
+  ${NSD_SetIconFromInstaller} $0 $screenshIcon
+  ${NSD_CreateLabel} 38u 8u 249u 24u "${CAPTION}"
+  Pop $screenshTitle
+  SendMessage $screenshTitle ${WM_SETFONT} $screenshTitleFont 1
+!macroend
+
 !macro screenshSetupFunctions
+# Clip both the native button and its caption. Inset the focused caption
+# just enough to show the keyboard focus border of the button underneath.
+Function ScreenShRoundButton
+  System::Alloc 16
+  Pop $1
+  System::Call 'user32::GetClientRect(p r0, p r1)'
+  System::Call '*$1(i,i,i.r2,i.r3)'
+  System::Free $1
+  # The region excludes its right and bottom edges.
+  IntOp $2 $2 + 1
+  IntOp $3 $3 + 1
+  IntOp $2 $2 - $4
+  IntOp $3 $3 - $4
+  System::Call 'gdi32::CreateRoundRectRgn(i r4,i r4,i r2,i r3,i 10,i 10)p.r1'
+  System::Call 'user32::SetWindowRgn(p r0,p r1,i 1)'
+FunctionEnd
+
+# A non-notifying STATIC returns HTTRANSPARENT. The original button continues
+# to handle clicks, dialog navigation, default actions and accessibility.
+Function ScreenShButtonFace
+  System::Alloc 16
+  Pop $1
+  System::Call 'user32::GetWindowRect(p r0, p r1)'
+  System::Call 'user32::MapWindowPoints(p 0, p $HWNDPARENT, p r1, i 2)'
+  System::Call '*$1(i.r2,i.r3,i.r4,i.r5)'
+  System::Free $1
+  IntOp $4 $4 - $2
+  IntOp $5 $5 - $3
+  ${NSD_GetText} $0 $6
+  # WS_CHILD | WS_CLIPSIBLINGS | SS_CENTER | SS_CENTERIMAGE
+  System::Call 'user32::CreateWindowExW(i 0,w "STATIC",w r6,i 0x44000201,i r2,i r3,i r4,i r5,p $HWNDPARENT,p 0,p 0,p 0)p.r7'
+  SendMessage $0 ${WM_GETFONT} 0 0 $6
+  SendMessage $7 ${WM_SETFONT} $6 0
+  System::Call 'user32::GetWindowLongW(p r0,i -16)i.r6'
+  IntOp $6 $6 | 0x04000000 # WS_CLIPSIBLINGS
+  System::Call 'user32::SetWindowLongW(p r0,i -16,i r6)'
+  StrCpy $4 0
+  Call ScreenShRoundButton
+  # Place the caption above its button without taking focus.
+  System::Call 'user32::SetWindowPos(p r7,p 0,i 0,i 0,i 0,i 0,i 0x53)'
+FunctionEnd
+
+Function ScreenShButtonState
+  System::Store S
+  SendMessage $screenshPrimary 0xF2 0 0 $0 # BM_GETSTATE
+  IntOp $0 $0 & 0x204 # BST_HOT | BST_PUSHED
+  # Some Windows themes don't report BST_HOT.
+  System::Call 'user32::GetCursorPos(*l .r1)i.r2'
+  ${If} $2 != 0
+    System::Call 'user32::WindowFromPoint(l r1)p.r2'
+    ${If} $2 == $screenshPrimary
+    ${OrIf} $2 == $screenshFace
+      StrCpy $0 1
+    ${EndIf}
+  ${EndIf}
+  ${If} $0 != $screenshState
+    StrCpy $screenshState $0
+    ${If} $0 == 0
+      SetCtlColors $screenshFace FFFFFF 2563A6
+    ${Else}
+      SetCtlColors $screenshFace FFFFFF 1D5792
+    ${EndIf}
+    System::Call 'user32::InvalidateRect(p $screenshFace,p 0,i 1)'
+  ${EndIf}
+  System::Call 'user32::GetFocus()p.r5'
+  ${If} $5 != $screenshFocus
+    StrCpy $screenshFocus $5
+    StrCpy $0 $screenshFace
+    StrCpy $4 0
+    ${If} $5 == $screenshPrimary
+      StrCpy $4 2
+    ${EndIf}
+    Call ScreenShRoundButton
+    GetDlgItem $0 $HWNDPARENT 2
+    StrCpy $4 0
+    ${If} $5 == $0
+      StrCpy $4 2
+    ${EndIf}
+    StrCpy $0 $screenshCancelFace
+    Call ScreenShRoundButton
+  ${EndIf}
+  System::Store L
+FunctionEnd
+
+Function ScreenShShowPage
+  GetDlgItem $0 $HWNDPARENT 1
+  StrCpy $screenshPrimary $0
+  Call ScreenShButtonFace
+  StrCpy $screenshFace $7
+  GetDlgItem $0 $HWNDPARENT 2
+  Call ScreenShButtonFace
+  StrCpy $screenshCancelFace $7
+  SetCtlColors $screenshCancelFace 1F2329 FFFFFF
+  StrCpy $screenshState -1
+  StrCpy $screenshFocus -1
+  Call ScreenShButtonState
+  ${NSD_CreateTimer} ScreenShButtonState 50
+  nsDialogs::Show
+  ${NSD_KillTimer} ScreenShButtonState
+  System::Call 'user32::DestroyWindow(p $screenshFace)'
+  System::Call 'user32::DestroyWindow(p $screenshCancelFace)'
+  ${NSD_FreeIcon} $screenshIcon
+FunctionEnd
+
 Function ScreenShSetupInit
   CreateFont $screenshTitleFont "Microsoft YaHei UI" 18 600
   CreateFont $screenshBodyFont "Microsoft YaHei UI" 10 400
@@ -91,30 +211,26 @@ FunctionEnd
 
 Function ScreenShSetupColors
   System::Call 'dwmapi::DwmSetWindowAttribute(p $HWNDPARENT, i 20, *i 0, i 4)'
-  !insertmacro screenshColor $HWNDPARENT 242424 FBFBFB
-  !insertmacro screenshColor $screenshPage 242424 FBFBFB
-  !insertmacro screenshColor $screenshTitle 242424 FBFBFB
-  !insertmacro screenshColor $screenshSubtitle 6B6B6B FBFBFB
-  !insertmacro screenshColor $screenshPathLabel 6B6B6B FBFBFB
-  !insertmacro screenshColor $screenshPath 242424 FFFFFF
-  !insertmacro screenshColor $screenshBrowse 242424 FFFFFF
-  !insertmacro screenshColor $screenshRun 242424 FBFBFB
+  !insertmacro screenshColor $HWNDPARENT 1F2329 F3F4F6
+  !insertmacro screenshColor $screenshPage 1F2329 F3F4F6
+  !insertmacro screenshColor $screenshTitle 1F2329 F3F4F6
+  !insertmacro screenshColor $screenshSubtitle 646A73 F3F4F6
+  !insertmacro screenshColor $screenshPathLabel 646A73 F3F4F6
+  !insertmacro screenshColor $screenshPath 1F2329 FFFFFF
+  !insertmacro screenshColor $screenshBrowse 1F2329 FFFFFF
+  !insertmacro screenshColor $screenshRun 1F2329 F3F4F6
   GetDlgItem $0 $HWNDPARENT 1028
-  !insertmacro screenshColor $0 6B6B6B FBFBFB
+  !insertmacro screenshColor $0 646A73 F3F4F6
   GetDlgItem $0 $HWNDPARENT 1256
-  !insertmacro screenshColor $0 6B6B6B FBFBFB
+  !insertmacro screenshColor $0 646A73 F3F4F6
   GetDlgItem $0 $HWNDPARENT 1034
-  !insertmacro screenshColor $0 242424 FBFBFB
+  !insertmacro screenshColor $0 1F2329 F3F4F6
   GetDlgItem $0 $HWNDPARENT 1037
-  !insertmacro screenshColor $0 242424 FBFBFB
+  !insertmacro screenshColor $0 1F2329 F3F4F6
   GetDlgItem $0 $HWNDPARENT 1038
-  !insertmacro screenshColor $0 6B6B6B FBFBFB
-  GetDlgItem $0 $HWNDPARENT 1
-  # Keep the primary button neutral; avoid the native blue default-button ring.
-  SendMessage $HWNDPARENT 0x401 0 0
-  SendMessage $0 0xF4 0 1
+  !insertmacro screenshColor $0 646A73 F3F4F6
   GetDlgItem $0 $HWNDPARENT 2
-  !insertmacro screenshColor $0 242424 FFFFFF
+  !insertmacro screenshColor $0 1F2329 FFFFFF
   System::Call 'user32::InvalidateRect(p $HWNDPARENT, p 0, i 1)'
 FunctionEnd
 
@@ -136,9 +252,7 @@ Function ScreenShSetupWelcome
   ${If} $screenshPage == error
     Abort
   ${EndIf}
-  ${NSD_CreateLabel} 12u 8u 275u 30u "$(screenshWelcome)"
-  Pop $screenshTitle
-  SendMessage $screenshTitle ${WM_SETFONT} $screenshTitleFont 1
+  !insertmacro screenshHeading "$(screenshWelcome)"
   ${NSD_CreateLabel} 12u 36u 275u 18u "$(screenshIntro)"
   Pop $screenshSubtitle
   SendMessage $screenshSubtitle ${WM_SETFONT} $screenshBodyFont 1
@@ -158,7 +272,7 @@ Function ScreenShSetupWelcome
   ShowWindow $0 ${SW_HIDE}
   Call ScreenShSetupColors
   SendMessage $HWNDPARENT 0x28 $screenshPath 1
-  nsDialogs::Show
+  Call ScreenShShowPage
 FunctionEnd
 
 Function ScreenShSetupBrowse
@@ -203,12 +317,13 @@ Function ScreenShSetupProgress
   SetAutoClose true
   !insertmacro MUI_HEADER_TEXT "$(screenshInstalling)" "$(screenshInstallingDetail)"
   Call ScreenShSetupColors
-  !insertmacro screenshColor $mui.InstFilesPage 242424 FBFBFB
-  !insertmacro screenshColor $mui.InstFilesPage.Text 6B6B6B FBFBFB
-  !insertmacro screenshColor $mui.InstFilesPage.Log 242424 FFFFFF
+  !insertmacro screenshColor $mui.InstFilesPage 1F2329 F3F4F6
+  !insertmacro screenshColor $mui.InstFilesPage.Text 646A73 F3F4F6
+  !insertmacro screenshColor $mui.InstFilesPage.Log 1F2329 FFFFFF
   System::Call 'uxtheme::SetWindowTheme(p $mui.InstFilesPage.ProgressBar, w "", w "")'
-  SendMessage $mui.InstFilesPage.ProgressBar 0x409 0 0xBD6C0F
-  SendMessage $mui.InstFilesPage.ProgressBar 0x2001 0 0xEDEDED
+  # Both progress messages take COLORREF (0x00BBGGRR).
+  SendMessage $mui.InstFilesPage.ProgressBar 0x409 0 0xA66325
+  SendMessage $mui.InstFilesPage.ProgressBar 0x2001 0 0xEFEBE9
 FunctionEnd
 
 Function ScreenShSetupFinish
@@ -216,9 +331,7 @@ Function ScreenShSetupFinish
   !insertmacro MUI_HEADER_TEXT "Nook" "$(screenshVersionText)"
   nsDialogs::Create 1018
   Pop $screenshPage
-  ${NSD_CreateLabel} 12u 12u 275u 30u "$(screenshComplete)"
-  Pop $screenshTitle
-  SendMessage $screenshTitle ${WM_SETFONT} $screenshTitleFont 1
+  !insertmacro screenshHeading "$(screenshComplete)"
   ${NSD_CreateLabel} 12u 51u 270u 30u "$(screenshCompleteDetail)"
   Pop $screenshSubtitle
   SendMessage $screenshSubtitle ${WM_SETFONT} $screenshBodyFont 1
@@ -231,7 +344,7 @@ Function ScreenShSetupFinish
   GetDlgItem $0 $HWNDPARENT 3
   ShowWindow $0 ${SW_HIDE}
   Call ScreenShSetupColors
-  nsDialogs::Show
+  Call ScreenShShowPage
 FunctionEnd
 
 Function ScreenShSetupFinishLeave
