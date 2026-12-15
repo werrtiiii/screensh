@@ -1,39 +1,51 @@
 #pragma once
 // Per-viewer WebRTC PeerConnection.
 #include "prelude.hpp"
+#include "api/stats/rtc_stats_collector_callback.h"
+#include "api/stats/rtcstats_objects.h"
 #include "peer-observers.hpp"
 #include "control-channel.hpp"
 
 namespace screensh_direct {
 
+// Poll only during WHIP negotiation. Shared capture counters can advance
+// before ICE connects, or for a different viewer.
+class FirstFrameStats : public RTCStatsCollectorCallback {
+public:
+    FirstFrameStats(ControlOut& out, std::string id) : out_(out), id_(std::move(id)) {}
+    void OnStatsDelivered(const scoped_refptr<const RTCStatsReport>& report) override {
+        for (auto* stream : report->GetStatsOfType<RTCOutboundRtpStreamStats>()) {
+            if (stream->frames_sent.value_or(0) > 0) {
+                out_.send("{\"type\":\"firstFrame\",\"peerId\":\"" + jsonEscape(id_) + "\"}");
+                break;
+            }
+        }
+    }
+private:
+    ControlOut& out_;
+    std::string id_;
+};
+
 class ViewerPeer : public PeerConnectionObserver {
 public:
     ViewerPeer(std::string id, bool loopback, ControlOut& out, std::function<void(std::string, std::string)> onFail,
                uint32_t udpSessionId = 0, uint16_t udpPort = 0, bool isAv1 = false, bool hasAudio = false, bool isHevc = false,
-               std::atomic<int>* activeWebrtcPeers = nullptr,
-               bool ignorePli = false, std::atomic<int>* ignorePliPeers = nullptr)
+               std::atomic<int>* activeWebrtcPeers = nullptr)
         : id_(std::move(id)), loopback_(loopback), out_(out), onFail_(std::move(onFail)),
           udpSessionId_(udpSessionId), udpPort_(udpPort), isAv1_(isAv1), isHevc_(isHevc), hasAudio_(hasAudio),
-          activeWebrtcPeers_(activeWebrtcPeers),
-          ignorePli_(ignorePli), ignorePliPeers_(ignorePliPeers) {}
+          activeWebrtcPeers_(activeWebrtcPeers) {}
     ~ViewerPeer() override { releaseWebrtcActive(); }
 
     void markWebrtcActive() {
         if (!webrtcCounted_ && activeWebrtcPeers_) {
             webrtcCounted_ = true;
             activeWebrtcPeers_->fetch_add(1, std::memory_order_relaxed);
-            if (ignorePli_ && ignorePliPeers_) {
-                ignorePliPeers_->fetch_add(1, std::memory_order_relaxed);
-            }
         }
     }
     void releaseWebrtcActive() {
         if (webrtcCounted_ && activeWebrtcPeers_) {
             webrtcCounted_ = false;
             activeWebrtcPeers_->fetch_sub(1, std::memory_order_relaxed);
-            if (ignorePli_ && ignorePliPeers_) {
-                ignorePliPeers_->fetch_sub(1, std::memory_order_relaxed);
-            }
         }
     }
 
@@ -94,8 +106,6 @@ private:
     bool isHevc_ = false;
     bool hasAudio_ = false;
     std::atomic<int>* activeWebrtcPeers_ = nullptr;
-    bool ignorePli_ = false;
-    std::atomic<int>* ignorePliPeers_ = nullptr;
     bool webrtcCounted_ = false;
     bool usingUdpFec_ = false;
     bool sentOffer_ = false;

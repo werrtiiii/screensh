@@ -520,6 +520,19 @@ function getDirectOutputs() {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel,payload);
   },tunnelForwarder);
 }
+async function publishShare(config, url) {
+  if (config.sourceType === 'obs') return externalObs.start(url);
+  if (require('./main/native-direct-publisher.cjs').canUseNativeDirectPublisher(config)) {
+    const current = generation;
+    return getDirectOutputs().startWhip(config, url, message => {
+      if (current !== generation) return;
+      mainWindow?.webContents.send('share-ended', {native:true, message});
+      void stopShare().catch(error => failure(error.message));
+    });
+  }
+  obs.publishUrl = url;
+  return obs.start(config);
+}
 ipcMain.handle('start-sharing', async (event, config) => {
   requireMainWindow(event);
   validateConfig(config);
@@ -527,7 +540,7 @@ ipcMain.handle('start-sharing', async (event, config) => {
   if (shareStop) await shareStop;
   if (runtimeLeave || quitting) throw new Error('正在退出，请稍候');
   if (!virtualIp) throw new Error('请先连接服务器');
-  if (shareStart || obs.outputs.has('main') || (!config.directPeer && externalObs.active)) throw new Error('共享正在启动或已启动');
+  if (shareStart || directOutputs?.publishing || obs.outputs.has('main') || (!config.directPeer && externalObs.active)) throw new Error('共享正在启动或已启动');
   if (config.directPrepare && config.sourceType === 'obs') {
     if (directOutputs?.active) throw Error('请先停止直连共享');
     const current = ++generation;
@@ -563,12 +576,11 @@ ipcMain.handle('start-sharing', async (event, config) => {
       if(config.videoRelay){
         const publisher=await require('./main/relay-publisher.cjs').createRelayPublisher({relay:config.videoRelay,noTun:!!easytierRpc?.noTun,virtualIp,forwarder:tunnelForwarder,pacerExe:resource('screensh-media-udp.exe'),onFailure:failure});
         if(current!==generation){await publisher.close();throw Error('共享启动已取消');}
-        relayPublisher=publisher;obs.publishUrl=publisher.url;
-        const result=config.sourceType==='obs'?await externalObs.start(publisher.url):await obs.start(config);
+        relayPublisher=publisher;
+        const result=await publishShare(config, publisher.url);
         if(current!==generation)throw Error('共享启动已取消');
         return result;
       }
-      obs.publishUrl='http://127.0.0.1:8889/live/whip';
       const exe = resource('mediamtx.exe');
       if(easytierRpc?.noTun){sharePacer=require('./main/media-udp-pacer.cjs').createMediaUdpPacer({port:8189,exe:resource('screensh-media-udp.exe'),onFailure:failure});await sharePacer.start();}
       await mediamtx.start(exe, [app.isPackaged ? resource('mediamtx.yml') : path.join(__dirname, "./mediamtx.yml")], {
@@ -578,7 +590,7 @@ ipcMain.handle('start-sharing', async (event, config) => {
           MTX_WEBRTCLOCALTCPADDRESS: `${easytierRpc?.noTun?'127.0.0.1':virtualIp}:8189` },
       });
       if (current !== generation) throw new Error('共享启动已取消');
-      const result = config.sourceType==='obs'?await externalObs.start('http://127.0.0.1:8889/live/whip'):await obs.start(config);
+      const result = await publishShare(config, 'http://127.0.0.1:8889/live/whip');
       if (current !== generation) throw new Error('共享启动已取消');
       await mediamtx.waitForOutput(/\[path live\] stream is available/);
       if (current !== generation) throw new Error('共享启动已取消');
@@ -623,13 +635,18 @@ ipcMain.handle('update-direct-share-bitrate', (event, bitrate) => {
     throw Error('无法调整直连共享码率');
   return directOutputs.updateBitrate(bitrate);
 });
-let localScenePreview;
+let localScenePreview, previewRuntime;
 ipcMain.handle('open-local-scene-preview', (event, id, config) => {
   requireMainWindow(event); validateConfig(config);
   if (runtimeLeave || quitting || shareStop || !virtualIp || shareStart || externalObs.active ||
     config.sourceType === 'obs' || typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw Error('无法订阅本机共享画面');
-  localScenePreview ??= require('./main/local-scene-preview.cjs').createLocalScenePreview(obs);
-  return localScenePreview.open({id,config,sender:event.sender,externalSource:!!directOutputs?.isNativeActive()});
+  const runtime = require('./main/native-direct-publisher.cjs').canUseNativeDirectPublisher(config) ? getDirectOutputs() : obs;
+  if (runtime !== previewRuntime) {
+    void localScenePreview?.close()?.catch(console.error);
+    previewRuntime = runtime;
+    localScenePreview = require('./main/local-scene-preview.cjs').createLocalScenePreview(runtime);
+  }
+  return localScenePreview.open({id,config,sender:event.sender});
 });
 ipcMain.handle('close-local-scene-preview', (event,id) => {
   requireMainWindow(event);

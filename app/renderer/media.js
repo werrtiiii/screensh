@@ -492,7 +492,10 @@ export function stopSharing({ reportErrors = true } = {}) {
   });
   return stoppingPromise;
 }
-export async function externalObsEnded({message,sessionId}={}){
+export async function externalObsEnded({message,sessionId,native}={}){
+  if(native && !directShare && (state.isSharing || state.startingShare)) {
+    await stopSharing(); if(message)toast(message,'error'); return;
+  }
   if(state.selectedSourceType!=='obs'||(!state.isSharing&&!state.startingShare)||externalObsSessionId&&externalObsSessionId!==sessionId)return;
   await stopSharing();if(message)toast(message,'error');
 }

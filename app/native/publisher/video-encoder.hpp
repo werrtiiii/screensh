@@ -9,10 +9,8 @@ namespace screensh_direct {
 class PublisherVideoEncoder : public VideoEncoder {
 public:
     PublisherVideoEncoder(KeyframeHub& hub, BweBitrateHub& bwe, VideoCodecType codec,
-                          const std::atomic<int>& ignorePliPeers,
                           std::atomic<uint64_t>* initEpoch = nullptr)
-        : hub_(hub), bwe_(bwe), codec_(codec), ignorePliPeers_(ignorePliPeers),
-          initEpoch_(initEpoch), peerId_(bwe.registerPeer()) {}
+        : hub_(hub), bwe_(bwe), codec_(codec), initEpoch_(initEpoch), peerId_(bwe.registerPeer()) {}
     ~PublisherVideoEncoder() override { bwe_.unregisterPeer(peerId_); }
 
     int InitEncode(const VideoCodec* codec_settings, const VideoEncoder::Settings&) override {
@@ -50,7 +48,7 @@ public:
                 return WEBRTC_VIDEO_CODEC_OK;
             }
             waitingForKey_ = false;
-        } else if (requestedKey && !isKey && ignorePliPeers_.load(std::memory_order_relaxed) == 0) {
+        } else if (requestedKey && !isKey) {
             hub_.request();
         }
 
@@ -94,7 +92,6 @@ private:
     KeyframeHub& hub_;
     BweBitrateHub& bwe_;
     VideoCodecType codec_;
-    const std::atomic<int>& ignorePliPeers_;
     std::atomic<uint64_t>* initEpoch_ = nullptr;
     uint32_t peerId_;
     int64_t initMs_{0};
@@ -106,10 +103,9 @@ class PublisherVideoEncoderFactory : public VideoEncoderFactory {
 public:
     PublisherVideoEncoderFactory(KeyframeHub& hub, BweBitrateHub& bwe,
                                  std::function<VideoCodecType()> codecFn,
-                                 const std::atomic<int>& ignorePliPeers,
                                  std::atomic<uint64_t>* initEpoch = nullptr)
         : hub_(hub), bwe_(bwe), codecFn_(std::move(codecFn)),
-          ignorePliPeers_(ignorePliPeers), initEpoch_(initEpoch) {}
+          initEpoch_(initEpoch) {}
 
     std::vector<SdpVideoFormat> GetSupportedFormats() const override {
         const VideoCodecType codec = codecFn_ ? codecFn_() : kVideoCodecH264;
@@ -134,14 +130,13 @@ public:
         const auto codec = PayloadStringToCodecType(format.name);
         const VideoCodecType activeCodec = codecFn_ ? codecFn_() : kVideoCodecH264;
         if (codec != activeCodec) return nullptr;
-        return std::make_unique<PublisherVideoEncoder>(hub_, bwe_, codec, ignorePliPeers_, initEpoch_);
+        return std::make_unique<PublisherVideoEncoder>(hub_, bwe_, codec, initEpoch_);
     }
 
 private:
     KeyframeHub& hub_;
     BweBitrateHub& bwe_;
     std::function<VideoCodecType()> codecFn_;
-    const std::atomic<int>& ignorePliPeers_;
     std::atomic<uint64_t>* initEpoch_ = nullptr;
 };
 

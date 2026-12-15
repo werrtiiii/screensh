@@ -36,3 +36,40 @@ test('a stalled shared encoder is reopened and then falls back to software H264'
   await start('f');
   assert.equal(encoders.at(-1),'nvenc');
 });
+
+test('preview and WHIP share capture until the last subscriber leaves', async () => {
+  let instances=0, stops=0, session, failure;
+  const outputs=createDirectShareOutputs({},()=>{},null,({previewPipe,previewToken})=>{
+    assert.ok(previewPipe.includes('screensh-native-'));
+    assert.equal(previewToken.toString().length,32);
+    instances++;
+    return {
+      ensureStarted:async()=>({width:640}), openWhipRelay:async value=>{session=value;},
+      stop:async()=>{stops++;}, closePeer:async()=>{},
+    };
+  });
+  await outputs.startPreview('raw',{});
+  const result=await outputs.startWhip({},'http://localhost/live/whip',message=>{failure=message;});
+  assert.equal(result.width,640);
+  assert.equal(instances,1);
+  await outputs.stopPreview('raw');
+  assert.equal(stops,0);
+  assert.equal(outputs.publishing,true);
+  session.onEnd('disconnected');
+  assert.equal(failure,'disconnected');
+  assert.equal(outputs.active,false);
+  assert.equal(stops,1);
+});
+
+test('WHIP first-frame failure releases publisher and permits a new session', async()=>{
+  let stops=0;
+  const ids=new Set();
+  const outputs=createDirectShareOutputs({},()=>{},null,()=>({
+    ensureStarted:async()=>({}), openWhipRelay:async({id})=>{ids.add(id);throw Error('timeout');},
+    stop:async()=>{stops++;},
+  }));
+  for(let i=0;i<2;i++) await assert.rejects(outputs.startWhip({},'url',()=>{}),/timeout/);
+  assert.equal(ids.size,2);
+  assert.equal(stops,2);
+  assert.equal(outputs.active,false);
+});

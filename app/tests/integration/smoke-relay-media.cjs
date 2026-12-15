@@ -9,11 +9,14 @@ const {createSignalingServer}=require('../../../server/server');
 const {allocateRpcPortal}=require('../../main/member-routes.cjs'),{createRelayPublisher}=require('../../main/relay-publisher.cjs'),{ScreenObsRuntime}=require('../../main/screen-obs-runtime.cjs');
 const root=path.resolve(__dirname,'../..'),directory=path.join(root,'.runtime-probe','relay-media-'+process.pid);
 
-app.disableHardwareAcceleration();app.setPath('userData',path.join(directory,'profile'));app.on('window-all-closed',()=>{});
+const windowSource = process.env.SCREENSH_TEST_NATIVE === '1';
+const native = windowSource && process.env.SCREENSH_DISABLE_NATIVE_PUBLISHER !== '1';
+if (!windowSource) app.disableHardwareAcceleration();
+app.setPath('userData',path.join(directory,'profile'));app.on('window-all-closed',()=>{});
 const audioBufferBaseline=process.env.SCREENSH_TEST_AUDIO_BUFFER_STRESS==='baseline';
 if(!audioBufferBaseline)require('../../main/realtime-policy.cjs').configureRealtimeScheduling(app.commandLine);
 const request=(socket,event,payload={})=>new Promise((resolve,reject)=>socket.timeout(4000).emit(event,payload,(error,result)=>error?reject(error):result.ok?resolve(result):reject(Error(result.message))));
-app.whenReady().then(async()=>{let runtime,manager,bridge,obs,win,front,flow,mediaChild,realForwarder,audioImpairment;const clients=[],cores=[];let logs='';
+app.whenReady().then(async()=>{let outputs,runtime,manager,bridge,obs,win,front,flow,mediaChild,realForwarder,audioImpairment;const clients=[],cores=[];let logs='';
   const guard=setTimeout(()=>{console.error('RELAY_MEDIA_TIMEOUT');mediaChild?.kill();app.exit(1);},60000);
   try{
     const direct=process.env.SCREENSH_TEST_TUN==='true',publicRelay=process.env.SCREENSH_TEST_DIRECT==='true';
@@ -52,14 +55,21 @@ app.whenReady().then(async()=>{let runtime,manager,bridge,obs,win,front,flow,med
     const lease=await request(owner,'prepare-relay-share');
     const forwarder=realForwarder||{open:()=>({id:'test'}),forward:async(_id,protocol)=>({host:bindHost,port:protocol==='tcp'?httpPort:udpPort}),expose:async(_id,_host,port)=>({port}),close:async()=>{}};
     bridge=await createRelayPublisher({relay:lease,noTun:!direct,virtualIp:'10.144.0.2',forwarder});
-    process.env.SCREENSH_TEST_SYNTHETIC='1';obs=new ScreenObsRuntime(path.join(directory,'obs'),message=>console.error('SYNTHETIC_OUTPUT',message),bridge.url,true);
-    if(process.env.SCREENSH_TEST_MOTION==='true'){
-      const pixels=randomBytes(256*144*3),header=Buffer.alloc(54);header.write('BM');header.writeUInt32LE(54+pixels.length,2);header.writeUInt32LE(54,10);header.writeUInt32LE(40,14);header.writeInt32LE(256,18);header.writeInt32LE(144,22);header.writeUInt16LE(1,26);header.writeUInt16LE(24,28);fs.mkdirSync(path.join(directory,'obs'),{recursive:true});fs.writeFileSync(path.join(directory,'obs/synthetic.bmp'),Buffer.concat([header,pixels]));
+    const frameRate = windowSource ? 30 : Number(process.env.SCREENSH_TEST_FPS)||30;
+    if (windowSource) {
+      const {config} = await require('./publisher-source.cjs').createSource();
+      if (native) outputs = require('../../main/direct-share-outputs.cjs').createDirectShareOutputs({},console.error);
+      else obs = new ScreenObsRuntime(path.join(directory,'obs'),console.error,bridge.url);
+      console.log('PUBLISHED', process.pid, native ? await outputs.startWhip(config,bridge.url,console.error) : await obs.start(config));
+    } else {
+      process.env.SCREENSH_TEST_SYNTHETIC='1';obs=new ScreenObsRuntime(path.join(directory,'obs'),message=>console.error('SYNTHETIC_OUTPUT',message),bridge.url,true);
+      if(process.env.SCREENSH_TEST_MOTION==='true'){
+        const pixels=randomBytes(256*144*3),header=Buffer.alloc(54);header.write('BM');header.writeUInt32LE(54+pixels.length,2);header.writeUInt32LE(54,10);header.writeUInt32LE(40,14);header.writeInt32LE(256,18);header.writeInt32LE(144,22);header.writeUInt16LE(1,26);header.writeUInt16LE(24,28);fs.mkdirSync(path.join(directory,'obs'),{recursive:true});fs.writeFileSync(path.join(directory,'obs/synthetic.bmp'),Buffer.concat([header,pixels]));
+      }
+      assert.ok(Array.isArray(await obs.sources([])),'native source enumeration runs in the worker');
+      assert.equal(await obs.checkVideoEncoder('x264'),true,'encoder preflight runs in the worker before capture');
+      await obs.start({sourceType:'synthetic',resolution:process.env.SCREENSH_TEST_RESOLUTION||'320x180',frameRate,maxBitrate:Number(process.env.SCREENSH_TEST_BITRATE)||5000,audioBitrate:64,videoEncoder:process.env.SCREENSH_TEST_ENCODER||'x264',shareAudio:false});
     }
-    assert.ok(Array.isArray(await obs.sources([])),'native source enumeration runs in the worker');
-    assert.equal(await obs.checkVideoEncoder('x264'),true,'encoder preflight runs in the worker before capture');
-    const frameRate=Number(process.env.SCREENSH_TEST_FPS)||30;
-    await obs.start({sourceType:'synthetic',resolution:process.env.SCREENSH_TEST_RESOLUTION||'320x180',frameRate,maxBitrate:Number(process.env.SCREENSH_TEST_BITRATE)||5000,audioBitrate:64,videoEncoder:process.env.SCREENSH_TEST_ENCODER||'x264',shareAudio:false});
     await request(owner,'start-sharing',{relayPath:lease.path});const view=await request(process.env.SCREENSH_TEST_SELF==='true'?owner:viewer,'get-relay-view',{target:owner.id});
     front=dgram.createSocket('udp4');flow=dgram.createSocket('udp4');let browser;
     front.on('message',(bytes,remote)=>{browser=remote;flow.send(bytes,udpPort,bindHost);});
@@ -133,10 +143,10 @@ app.whenReady().then(async()=>{let runtime,manager,bridge,obs,win,front,flow,med
       const channel=(await request(owner,'create-channel',{name:'Other'})).channel.id;await request(viewer,'switch-channel',{channelId:channel});
       const check=await fetch('http://127.0.0.1:'+runtime.server.address().port+'/media-relay/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({protocol:'webrtc',action:'read',path:view.path,token:view.token})});assert.equal(check.status,403,'channel departure revokes new reading requests');
     }
-    await win.webContents.executeJavaScript('relaySession.close()');const stoppedAt=Date.now();await obs.stopAndWait();console.log('OBS_STOP_MS',Date.now()-stoppedAt);assert.ok(Date.now()-stoppedAt<5000,'relay publisher stops without blocking the loopback HTTP server');
+    await win.webContents.executeJavaScript('relaySession.close()');const stoppedAt=Date.now();await (native ? outputs.stop() : obs.stopAndWait());console.log('PUBLISHER_STOP_MS',Date.now()-stoppedAt);assert.ok(Date.now()-stoppedAt<5000,'relay publisher stops without blocking the loopback HTTP server');
     await request(owner,'stop-sharing');
     const disabled=await request(owner,'set-video-relay',{enabled:false});assert.equal(disabled.videoRelay.ready,false);assert.equal(mediaChild.exitCode,null,'external MediaMTX is never stopped by the signaling server');
-    console.log('REAL_VIDEO_RELAY_OK',JSON.stringify({frames,publisher:'native OBS',viewer:'WebRTC',auth:true,channelRevocation:process.env.SCREENSH_TEST_SELF!=='true',externalProcessUnaffected:true,noTunPublisherBridge:!direct,selfView:process.env.SCREENSH_TEST_SELF==='true'}));
+    console.log('REAL_VIDEO_RELAY_OK',JSON.stringify({frames,publisher:native?'native':'native OBS',viewer:'WebRTC',auth:true,channelRevocation:process.env.SCREENSH_TEST_SELF!=='true',externalProcessUnaffected:true,noTunPublisherBridge:!direct,selfView:process.env.SCREENSH_TEST_SELF==='true'}));
   }catch(error){console.error(error.stack);console.error(logs);process.exitCode=1;}
-  finally{clearTimeout(guard);audioImpairment=null;win?.destroy();try{await obs?.shutdown();}catch{}await bridge?.close();await realForwarder?.clear();for(const core of cores){if(core.exitCode===null){const exited=new Promise(resolve=>core.once('close',resolve));core.kill();await exited;}}try{front?.close();flow?.close();}catch{}for(const client of clients)client.disconnect();if(mediaChild&&mediaChild.exitCode===null&&!mediaChild.signalCode){const exited=new Promise(resolve=>mediaChild.once('close',resolve));mediaChild.kill();await exited;}if(runtime)await new Promise(resolve=>runtime.io.close(resolve));app.exit(process.exitCode||0);}
+  finally{clearTimeout(guard);audioImpairment=null;win?.destroy();try{await outputs?.stop();await obs?.shutdown();}catch{}await bridge?.close();await realForwarder?.clear();for(const core of cores){if(core.exitCode===null){const exited=new Promise(resolve=>core.once('close',resolve));core.kill();await exited;}}try{front?.close();flow?.close();}catch{}for(const client of clients)client.disconnect();if(mediaChild&&mediaChild.exitCode===null&&!mediaChild.signalCode){const exited=new Promise(resolve=>mediaChild.once('close',resolve));mediaChild.kill();await exited;}if(runtime)await new Promise(resolve=>runtime.io.close(resolve));app.exit(process.exitCode||0);}
 });

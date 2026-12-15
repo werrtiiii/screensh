@@ -268,7 +268,7 @@ test('web share matches username path case-insensitively', async t => {
   assert.equal(lowerStatus.active, true);
 });
 
-test('stripWhipSdp removes udpfec and PLI/FIR feedback while keeping plain NACK', () => {
+test('stripWhipSdp removes udpfec but keeps PLI/FIR feedback and plain NACK', () => {
   const input = [
     'v=0',
     'm=video 9 UDP/TLS/RTP/SAVPF 96',
@@ -283,8 +283,8 @@ test('stripWhipSdp removes udpfec and PLI/FIR feedback while keeping plain NACK'
   const out = stripWhipSdp(input);
   assert.match(out, /^a=rtcp-fb:96 nack$/m);
   assert.match(out, /^a=rtcp-fb:96 goog-remb$/m);
-  assert.doesNotMatch(out, /nack pli/i);
-  assert.doesNotMatch(out, /ccm fir/i);
+  assert.match(out, /nack pli/i);
+  assert.match(out, /ccm fir/i);
   assert.doesNotMatch(out, /x-screensh-udpfec/);
   assert.doesNotMatch(out, /candidate:udpfec/);
 });

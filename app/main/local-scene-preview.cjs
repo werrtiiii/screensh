@@ -21,7 +21,7 @@ function createLocalScenePreview(runtime) {
     return stopping = cleanup;
   }
 
-  async function open({ id, config, sender, externalSource = false }) {
+  async function open({ id, config, sender }) {
     const bridge = createDirectTextureBridge(sender);
     if (!bridge) throw Error('原始画面预览需要启用硬件加速');
     const previous = close();
@@ -51,7 +51,7 @@ function createLocalScenePreview(runtime) {
         sending = true;
         void bridge(id, unit, release).then(firstFrame, error => {
           release();
-          fail(Error('OBS 场景纹理导入失败：' + error.message));
+          fail(Error('本机画面纹理导入失败：' + error.message));
         }).finally(() => {
           sending = false;
           sendLatest();
@@ -75,7 +75,7 @@ function createLocalScenePreview(runtime) {
           const slot = frame.readUInt32LE(28), format = frame.readUInt32LE(32);
           if (!handle || !pid || slot >= SLOT_COUNT || !width || !height || width > 8192 || height > 8192 ||
               !Number.isSafeInteger(timestampUs) || (format !== 1 && format !== 2)) {
-            fail(Error('OBS 场景预览收到无效纹理'));
+            fail(Error('本机画面预览收到无效纹理'));
             return;
           }
           let released = false;
@@ -85,7 +85,7 @@ function createLocalScenePreview(runtime) {
             socket.write(Buffer.from([slot]));
           };
           latest?.release();
-          latest = { release, unit:{ width, height, timestampUs, due:timestampUs / 1000,
+          latest = { release, unit:{ width, height, timestampUs, due:Date.now(),
             generation:0, flags:0, texture:{ pid,handle,codedWidth:width,codedHeight:height,
               pixelFormat:format === 1 ? 'bgra' : 'rgba' } } };
         }
@@ -95,13 +95,13 @@ function createLocalScenePreview(runtime) {
       socket.once('error', error => { if (authenticated) fail(error); });
       socket.once('close', () => {
         if (session.socket === socket) session.socket = null;
-        if (authenticated) fail(Error('OBS 场景预览已断开'));
+        if (authenticated) fail(Error('本机画面预览已断开'));
       });
     });
     try {
       await previous;
       signal.throwIfAborted();
-      const result = externalSource ? {} : await runtime.startPreview(id, config);
+      const result = await runtime.startPreview(id, config);
       signal.throwIfAborted();
       await once(server.listen(runtime.previewPipe), 'listening', {signal});
       await Promise.race([displayed, once(signal, 'abort').then(() => { throw signal.reason; })]);
@@ -110,7 +110,7 @@ function createLocalScenePreview(runtime) {
       return result;
     } catch (error) {
       await close(id);
-      if (error.name === 'TimeoutError') throw Error('未收到 OBS 原始画面，请检查显卡与共享来源');
+      if (error.name === 'TimeoutError') throw Error('未收到原始画面，请检查显卡与共享来源');
       throw error;
     }
   }

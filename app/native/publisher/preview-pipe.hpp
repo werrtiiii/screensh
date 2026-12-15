@@ -33,7 +33,8 @@ public:
         // Drain 1-byte release ACKs
         uint8_t ack[16];
         DWORD avail = 0;
-        if (PeekNamedPipe(pipe_, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+        if (!PeekNamedPipe(pipe_, nullptr, 0, nullptr, &avail, nullptr)) { close(); return; }
+        if (avail > 0) {
             DWORD readBytes = 0;
             if (ReadFile(pipe_, ack, std::min<DWORD>(avail, sizeof(ack)), &readBytes, nullptr)) {
                 for (DWORD i = 0; i < readBytes; ++i) {

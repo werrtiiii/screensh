@@ -241,11 +241,10 @@ int main(int argc, char** argv) {
         obsMode ? TestAudioDeviceModule::CreateDiscardRenderer(48000, 2) : nullptr);
     deps.audio_encoder_factory = CreateAudioEncoderFactory<StereoOpusEncoder>();
     deps.audio_decoder_factory = CreateAudioDecoderFactory<AudioDecoderOpus>();
-    std::atomic<int> ignorePliPeers{0};
     deps.video_encoder_factory = std::make_unique<PublisherVideoEncoderFactory>(
         keyHub, bweHub,
         [&]() { return obsMode ? udpServer.codecType() : encoder.codecType(); },
-        ignorePliPeers, &webrtcInitEpoch);
+        &webrtcInitEpoch);
     if (obsMode) {
         deps.video_decoder_factory = std::make_unique<PassthroughVideoDecoderFactory>(
             keyHub, udpServer, encodedFrames, obsWidth, obsHeight,
@@ -815,6 +814,15 @@ int main(int argc, char** argv) {
         if (type == "stop") break;
         if (type == "updateBitrate") {
             if (auto kbps = jsonGetInt(*msg, "bitrate")) bweHub.setUserTarget(static_cast<int>(*kbps));
+        } else if (type == "checkFirstFrame") {
+            const auto id = jsonGetString(*msg, "peerId").value_or("");
+            signaling->PostTask([&, id] {
+                auto it = peers.find(id);
+                if (it == peers.end() || !it->second->pc) return;
+                auto pc = it->second->pc;
+                if (pc->peer_connection_state() == PeerConnectionInterface::PeerConnectionState::kConnected)
+                    pc->GetStats(make_ref_counted<FirstFrameStats>(out, id).get());
+            });
         } else if (type == "stats") {
             out.send("{\"type\":\"stats\",\"encodedFrames\":" + std::to_string(encodedFrames.load()) +
                 ",\"configuredBitrate\":" + std::to_string(obsMode ? bitrate : encoder.bitrateKbps()) + "}");
@@ -826,9 +834,8 @@ int main(int argc, char** argv) {
         } else if (type == "openPeer") {
             const std::string peerId = jsonGetString(*msg, "peerId").value_or("");
             const bool loopback = jsonGetBool(*msg, "loopback", false);
-            const bool ignorePli = jsonGetBool(*msg, "ignorePli", false);
             if (peerId.empty()) continue;
-            signaling->PostTask([&, peerId, loopback, ignorePli] {
+            signaling->PostTask([&, peerId, loopback] {
                 closePeerOnSignaling(peerId, "");
                 auto postFail = [&](std::string id, std::string reason) {
                     signaling->PostTask([&, id = std::move(id), reason = std::move(reason)] {
@@ -838,7 +845,7 @@ int main(int argc, char** argv) {
                 const uint32_t udpSid = udpServer.port() ? udpServer.registerPeer(peerId) : 0;
                 auto peer = std::make_unique<ViewerPeer>(peerId, loopback, out, postFail,
                     udpSid, udpServer.port(), udpServer.isAv1(), udpServer.hasAudio(), udpServer.isHevc(),
-                    &activeWebrtcPeers, ignorePli, &ignorePliPeers);
+                    &activeWebrtcPeers);
                 PeerConnectionInterface::RTCConfiguration config;
                 config.bundle_policy = PeerConnectionInterface::kBundlePolicyMaxBundle;
                 config.tcp_candidate_policy = PeerConnectionInterface::kTcpCandidatePolicyDisabled;

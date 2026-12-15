@@ -26,8 +26,7 @@ function stripWhipSdp(sdp) {
     .split('\r\n')
     .filter(line =>
       !line.startsWith('a=x-screensh-udpfec:') &&
-      !line.startsWith('a=candidate:udpfec ') &&
-      !/^a=rtcp-fb:\S+\s+(?:nack\s+pli|ccm\s+fir)\s*$/i.test(line)
+      !line.startsWith('a=candidate:udpfec ')
     )
     .join('\r\n');
 }
@@ -35,7 +34,7 @@ function stripWhipSdp(sdp) {
 function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onFallback }) {
   let child, closed = false, starting, readyInfo, tunnelModules;
   let encodedFrames = 0, statsTimer;
-  const peers = new Map();
+  const peers = new Map(), deleting = new Set();
 
   const imports = () => tunnelModules ??= Promise.all([
     import('../renderer/media-tunnel.mjs'),
@@ -50,16 +49,34 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
     child.stdin.write(Buffer.concat([header, payload]));
   }
 
+  async function deleteWhip(entry) {
+    if (!entry.whipResource) return;
+    const url = entry.whipResource;
+    entry.whipResource = null;
+    await fetch(url, { method:'DELETE', headers:entry.headers, redirect:'error',
+      signal:AbortSignal.timeout(1500) }).catch(() => {});
+  }
+
+  function endPeer(id, message) {
+    const entry = peers.get(id);
+    if (!entry) return;
+    entry.reject?.(Error(message));
+    const notify = !entry.whip || entry.started;
+    void closePeer(id);
+    if (notify) entry.onEnd(message);
+  }
+
   function closePeer(id) {
     const entry = peers.get(id);
     if (!entry) return Promise.resolve();
     peers.delete(id);
     sendJson({ type: 'closePeer', peerId: id });
-    if (entry.whipResource) {
-      const resource = entry.whipResource;
-      const token = entry.token;
-      entry.whipResource = null;
-      void fetch(resource, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+    if (entry.whip) {
+      entry.reject(Error('WHIP 推流已取消'));
+      entry.controller.abort();
+      const pending = deleteWhip(entry).finally(() => deleting.delete(pending));
+      deleting.add(pending);
+      return pending;
     }
     return entry.tunnel ? entry.tunnel.close().catch(() => {}) : Promise.resolve();
   }
@@ -69,7 +86,7 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
     clearInterval(statsTimer);
     statsTimer = undefined;
     const activePeers = [...peers.keys()];
-    await Promise.allSettled(activePeers.map(closePeer));
+    await Promise.allSettled([...activePeers.map(closePeer), ...deleting]);
     if (child) {
       const proc = child;
       child = null;
@@ -101,11 +118,13 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
       const proc = child = spawn(executable, [], {
         cwd: obs, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
       });
+      proc.stdin.on('error', () => {}); // exit owns teardown, including a broken pipe during stop
       let readyResolve, readyReject, settled = false;
       const readyPromise = new Promise((resolve, reject) => {
         readyResolve = v => { if (!settled) { settled = true; resolve(v); } };
         readyReject = e => { if (!settled) { settled = true; reject(e); } };
       });
+      readyPromise.catch(() => {}); // start can fail while awaiting GPU information
       const startTimer = setTimeout(() => readyReject(Object.assign(Error('原生共享进程启动超时'), { fallback: true })),
         config?.sourceType === 'obs' ? 15000 : 5000);
       startTimer.unref?.();
@@ -117,6 +136,7 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
         if (process.env.SCREENSH_TRACE === '1') process.stderr.write(chunk);
       });
       proc.stdout.on('data', chunk => {
+        if (closed || child !== proc) return;
         rxBuf = rxBuf.length ? Buffer.concat([rxBuf, chunk]) : chunk;
         while (rxBuf.length >= 4) {
           const len = rxBuf.readUInt32LE(0);
@@ -155,37 +175,38 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
                   const cleanSdp = stripWhipSdp(msg.sdp);
                   const resp = await fetch(entry.whipUrl, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/sdp', Authorization: `Bearer ${entry.token}` },
+                    headers: { 'Content-Type': 'application/sdp', ...entry.headers },
+                    signal:entry.controller.signal, redirect:'error',
                     body: cleanSdp,
                   });
                   if (!resp.ok) throw Error(`WHIP 推流协商失败 (${resp.status})`);
                   const loc = resp.headers.get('location');
-                  if (loc) entry.whipResource = new URL(loc, entry.whipUrl).href;
+                  if (!loc || new URL(loc, entry.whipUrl).origin !== new URL(entry.whipUrl).origin)
+                    throw Error('WHIP 会话地址无效');
+                  entry.whipResource = new URL(loc, entry.whipUrl).href;
+                  if (peers.get(msg.peerId) !== entry) return deleteWhip(entry);
                   const answerSdp = stripWhipSdp(await resp.text());
                   if (peers.get(msg.peerId) !== entry) return;
                   sendJson({ type: 'answerPeer', peerId: msg.peerId, sdp: answerSdp });
-                  entry.resolve?.();
+                  entry.poll = setInterval(() => sendJson({ type:'checkFirstFrame', peerId:msg.peerId }), 150);
                   return;
                 }
                 const sdp = entry.loopback ? msg.sdp : await entry.advertise(msg.sdp);
                 if (peers.get(msg.peerId) !== entry) return;
                 entry.sendOffer({ id: msg.peerId, sdp });
               } catch (error) {
-                entry.reject?.(error);
-                entry.onEnd(error.message);
-                void closePeer(msg.peerId);
+                if (peers.get(msg.peerId) === entry) endPeer(msg.peerId, error.message);
               }
             })();
+          } else if (msg.type === 'firstFrame') {
+            peers.get(msg.peerId)?.resolve?.();
           } else if (msg.type === 'peerEnded') {
-            const entry = peers.get(msg.peerId);
-            if (entry) {
-              entry.onEnd(msg.message || '媒体连接已中断');
-              void closePeer(msg.peerId);
-            }
+            endPeer(msg.peerId, msg.message || '媒体连接已中断');
           }
         }
       });
       proc.on('error', error => {
+        if (!proc.pid && child === proc) child = null;
         clearTimeout(startTimer);
         readyReject(Object.assign(error, { fallback: true }));
       });
@@ -195,10 +216,7 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
         if (!settled) {
           readyReject(Object.assign(Error(`原生共享进程退出（${code}）${stderr.trim() ? ' ' + stderr.trim() : ''}`), { fallback: true }));
         } else if (!closed) {
-          for (const [id, entry] of [...peers]) {
-            entry.onEnd('原生共享进程已退出');
-            void closePeer(id);
-          }
+          for (const id of [...peers.keys()]) endPeer(id, '原生共享进程已退出');
           onFallback?.('原生共享进程已退出');
         }
       });
@@ -271,28 +289,20 @@ function createNativeDirectPublisher({ forwarder, previewPipe, previewToken, onF
 
   async function openWhipRelay({ id, whipUrl, token, onEnd }) {
     if (!child || closed) throw Error('原生直连共享未启动');
-    await closePeer(id);
+    if (peers.has(id)) throw Error('WHIP 会话已在运行');
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        const current = peers.get(id);
-        if (current) {
-          void closePeer(id);
-          reject(Error('网页分享推流协商超时'));
-        }
-      }, 10000);
+      const timer = setTimeout(() => endPeer(id, 'WHIP 推流首帧超时'), 10000);
       timer.unref?.();
+      const clear = () => { clearTimeout(timer); clearInterval(entry.poll); };
       const entry = {
-        whip: true,
-        loopback: false,
-        whipUrl,
-        token,
-        whipResource: null,
-        onEnd: onEnd || (() => {}),
-        resolve: () => { clearTimeout(timer); resolve(true); },
-        reject: err => { clearTimeout(timer); reject(err); },
+        whip:true, whipUrl, controller:new AbortController(),
+        headers:token ? { Authorization:'Bearer ' + token } : {},
+        onEnd:onEnd || (() => {}),
+        resolve() { clear(); entry.started = true; resolve(true); },
+        reject(err) { clear(); reject(err); },
       };
       peers.set(id, entry);
-      sendJson({ type: 'openPeer', peerId: id, loopback: false, ignorePli: true });
+      sendJson({ type:'openPeer', peerId:id, loopback:false });
     });
   }
 
