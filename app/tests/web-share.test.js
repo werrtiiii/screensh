@@ -146,7 +146,7 @@ test('web share lifecycle: bridge whip proxy, whep/hls proxy, viewer count, pass
   const watchHtml = await fetch(`${srv.baseUrl}${session.path}`);
   assert.equal(watchHtml.status, 200);
   const watchHtmlText = await watchHtml.text();
-  assert.match(watchHtmlText, /Nook 屏幕共享观看/);
+  assert.match(watchHtmlText, /<title>Nook<\/title>/);
   assert.doesNotMatch(watchHtmlText, /unmuteBanner|点击开启声音/);
 
   const statusRes = await (await fetch(`${srv.baseUrl}${session.path}/status`)).json();
