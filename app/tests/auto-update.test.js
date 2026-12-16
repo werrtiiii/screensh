@@ -154,3 +154,14 @@ test('download progress passes through or derives bytesPerSecond download speed'
   client.emit('download-progress',{percent:40,total:10000000,transferred:4000000});
   assert.ok(events.at(-1).bytesPerSecond>0);
 });
+
+test('signature failures clear availability and show a warning',async t=>{
+  const f=fixture(t);
+  await f.updates.check();
+  f.client.checkForUpdates=async()=>{throw require('../main/update-signature.cjs').signatureError();};
+  assert.equal((await f.updates.check()).available,false);
+  assert.equal(f.updates.get().status,'error');
+  assert.match(f.updates.get().message,/签名验证失败/);
+  await assert.rejects(f.updates.prepareUpdate(),/签名验证失败/);
+  assert.equal(f.counts.download,0);
+});

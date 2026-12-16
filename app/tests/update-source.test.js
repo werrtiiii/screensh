@@ -3,7 +3,7 @@ const {CancellationError}=require('builder-util-runtime');
 const {createUpdateSource}=require('../main/update-source.cjs');
 const info={version:'1.5.4',tag:'1.5.4',files:[{url:'ScreenSh-1.5.4-Setup.exe',size:2000,sha512:'A'.repeat(86)+'=='}]};
 function fixture(settings={enabled:true,source:'https://gh-proxy.com'},fetchFile){
-  const source=createUpdateSource({repository:'werrtiiii/screensh'},fetchFile,{getAcceleration:()=>settings});let provider;
+  const source=createUpdateSource({repository:'werrtiiii/screensh'},fetchFile,{getAcceleration:()=>settings,keys:[pair.publicKey]});let provider;
   const client={currentVersion:{version:'1.5.3'},setFeedURL:config=>{provider=new config.updateProvider(config,client,{executor:{},platform:'win32'});}};
   source.configure(client);return {source,client,provider};
 }
@@ -16,20 +16,6 @@ test('disabled acceleration never contacts a proxy, cancellation never retries',
     const f=fixture(settings);let calls=0;f.client.downloadUpdate=async()=>{calls++;throw error;};await assert.rejects(f.source.download(f.client));assert.equal(calls,1);
   }
 });
-test('disabled acceleration fetches official metadata without any proxy request',async t=>{
-  const {GitHubProvider}=require('electron-updater/out/providers/GitHubProvider');t.mock.method(GitHubProvider.prototype,'getLatestVersion',async()=>info);
-  const f=fixture({enabled:false,source:'https://gh-proxy.com'},()=>assert.fail('no extra requests'));assert.deepEqual(await f.provider.getLatestVersion(),info);
-});
-test('metadata uses the selected proxy first and invalid proxy metadata falls back to official GitHub',async t=>{
-  let direct=0;const {GitHubProvider}=require('electron-updater/out/providers/GitHubProvider');t.mock.method(GitHubProvider.prototype,'getLatestVersion',async()=>{direct++;return info;});
-  const requests=[],f=fixture(undefined,async url=>{requests.push(String(url));return new Response(requests.length===1?JSON.stringify({tag_name:'1.5.4'}):require('js-yaml').dump(info));});
-  const result=await f.provider.getLatestVersion();assert.equal(result.version,'1.5.4');assert.equal(result.files[0].sha512,info.files[0].sha512);assert.equal(direct,0);assert.equal(requests.length,2);assert.ok(requests.every(url=>url.startsWith('https://gh-proxy.com/https://')));
-  for(const value of [{...info,version:'9.0.0'},{...info,portable:{url:'wrong.zip'}}]){
-    const bad=fixture(undefined,async url=>new Response(String(url).includes('api.github.com')?JSON.stringify({tag_name:'1.5.4'}):require('js-yaml').dump(value)));assert.deepEqual(await bad.provider.getLatestVersion(),info);
-  }
-  assert.equal(direct,2);
-});
-
 test('successful downloads use a custom proxy for every update artifact without a direct retry',async()=>{
   const f=fixture({enabled:true,source:'custom',customUrl:'https://proxy.example/prefix'});let calls=0;
   f.client.downloadUpdate=async()=>{
@@ -52,129 +38,109 @@ test('preference changes apply on the next download and clear the previous proxy
   assert.ok(urls[0].startsWith('https://gh-proxy.com/'));assert.ok(urls[1].startsWith('https://github.com/'));
 });
 
-test('unavailable proxy metadata falls back to direct GitHub; cancellation never retries',async t=>{
-  let direct=0;const {GitHubProvider}=require('electron-updater/out/providers/GitHubProvider');t.mock.method(GitHubProvider.prototype,'getLatestVersion',async()=>{direct++;return info;});
-  const f=fixture(undefined,async()=>{throw Error('proxy offline');});assert.deepEqual(await f.provider.getLatestVersion(),info);assert.equal(direct,1);
-  const cancelled=fixture(undefined,async()=>{throw new CancellationError();});await assert.rejects(cancelled.provider.getLatestVersion(),CancellationError);assert.equal(direct,1);
-});
 
-test('failure of both metadata routes reports the direct error after the proxy attempt',async t=>{
-  const order=[],{GitHubProvider}=require('electron-updater/out/providers/GitHubProvider');t.mock.method(GitHubProvider.prototype,'getLatestVersion',async()=>{order.push('direct');throw Error('direct offline');});
-  const f=fixture(undefined,async()=>{order.push('proxy');throw Error('proxy offline');});
-  await assert.rejects(f.provider.getLatestVersion(),/direct offline/);assert.deepEqual(order,['proxy','direct']);
-});
-test('metadata cancellation reaches the direct provider executor and stops proxy fallback',async()=>{
-  const {CancellationToken}=require('builder-util-runtime'),token=new CancellationToken(),f=fixture({enabled:false,source:'https://gh-proxy.com'});
-  f.client.updateCancellationToken=token;
-  f.provider.executor.request=async(_options,cancellation)=>{assert.equal(cancellation,token);return 'direct';};
-  assert.equal(await f.provider.httpRequest(new URL('https://github.com/werrtiiii/screensh/releases.atom')),'direct');
-});
+const crypto=require('node:crypto');
+const pair=crypto.generateKeyPairSync('ed25519'),other=crypto.generateKeyPairSync('ed25519');
+const {manifestMessage}=require('../main/update-signature.cjs');
+const index={schemaVersion:1,version:info.version,build:2,
+  portable:{...info.files[0],url:'ScreenSh-1.5.4-b2-Update.zip'},
+  incremental:{...info.files[0],url:'ScreenSh-1.5.4-b2-Update.json'}};
 
-test('same-version updates resolve all artifacts on the existing formal release',async t=>{
-  let stable=info;
-  const {GitHubProvider}=require('electron-updater/out/providers/GitHubProvider');
-  t.mock.method(GitHubProvider.prototype,'getLatestVersion',async()=>stable);
+function metadata({proxy=false,hotfix=false,fault,stable=info,build=1,tag=info.version}={}){
   const urls=[];
-  let index={schemaVersion:1,version:'1.5.4',build:2,
-    portable:{...info.files[0],url:'ScreenSh-1.5.4-b2-Update.zip'},
-    incremental:{...info.files[0],url:'ScreenSh-1.5.4-b2-Update.json'}};
-  const f=fixture({enabled:false},async url=>{urls.push(String(url));return new Response(JSON.stringify(index));});
-  f.client.currentVersion={version:'1.5.4'};f.client.currentBuild=1;
-  const found=await f.provider.getLatestVersion();
-  assert.equal(found.version,'1.5.4');assert.equal(found.build,2);
-  assert.deepEqual(urls,['https://github.com/werrtiiii/screensh/releases/download/1.5.4/ScreenSh-1.5.4-hotfix.json']);
-  assert.equal(f.provider.resolveFiles(found)[0].url.href,'https://github.com/werrtiiii/screensh/releases/download/1.5.4/ScreenSh-1.5.4-b2-Update.zip');
-  assert.equal(f.provider.resolveFiles({...found,files:[found.incremental]})[0].url.href,'https://github.com/werrtiiii/screensh/releases/download/1.5.4/ScreenSh-1.5.4-b2-Update.json');
-  stable={...info,tag:'v1.5.4'};urls.length=0;
-  assert.equal((await f.provider.getLatestVersion()).tag,'v1.5.4');
-  assert.deepEqual(urls,['https://github.com/werrtiiii/screensh/releases/download/v1.5.4/ScreenSh-1.5.4-hotfix.json']);
-  stable=info;
-  f.client.currentBuild=2;assert.deepEqual(await f.provider.getLatestVersion(),info);
-  const unavailable=fixture({enabled:false},async()=>new Response('',{status:404}));
-  unavailable.client.currentVersion={version:'1.5.4'};unavailable.client.currentBuild=1;
-  assert.deepEqual(await unavailable.provider.getLatestVersion(),info);
-  index={...index,build:3};assert.deepEqual(await f.provider.getLatestVersion(),info,'reject mismatching asset names');
-  stable={...info,version:'1.5.5'};urls.length=0;assert.deepEqual(await f.provider.getLatestVersion(),stable);assert.equal(urls.length,0);
+  const f=fixture({enabled:proxy,source:'https://gh-proxy.com'},async url=>{
+    const href=String(url),viaProxy=href.startsWith('https://gh-proxy.com/');
+    urls.push(href);
+    const name=url.pathname.split('/').pop().replace(/\.sig$/,'');
+    const isIndex=name.endsWith('.json');
+    if(isIndex===hotfix){
+      if(fault==='cancel')throw new CancellationError();
+      if(fault==='offline'||fault==='proxy offline'&&viaProxy)throw Error(viaProxy?'proxy offline':'direct offline');
+    }
+    if(name==='latest')return new Response(JSON.stringify({tag_name:tag}));
+    const issue=isIndex===hotfix?fault:null;
+    const value=isIndex?index:stable;
+    const bytes=Buffer.from(JSON.stringify(issue==='wrong version'?{...value,version:'9.0.0'}:value));
+    if(!href.endsWith('.sig'))return new Response(issue==='tampered'?Buffer.concat([bytes,Buffer.from(' ')]):bytes);
+    if(issue==='missing')return new Response('',{status:404});
+    const message=manifestMessage(issue==='replay'?'1.5.3':info.version,name,bytes);
+    return new Response(crypto.sign(null,message,issue==='wrong key'?other.privateKey:pair.privateKey));
+  });
+  if(hotfix){f.client.currentVersion={version:info.version};f.client.currentBuild=build;}
+  return {...f,urls};
+}
+for(const proxy of [true,false])for(const hotfix of [true,false]){
+  const label=(proxy?'proxy':'GitHub')+' '+(hotfix?'hotfix':'latest.yml');
+  test(label+' verifies exact bytes on the same route',async()=>{
+    const f=metadata({proxy,hotfix,tag:'v1.5.4'});
+    const result=await f.provider.getLatestVersion();
+    assert.equal(f.client.allowDowngrade,false);
+    assert.equal(f.client.disableDifferentialDownload,true);
+    assert.equal(result.version,info.version);
+    assert.equal(result.build??1,hotfix?2:1);
+    assert.equal(f.urls.length,hotfix?5:3);
+    assert.ok(f.urls.every(url=>url.startsWith('https://gh-proxy.com/')===proxy));
+    for(let i=1;i<f.urls.length;i+=2)assert.equal(f.urls[i+1],f.urls[i]+'.sig');
+    if(hotfix)for(const artifact of [result.portable,result.incremental])
+      assert.equal(f.provider.resolveFiles({...result,files:[artifact]})[0].url.href,'https://github.com/werrtiiii/screensh/releases/download/v1.5.4/'+artifact.url);
+  });
+  for(const fault of ['tampered','missing','wrong key','replay','wrong version']){
+    test(label+' rejects '+fault,async()=>{
+      const f=metadata({proxy,hotfix,fault});
+      await assert.rejects(f.provider.getLatestVersion(),{code:'ERR_UPDATE_SIGNATURE'});
+    });
+  }
+  test(label+' stops on cancellation',async()=>{
+    const f=metadata({proxy,hotfix,fault:'cancel'});
+    await assert.rejects(f.provider.getLatestVersion(),CancellationError);
+    assert.equal(f.urls.length,hotfix?4:1);
+  });
+}
+for(const hotfix of [true,false])test('offline proxy retries verified GitHub metadata, hotfix='+hotfix,async()=>{
+  const f=metadata({proxy:true,hotfix,fault:'proxy offline'});
+  assert.equal((await f.provider.getLatestVersion()).build??1,hotfix?2:1);
+  assert.ok(f.urls.at(-1).startsWith('https://github.com/'));
+});
+test('both routes offline reports direct error',async()=>{
+  const f=metadata({proxy:true,fault:'offline'});
+  await assert.rejects(f.provider.getLatestVersion(),/direct offline/);
+  assert.equal(f.urls.length,2);
+});
+test('same or older hotfix cannot promote an installed build',async()=>{
+  const f=metadata({hotfix:true,build:3});
+  assert.deepEqual(await f.provider.getLatestVersion(),info);
+});
+test('screenshBuild promotes same-version update without hotfix request',async()=>{
+  const f=metadata({hotfix:true,stable:{...info,screenshBuild:2}});
+  assert.equal((await f.provider.getLatestVersion()).build,2);
+  assert.equal(f.urls.length,3);
+});
+test('release signing requires a trusted key and preserves both manifests',t=>{
+  const {signUpdate}=require('../scripts/sign-update.cjs');
+  const fs=require('node:fs'),path=require('node:path');
+  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'nook-sign-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const files={'latest.yml':require('js-yaml').dump(info),'ScreenSh-1.5.4-hotfix.json':JSON.stringify(index)};
+  for(const [name,data] of Object.entries(files))fs.writeFileSync(path.join(dir,name),data);
+  const pem=pair.privateKey.export({type:'pkcs8',format:'pem'});
+  assert.throws(()=>signUpdate(dir,info.version,''),/UPDATE_SIGNING_KEY/);
+  assert.throws(()=>signUpdate(dir,info.version,pem),/not trusted/);
+  signUpdate(dir,info.version,pem,[pair.publicKey]);
+  for(const [name,data] of Object.entries(files)){
+    const file=path.join(dir,name);
+    assert.equal(fs.readFileSync(file,'utf8'),data);
+    assert.ok(crypto.verify(null,manifestMessage(info.version,name,Buffer.from(data)),pair.publicKey,fs.readFileSync(file+'.sig')));
+  }
 });
 
-test('latest.yml screenshBuild promotes same-version update without fetching hotfix.json', async t => {
-  const sameBuildInfo = {
-    ...info,
-    screenshBuild: 2,
-    portable: { ...info.files[0], url: 'ScreenSh-1.5.4-Update.zip' },
-    incremental: { ...info.files[0], url: 'ScreenSh-1.5.4-Update.json' },
-  };
-  const { GitHubProvider } = require('electron-updater/out/providers/GitHubProvider');
-  t.mock.method(GitHubProvider.prototype, 'getLatestVersion', async () => ({ ...sameBuildInfo }));
-  const urls = [];
-  const f = fixture({ enabled: false }, async url => { urls.push(String(url)); return new Response('', { status: 404 }); });
-  f.client.currentVersion = { version: '1.5.4' };
-  f.client.currentBuild = 1;
-  const found = await f.provider.getLatestVersion();
-  assert.equal(found.version, '1.5.4');
-  assert.equal(found.build, 2);
-  assert.equal(urls.length, 0);
-  assert.equal(f.provider.resolveFiles({ ...found, files: [found.portable] })[0].url.href, 'https://github.com/werrtiiii/screensh/releases/download/1.5.4/ScreenSh-1.5.4-Update.zip');
-  assert.equal(f.provider.resolveFiles({ ...found, files: [found.incremental] })[0].url.href, 'https://github.com/werrtiiii/screensh/releases/download/1.5.4/ScreenSh-1.5.4-Update.json');
+test('signed malformed artifact descriptors cannot trigger a download',async()=>{
+  for(const stable of [{...info,portable:{url:'wrong.zip'}},{...info,files:[]}]){
+    const f=metadata({proxy:true,stable});
+    await assert.rejects(f.provider.getLatestVersion());
+    assert.ok(f.urls.at(-1).startsWith('https://github.com/'));
+  }
 });
-
-test('hotfix.json uses selected acceleration proxy first, falls back to direct GitHub on invalid/failed proxy, and stops on cancellation', async t => {
-  const { GitHubProvider } = require('electron-updater/out/providers/GitHubProvider');
-  t.mock.method(GitHubProvider.prototype, 'getLatestVersion', async () => info);
-  const hotfixIndex = {
-    schemaVersion: 1,
-    version: '1.5.4',
-    build: 2,
-    portable: { ...info.files[0], url: 'ScreenSh-1.5.4-b2-Update.zip' },
-    incremental: { ...info.files[0], url: 'ScreenSh-1.5.4-b2-Update.json' },
-  };
-
-  // 1. Proxy succeeds for hotfix.json without hitting direct GitHub
-  const proxyUrls = [];
-  const f1 = fixture(undefined, async url => {
-    const href = String(url);
-    proxyUrls.push(href);
-    if (href.includes('api.github.com/')) return new Response(JSON.stringify({ tag_name: '1.5.4' }));
-    if (href.endsWith('/latest.yml')) return new Response(require('js-yaml').dump(info));
-    return new Response(JSON.stringify(hotfixIndex));
-  });
-  f1.client.currentVersion = { version: '1.5.4' };
-  f1.client.currentBuild = 1;
-  const found1 = await f1.provider.getLatestVersion();
-  assert.equal(found1.build, 2);
-  assert.equal(proxyUrls.at(-1), 'https://gh-proxy.com/https://github.com/werrtiiii/screensh/releases/download/1.5.4/ScreenSh-1.5.4-hotfix.json');
-  assert.equal(proxyUrls.some(u => u.startsWith('https://github.com/')), false);
-
-  // 2. Proxy hotfix.json fails/invalid -> falls back to direct GitHub hotfix.json
-  const fallbackUrls = [];
-  const f2 = fixture(undefined, async url => {
-    const href = String(url);
-    fallbackUrls.push(href);
-    if (href.includes('api.github.com/')) return new Response(JSON.stringify({ tag_name: '1.5.4' }));
-    if (href.endsWith('/latest.yml')) return new Response(require('js-yaml').dump(info));
-    if (href.startsWith('https://gh-proxy.com/')) return new Response(JSON.stringify({ ...hotfixIndex, version: '9.9.9' }));
-    return new Response(JSON.stringify(hotfixIndex));
-  });
-  f2.client.currentVersion = { version: '1.5.4' };
-  f2.client.currentBuild = 1;
-  const found2 = await f2.provider.getLatestVersion();
-  assert.equal(found2.build, 2);
-  assert.deepEqual(fallbackUrls.slice(-2), [
-    'https://gh-proxy.com/https://github.com/werrtiiii/screensh/releases/download/1.5.4/ScreenSh-1.5.4-hotfix.json',
-    'https://github.com/werrtiiii/screensh/releases/download/1.5.4/ScreenSh-1.5.4-hotfix.json',
-  ]);
-
-  // 3. Cancellation on proxy hotfix.json never falls back to direct GitHub
-  const cancelUrls = [];
-  const f3 = fixture(undefined, async url => {
-    const href = String(url);
-    cancelUrls.push(href);
-    if (href.includes('api.github.com/')) return new Response(JSON.stringify({ tag_name: '1.5.4' }));
-    if (href.endsWith('/latest.yml')) return new Response(require('js-yaml').dump(info));
-    throw new CancellationError();
-  });
-  f3.client.currentVersion = { version: '1.5.4' };
-  f3.client.currentBuild = 1;
-  await assert.rejects(f3.provider.getLatestVersion(), CancellationError);
-  assert.equal(cancelUrls.length, 3);
+test('unavailable optional hotfix leaves the verified base manifest intact',async()=>{
+  const f=metadata({hotfix:true,fault:'offline'});
+  assert.deepEqual(await f.provider.getLatestVersion(),info);
 });

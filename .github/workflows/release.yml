@@ -108,6 +108,11 @@ jobs:
       - name: Verify release files and packaged runtime
         run: node app/scripts/check-installer.cjs ${{ steps.version.outputs.skip_tests == 'true' && '--files-only' || '' }}
 
+      - name: Sign update manifests
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: node app/scripts/sign-update.cjs
+
       - name: Publish hotfix and promote index
         if: steps.version.outputs.hotfix == 'true'
         shell: pwsh
@@ -139,4 +144,6 @@ jobs:
           $manifests = @('app/dist/latest.yml')
           $hotfixJson = Get-ChildItem -LiteralPath 'app/dist' -Filter 'ScreenSh-*-hotfix.json' -File -ErrorAction SilentlyContinue
           if ($hotfixJson) { $manifests += $hotfixJson.FullName }
+          $signatures = @($manifests | ForEach-Object { "$_.sig" })
+          gh release upload $tag @signatures --repo $repo --clobber
           gh release upload $tag @manifests --repo $repo --clobber

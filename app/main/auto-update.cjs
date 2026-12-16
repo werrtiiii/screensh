@@ -72,6 +72,12 @@ function createAutoUpdate({file, packaged, currentVersion, currentBuild, getUpda
         return info;
       } catch (error) {
         if(token.cancelled||error instanceof CancellationError)throw new CancellationError();
+        if(error?.code==='ERR_UPDATE_SIGNATURE'){
+          ready=false;target=null;
+          const message='更新清单签名验证失败，已忽略更新';
+          publish({status:'error',...showTarget(null),message});
+          return {available:false,currentVersion,message};
+        }
         const message = /404|No published versions|latest\.yml|ERR_UPDATER_CHANNEL_FILE_NOT_FOUND/i.test(error?.message || '')
           ? '暂无可用更新，请稍后重试' : '检查更新失败，请检查网络';
         publish({status:'error', message}); throw Error(message);
@@ -100,7 +106,9 @@ function createAutoUpdate({file, packaged, currentVersion, currentBuild, getUpda
     const token=preparationToken=new CancellationToken();
     preparing=(async()=>{
       if(automatic&&!enabled)return {enter:true};
-      const info=await check(token);cancelled(token);if(!info.available)return {enter:true};
+      const info=await check(token);cancelled(token);
+      if(info.message)throw Error(info.message);
+      if(!info.available)return {enter:true};
       await pendingUpdates.cleanupSuperseded?.(updater(),installed,target).catch(error=>installLog({stage:'cleanup-deferred',code:error.code}));
       cancelled(token);
       if(retry&&parseUpdateKey(target)?.build===1&&pendingUpdates.attemptedPortable?.(target,installed)){

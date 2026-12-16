@@ -29,14 +29,17 @@ function accelerateMetadataUrl(proxy,original,repository) {
   if(!allowed||url.username||url.password||url.search||url.hash)throw Error('更新信息地址不属于指定 GitHub 仓库');
   return new URL(normalizeProxy(proxy)+'/'+url.href);
 }
-async function fetchMetadataText(url,fetchFile,headers={},token) {
+async function fetchMetadataText(...args) {
+  return (await fetchMetadataBytes(...args)).toString('utf8');
+}
+async function fetchMetadataBytes(url,fetchFile,headers={},token) {
   const controller=new AbortController(),cancel=()=>controller.abort(),timer=setTimeout(cancel,8000);
   token?.on?.('cancel',cancel);
   try{
     if(token?.cancelled)throw new (require('builder-util-runtime').CancellationError)();
     const response=await fetchFile(url,{credentials:'omit',headers,signal:controller.signal});
     if(!response.ok){await response.body?.cancel().catch(()=>{});throw Error('更新信息请求失败');}
-    return (await readBody(response,524288)).toString('utf8');
+    return await readBody(response,524288);
   }catch(error){if(token?.cancelled)throw new (require('builder-util-runtime').CancellationError)();throw error;}
   finally{clearTimeout(timer);token?.removeListener?.('cancel',cancel);}
 }
@@ -80,4 +83,4 @@ function createUpdateAcceleration({file,repository,fetchFile=fetch,now=Date.now}
     test(customUrl=''){if(typeof customUrl!=='string')return Promise.reject(Error('自定义加速地址无效'));if(!testing)testing=test(customUrl).finally(()=>{testing=null;});return testing;},
   };
 }
-module.exports={createUpdateAcceleration,normalizeSettings,normalizeProxy,proxyFor,accelerateUrl,accelerateMetadataUrl,fetchMetadataText};
+module.exports={createUpdateAcceleration,normalizeSettings,normalizeProxy,proxyFor,accelerateUrl,accelerateMetadataUrl,fetchMetadataText,fetchMetadataBytes};

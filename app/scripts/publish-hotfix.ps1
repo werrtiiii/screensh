@@ -35,4 +35,5 @@ foreach ($file in $files) {
   $digest = 'sha256:' + (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
   if (-not $asset -or $asset.size -ne $item.Length -or $asset.digest -cne $digest) { throw "Published asset does not match: $($item.Name)" }
 }
+gh release upload $tag "$($indexFile.FullName).sig" --repo $repo --clobber
 gh release upload $tag $indexFile.FullName --repo $repo --clobber

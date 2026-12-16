@@ -12,6 +12,8 @@ if(process.env.SCREENSH_SETUP_ONLY!=='true')assets.push(`ScreenSh-${version}-Upd
 const files=assets.map(name=>path.join(dist,name));
 for(const file of files)if(!fs.statSync(file).isFile())throw Error('Missing release file: '+file);
 execFileSync(process.execPath,[path.join(__dirname,'check-legacy-release.cjs')],{stdio:'inherit',windowsHide:true});
+require('./sign-update.cjs').signUpdate(dist,version,process.env.UPDATE_SIGNING_KEY);
+files.push(path.join(dist,'latest.yml.sig'));
 // --verify-tag prevents this helper from publishing uncommitted source states.
 try{execFileSync('gh',['release','view',tag,'--repo',repository],{stdio:'pipe'});}
 catch{execFileSync('gh',['release','create',tag,'--verify-tag','--repo',repository,'--title',`Nook ${version}`,'--generate-notes'],{stdio:'inherit'});}
