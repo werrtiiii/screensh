@@ -18,6 +18,15 @@ async function fixture(t,fileName='ScreenSh-9.0.0-Setup.exe') {
   const updater={getOrCreateDownloadHelper:async()=>nextHelper,logger:{info(){},warn(){}},verifySignature:async()=>{signatures++;return null;}};
   return {pending,file,installer,cache,nextHelper,updater,signatures:()=>signatures};
 }
+test('portable attempts are scoped to the installed and target versions',async t=>{
+  for(const ext of ['zip','json']){
+    const f=await fixture(t,'ScreenSh-9.0.0-Update.'+ext);
+    f.pending.markInstallAttempt({downloadedUpdateHelper:{downloadedFileInfo:{fileName:path.basename(f.installer),sha512:'checksum'}}},'8.0.0');
+    assert.ok(f.pending.attemptedPortable('9.0.0','8.0.0'));
+    assert.ok(!f.pending.attemptedPortable('9.0.1','8.0.0'));
+    assert.ok(!f.pending.attemptedPortable('9.0.0','8.0.1'));
+  }
+});
 test('completed update metadata restores the real updater cache offline after restart',async t=>{
   const f=await fixture(t);assert.deepEqual(await f.pending.restore(f.updater,'1.5.2'),{version:'9.0.0'});
   assert.equal(f.nextHelper.file,f.installer);assert.equal(f.nextHelper.versionInfo.version,'9.0.0');

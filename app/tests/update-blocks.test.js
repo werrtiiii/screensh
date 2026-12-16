@@ -98,3 +98,21 @@ test('successful startup deletes incremental staging and previous ZIP/setup base
   assert.equal((await pending.confirmInstalled(updater,'9.0.0')).version,'9.0.0');assert.equal(fs.existsSync(prepared.stage),false);assert.equal(fs.existsSync(filename),false);
   for(const name of ['installer.exe','portable.zip','current.blockmap'])assert.equal(fs.existsSync(path.join(helper.cacheDir,name)),false);
 });
+
+test('a newer download retires superseded stages but keeps active and newer ones',async t=>{
+  const {cleanupIncrementalCache}=require('../main/update-cleanup.cjs');
+  const f=await fixture(t),cache=path.dirname(f.pending);
+  function stage(version){
+    const raw=Buffer.from(JSON.stringify({...f.manifest,version,pack:{...f.manifest.pack,url:'ScreenSh-'+version+'-Blocks.bin'}}));
+    const dir=stageDirectory(f.pending,raw);fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,'manifest.json'),raw);return dir;
+  }
+  const old=stage('1.5.12'),active=stage('1.5.13'),busy=stage('1.5.14'),target=stage('1.5.15'),future=stage('1.5.16');
+  const open=fs.openSync;
+  t.mock.method(fs,'openSync',(file,...args)=>{
+    if(file===path.join(busy,'in-use.lock'))throw Object.assign(Error('active updater'),{code:'EBUSY'});
+    return open(file,...args);
+  });
+  await cleanupIncrementalCache(cache,'1.5.11-b2',new Set([path.basename(active)]),'1.5.15');
+  assert.ok(!fs.existsSync(old));
+  for(const dir of [active,busy,target,future])assert.ok(fs.existsSync(dir));
+});

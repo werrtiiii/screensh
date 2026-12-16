@@ -77,3 +77,38 @@ test('backup links and journals for a different installation never cause deletio
   fs.writeFileSync(path.join(foreign.directory,'journal.json'),JSON.stringify({root:outside,phase:'confirmed',version:'9.0.0'}));
   await cleanupTransactions(f.root,'9.0.0');assert.ok(fs.existsSync(path.join(outside,'keep')));assert.ok(fs.existsSync(path.join(foreign.directory,'backup')));assert.ok(fs.existsSync(path.join(linked.directory,'backup')));
 });
+
+test('only stale updater directories with known contents and inactive owners are removed',async t=>{
+  const {cleanupUpdateTemps}=require('../main/update-cleanup.cjs');
+  const {randomUUID}=require('node:crypto');
+  const {root}=fixture(t),temp=path.join(root,'temp'),local=path.join(root,'data/temp');
+  function make(parent,name){
+    const dir=path.join(parent,name);fs.mkdirSync(dir,{recursive:true});return dir;
+  }
+  const stage=make(temp,'ScreenSh-update-'+randomUUID()),bootstrap=make(temp,'ScreenSh-bootstrap-987654321.tmp');
+  const active=make(temp,'ScreenSh-update-'+randomUUID()),job=make(local,'install-'+randomUUID());
+  const other=make(temp,'ScreenSh-update-not-ours'),unknown=make(local,'install-'+randomUUID());
+  fs.writeFileSync(path.join(unknown,'personal'),'keep');
+  fs.writeFileSync(path.join(active,'owner.json'),JSON.stringify({pid:process.pid,stage:active}));
+  fs.writeFileSync(path.join(active,'screensh-updater.exe'),'running');
+  fs.writeFileSync(path.join(job,'owner.json'),JSON.stringify({pid:987654321}));
+  fs.writeFileSync(path.join(job,'job.json'),JSON.stringify({root}));
+  await cleanupUpdateTemps(root,{temp});
+  for(const dir of [stage,bootstrap,job])assert.ok(fs.existsSync(dir));
+  await cleanupUpdateTemps(root,{temp,now:Date.now()+2*86400000});
+  for(const dir of [stage,bootstrap,job])assert.ok(!fs.existsSync(dir),dir);
+  for(const dir of [active,other,unknown])assert.ok(fs.existsSync(dir),dir);
+});
+test('confirmed replacements retire only linked, matching build-less setups',t=>{
+  const f=fixture(t),next=f.transaction('confirmed','1.5.16');
+  const items=[{},{version:'1.5.10'},{root:path.join(f.root,'other')},{build:1},{phase:'applied'},{kind:'portable'}];
+  const file=tx=>path.join(tx.directory,'journal.json');
+  const prior=items.map(extra=>{
+    const tx=f.transaction('awaiting-startup','1.5.11');
+    fs.writeFileSync(file(tx),JSON.stringify({root:f.root,kind:'setup',version:'1.5.11',phase:'awaiting-startup',...extra}));
+    return tx;
+  });
+  fs.writeFileSync(file(next),JSON.stringify({root:f.root,version:'1.5.16',phase:'confirmed',legacyVersion:'1.5.11',legacySetups:prior.map(tx=>tx.id)}));
+  confirmPortableStartup(f.root,'1.5.16');
+  prior.forEach((tx,i)=>assert.equal(JSON.parse(fs.readFileSync(file(tx))).phase,i===0?'confirmed':items[i].phase||'awaiting-startup'));
+});

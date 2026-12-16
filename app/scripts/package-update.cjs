@@ -14,8 +14,14 @@ async function emitUpdateVariant({source,dist,targetVersion,files}){
   const incremental=await require('./package-blocks.cjs').packageBlocks({source,dist,version:targetVersion,files});
   return {portable,incremental};
 }
-async function packageUpdate({source,dist,version:baseVersion,build=1,emitLegacyHotfix=process.env.SCREENSH_EMIT_LEGACY_HOTFIX==='true'||process.env.SCREENSH_EMIT_LEGACY_HOTFIX==='1'}){
+async function packageUpdate({source,dist,version:baseVersion,build=1,setupOnly=process.env.SCREENSH_SETUP_ONLY==='true',emitLegacyHotfix=process.env.SCREENSH_EMIT_LEGACY_HOTFIX==='true'||process.env.SCREENSH_EMIT_LEGACY_HOTFIX==='1'}){
   const version=updateKey({version:baseVersion,build});
+  if(setupOnly){
+    if(build!==1)throw Error('Setup-only releases require build 1');
+    const info=require('js-yaml').load(fs.readFileSync(path.join(dist,'latest.yml'),'utf8'));
+    if(info.version!==version||info.portable||info.incremental||info.screenshBuild)throw Error('Expected a fresh NSIS manifest');
+    return null;
+  }
   if(build>1){
     const packed=JSON.parse(require('@electron/asar').extractFile(path.join(source,'resources/app.asar'),'package.json').toString('utf8'));
     if(packed.version!==baseVersion||packed.screenshBuild!==build)throw Error('Packaged application build does not match the hotfix');
@@ -49,5 +55,5 @@ async function packageUpdate({source,dist,version:baseVersion,build=1,emitLegacy
   }
   return baseArtifacts.portable;
 }
-if(require.main===module){const root=path.resolve(__dirname,'..'),{version,screenshBuild}=require('../package.json');packageUpdate({source:path.join(root,'dist/win-unpacked'),dist:path.join(root,'dist'),version,build:screenshBuild}).then(artifact=>console.log('PORTABLE_UPDATE_PACKAGED '+artifact.url)).catch(error=>{console.error(error);process.exitCode=1;});}
+if(require.main===module){const root=path.resolve(__dirname,'..'),{version,screenshBuild}=require('../package.json');packageUpdate({source:path.join(root,'dist/win-unpacked'),dist:path.join(root,'dist'),version,build:screenshBuild}).then(artifact=>console.log(artifact?'PORTABLE_UPDATE_PACKAGED '+artifact.url:'SETUP_ONLY')).catch(error=>{console.error(error);process.exitCode=1;});}
 module.exports={packageUpdate};

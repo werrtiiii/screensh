@@ -17,6 +17,14 @@ function createPendingUpdate({file}) {
       && /^[A-Za-z0-9+/]{86}==$/.test(record.sha512);
   }
   return {
+    async cleanupSuperseded(updater,installed,target){
+      const helper=await updater.getOrCreateDownloadHelper();
+      await require('./update-cleanup.cjs').cleanupIncrementalCache(helper.cacheDir,installed,new Set(),target);
+    },
+    attemptedPortable(version,installed){
+      const attempt=readAttempt();
+      return attempt?.fromVersion===installed&&['zip','json'].some(ext=>attempt.fileName===`ScreenSh-${version}-Update.${ext}`);
+    },
     wasInstallAttempted(updater){const attempt=readAttempt(),metadata=updater.downloadedUpdateHelper?.downloadedFileInfo;return !!(attempt&&metadata&&attempt.fileName===metadata.fileName&&attempt.sha512===metadata.sha512);},
     markInstallAttempt(updater,currentVersion){
       const metadata=updater.downloadedUpdateHelper?.downloadedFileInfo;
@@ -88,9 +96,7 @@ function createPendingUpdate({file}) {
           if(manifestVersion)keepStages.add(manifestVersion+'-'+digest(raw));
         }catch{}
       }
-      // Stages survive failed downloads and are retired only after a healthy
-      // startup of that version or a newer version. Future downloads stay intact.
-      await cleanupIncrementalCache(cache,currentVersion,keepStages);
+      await cleanupIncrementalCache(cache,currentVersion,keepStages,future?candidate.version:null);
       const remove=[];
       if(fs.existsSync(pending))for(const entry of await fs.promises.readdir(pending,{withFileTypes:true})){
         if(!entry.isFile()||entry.isSymbolicLink())continue;

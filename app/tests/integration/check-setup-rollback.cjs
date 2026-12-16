@@ -26,6 +26,11 @@ function readJournal(file){try{return JSON.parse(fs.readFileSync(file,'utf8'));}
       fs.copyFileSync(old,path.join(install,'ScreenSh.exe'));fs.copyFileSync(path.join(app,'res/screensh-platform.exe'),path.join(install,'resources/screensh-platform.exe'));
       fs.writeFileSync(path.join(install,'resources/old.dll'),'old-resource');fs.writeFileSync(path.join(install,'data/user-data/profile'),'keep-profile');
     }
+    const legacy=path.join(root,'data/updates/transactions',crypto.randomUUID());
+    if(scenario==='early-confirm-success'){
+      fs.mkdirSync(path.join(legacy,'backup'),{recursive:true});
+      fs.writeFileSync(path.join(legacy,'journal.json'),JSON.stringify({kind:'setup',root,phase:'awaiting-startup',version:'1.0.0'}));
+    }
     const headers=`Unicode true
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
@@ -110,7 +115,9 @@ SectionEnd
       const txRoot=path.join(root,'data/updates/transactions');
       if(scenario==='early-confirm-success'){
         await waitFor(()=>fs.readdirSync(txRoot).some(name=>readJournal(path.join(txRoot,name,'journal.json')).phase==='confirmed'));
-        const id=fs.readdirSync(txRoot).find(name=>readJournal(path.join(txRoot,name,'journal.json')).phase==='confirmed');
+        const id=fs.readdirSync(txRoot).find(name=>path.join(txRoot,name)!==legacy);
+        await waitFor(()=>readJournal(path.join(legacy,'journal.json')).phase==='confirmed');
+        assert.ok(fs.existsSync(path.join(legacy,'backup')));
         await waitFor(()=>!fs.existsSync(path.join(txRoot,id,'backup')));
         assert.deepEqual(fs.readFileSync(path.join(root,'ScreenSh.exe')),fs.readFileSync(fresh));
       }else if(scenario==='success'){

@@ -1,26 +1,47 @@
 let fs;try{fs=require('original-fs');}catch{fs=require('node:fs');}
 const path = require('node:path');
+const {noLinks}=require('./update-blocks.cjs');
 function confirmSetup(transaction,journal){
   const file=path.join(transaction,'journal.json');
-  require('./update-blocks.cjs').noLinks(file);require('./update-blocks.cjs').noLinks(file+'.tmp');
+  noLinks(file);noLinks(file+'.tmp');
   fs.writeFileSync(file+'.tmp',JSON.stringify({...journal,phase:'confirmed'}),{mode:0o600});fs.renameSync(file+'.tmp',file);
+}
+function settleSetup(transaction,root,version,build){
+  const lock=path.join(transaction,'setup.lock'),file=path.join(transaction,'journal.json');
+  let fd;
+  try{
+    noLinks(file);noLinks(lock);
+    // Windows refuses this open while the guard holds FileShare.None.
+    fd=fs.openSync(lock,'a');
+    const journal=JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''));
+    if(!sameRoot(journal,root)||journal.kind!=='setup'||journal.version!==version||journal.build!==build)return false;
+    if(journal.phase==='confirmed')return true;
+    if(journal.phase!=='awaiting-startup')return false;
+    confirmSetup(transaction,journal);
+    return true;
+  }catch(error){
+    if(!['ENOENT','EBUSY','EPERM','EACCES'].includes(error.code))throw error;
+    return false;
+  }finally{if(fd!==undefined)fs.closeSync(fd);}
+}
+function sameRoot(journal,root){
+  return typeof journal.root==='string'&&path.resolve(journal.root).toLowerCase()===path.resolve(root).toLowerCase();
 }
 function confirmPortableStartup(root, version) {
   const identity=require('./update-identity.cjs').parseUpdateKey(version);
   if (!identity) throw Error('无效的启动确认版本');
   const directory = path.join(root, 'data/updates/transactions');
   const confirming=[];
-  const legacy=new Map(),replaced=new Set();
-  require('./update-blocks.cjs').noLinks(directory);
+  const replaced=new Map();
+  noLinks(directory);
   if (!fs.existsSync(directory)) return confirming;
   for (const entry of fs.readdirSync(directory, {withFileTypes:true})) {
     if (!entry.isDirectory() || entry.isSymbolicLink() || !/^[a-f0-9-]{36}$/.test(entry.name)) continue;
     const transaction = path.join(directory, entry.name);
     let journal;
     try { journal = JSON.parse(fs.readFileSync(path.join(transaction, 'journal.json'), 'utf8').replace(/^\uFEFF/,'')); } catch { continue; }
-    if (typeof journal.root!=='string'||path.resolve(journal.root).toLowerCase()!==path.resolve(root).toLowerCase()) continue;
-    if(journal.kind==='setup'&&identity.build>1&&journal.phase==='awaiting-startup'&&journal.build===undefined&&journal.version===identity.version)
-      legacy.set(entry.name,transaction);
+    if (!sameRoot(journal,root)) continue;
+    if(journal.kind==='setup'&&journal.build!==undefined&&journal.build!==identity.build)continue;
     if (['applied','awaiting-startup','confirmed'].includes(journal.phase) && journal.version === version) {
       if(journal.kind==='setup'&&journal.phase==='applied'){
         fs.writeFileSync(path.join(transaction,'confirmed'),version,{mode:0o600});
@@ -29,21 +50,22 @@ function confirmPortableStartup(root, version) {
         if(!['awaiting-startup','confirmed'].includes(journal.phase)){confirming.push(entry.name);continue;}
       }
       if(journal.kind==='setup'){
-        if(journal.phase==='awaiting-startup')confirmSetup(transaction,journal);
-        if(Array.isArray(journal.legacySetups))for(const id of journal.legacySetups)replaced.add(id);
+        if(journal.phase==='awaiting-startup'&&!settleSetup(transaction,root,version,journal.build))continue;
+      }else if(journal.phase!=='confirmed'){
+        fs.writeFileSync(path.join(transaction, 'confirmed'), version, {mode:0o600});confirming.push(entry.name);
         continue;
       }
-      if(journal.phase==='confirmed')continue;
-      fs.writeFileSync(path.join(transaction, 'confirmed'), version, {mode:0o600});confirming.push(entry.name);
+      // Earlier hotfix installers only linked same-version setups.
+      const previous=journal.legacyVersion??(journal.kind==='setup'&&identity.build>1?identity.version:null);
+      if(typeof previous==='string'&&/^\d+\.\d+\.\d+$/.test(previous)&&Array.isArray(journal.legacySetups))
+        for(const id of journal.legacySetups)replaced.set(id,previous);
     }
   }
   // Retire a legacy build-less receipt only after its replacement has
   // successfully started and the installer can no longer roll back.
-  for(const id of replaced){
-    const transaction=legacy.get(id);
-    if(!transaction)continue;
-    const journal=JSON.parse(fs.readFileSync(path.join(transaction,'journal.json'),'utf8'));
-    if(journal.phase==='awaiting-startup')confirmSetup(transaction,journal);
+  for(const [id,previous] of replaced){
+    if(typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id))continue;
+    settleSetup(path.join(directory,id),root,previous,undefined);
   }
   return confirming;
 }

@@ -198,11 +198,20 @@ namespace ScreenSh.Windows
                 job.State("extracting");
                 string transactions = Path.Combine(job.Root, "data/updates/transactions");
                 Directory.CreateDirectory(transactions);
+                var legacySetups = new List<string>();
+                string legacyVersion = null;
                 foreach (string previous in Directory.GetDirectories(transactions))
                 {
                     string file = Path.Combine(previous, "journal.json");
                     Common.NoLinks(file);
-                    if (File.Exists(file) && new[] { "applying", "applied", "rolling-back", "awaiting-startup" }.Contains(Common.S(Common.Read(file), "phase")))
+                    if (!File.Exists(file)) continue;
+                    var prior = Common.Read(file);
+                    if (SetupUpdate.AcceptSetup(previous, prior, job.Root, legacySetups))
+                    {
+                        if (!prior.ContainsKey("build")) legacyVersion = Common.S(prior, "version");
+                        continue;
+                    }
+                    if (new[] { "applying", "applied", "rolling-back", "awaiting-startup" }.Contains(Common.S(prior, "phase")))
                     {
                         // Upgrade the recovery entry point of legacy transactions
                         // without executing or deleting their old scripts/backups.
@@ -225,6 +234,7 @@ namespace ScreenSh.Windows
                 File.Copy(job.FileName, Path.Combine(tx, "job.json"));
                 Dictionary<string, object> manifest;
                 ZipArchive zip = null;
+                FileStream stageLock = null;
                 string stage = null;
                 try
                 {
@@ -241,6 +251,8 @@ namespace ScreenSh.Windows
                             throw new IOException("Invalid update manifest");
                         stage = Path.Combine(job.Root, "data/updates/incremental", manifestVersion + "-" + hash);
                         Common.Tree(stage);
+                        if (Directory.Exists(stage))
+                            stageLock = new FileStream(Path.Combine(stage, "in-use.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
                     }
                     else
                     {
@@ -319,6 +331,7 @@ namespace ScreenSh.Windows
                     // new renderer confirms startup and cleans its update cache.
                     if (zip != null) { zip.Dispose(); zip = null; }
                     input.Dispose();
+                    if (stageLock != null) stageLock.Dispose();
                     job.State("replacing");
                     var names = new HashSet<string>(files.Keys.Select(file => file.Split('\\')[0]), Common.CI);
                     var managed = new HashSet<string>(new[] { "resources", "locales", "ScreenSh.exe", "chrome_100_percent.pak", "chrome_200_percent.pak", "d3dcompiler_47.dll", "ffmpeg.dll", "icudtl.dat", "libEGL.dll", "libGLESv2.dll", "resources.pak", "snapshot_blob.bin", "v8_context_snapshot.bin", "vk_swiftshader.dll", "vk_swiftshader_icd.json", "vulkan-1.dll", "LICENSE.electron.txt", "LICENSES.chromium.html" }, Common.CI);
@@ -341,7 +354,8 @@ namespace ScreenSh.Windows
                         Common.Tree(Path.Combine(job.Root, name));
                         items.Add(Common.Obj("name", name, "hadOld", Exists(Path.Combine(job.Root, name)), "hasNew", names.Contains(name)));
                     }
-                    journal = Common.Obj("root", job.Root, "version", job.Version, "phase", "applying", "items", items);
+                    journal = Common.Obj("root", job.Root, "version", job.Version, "phase", "applying", "items", items,
+                        "legacySetups", legacySetups, "legacyVersion", legacyVersion);
                     Save();
                     canRollback = true;
                     foreach (var item in Rows(journal["items"]))
@@ -371,6 +385,8 @@ namespace ScreenSh.Windows
                         throw new IOException("Invalid startup confirmation");
                     journal["phase"] = "confirmed";
                     Save();
+                    // A later healthy startup can retry if a receipt is busy.
+                    SetupUpdate.ConfirmLegacy(job, journal);
                     Common.Write(inventory, Common.Obj("version", job.Version, "roots", names.ToArray()));
                     try
                     {
@@ -379,7 +395,7 @@ namespace ScreenSh.Windows
                     }
                     catch { }
                 }
-                finally { if (zip != null) zip.Dispose(); }
+                finally { if (zip != null) zip.Dispose(); if (stageLock != null) stageLock.Dispose(); }
             }
         }
     }
@@ -444,10 +460,27 @@ namespace ScreenSh.Windows
             job.OnState = phase => report(phase == "extracting" ? "正在校验更新文件…" : phase == "replacing" ? "正在备份并替换程序文件…" : phase == "starting" ? "正在启动新版并确认运行状态…" : phase == "rollback" ? "更新未完成，正在恢复旧版本…" : phase);
             Action run = null;
             run = () => { busy = true; retry.Visible = false; open.Visible = false; bar.Visible = true; Task.Run(() => { try { if (recover != null) { new FileUpdate(job).Recover(recover); report("已恢复旧版本"); } else { int parent = job.Data.ContainsKey("parentPid") ? (int)Common.N(job.Data, "parentPid") : 0; Common.WaitParent(parent, 90000); report("正在校验、备份并替换程序文件…"); if (job.Installer.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) Setup(job); else { new FileUpdate(job).Apply(); job.Log("portable-confirmed", 0); } } form.BeginInvoke((Action)(() => { busy = false; form.Close(); })); } catch (Exception e) { job.Log("failed", e.Message); form.BeginInvoke((Action)(() => { busy = false; heading.Text = "更新未完成"; detail.Text = e.Message; bar.Visible = false; retry.Visible = true; open.Visible = File.Exists(job.Exe); })); } }); };
-            retry.Click += (s, e) => run();
+            retry.Click += (s, e) =>
+            {
+                if (recover != null || job.Installer.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || job.Version.Contains("-b"))
+                {
+                    run();
+                    return;
+                }
+                try { Common.Start(job.Exe, "--retry-full-update", job.Root, false); form.Close(); }
+                catch (Exception error) { detail.Text = error.Message; }
+            };
             open.Click += (s, e) => { try { Common.Start(job.Exe, "--update-recovery", job.Root, false); form.Close(); } catch (Exception error) { detail.Text = error.Message; } };
             form.FormClosing += (s, e) => { if (busy) e.Cancel = true; };
             form.Shown += (s, e) => { string ready = Common.S(job.Data, "ready"); if (ready != "") { Common.NoLinks(ready); File.WriteAllText(ready, "ready"); } run(); };
+            if (recover == null)
+            {
+                string stage = Path.GetDirectoryName(Common.Self);
+                var owner = Common.Obj("pid", Process.GetCurrentProcess().Id, "stage", stage);
+                Common.Write(Path.Combine(job.DirectoryName, "owner.json"), owner);
+                if (Path.GetFileName(stage).StartsWith("ScreenSh-update-"))
+                    Common.Write(Path.Combine(stage, "owner.json"), owner);
+            }
             Application.Run(form);
             return 0;
         }

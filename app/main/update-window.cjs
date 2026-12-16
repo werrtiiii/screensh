@@ -14,7 +14,12 @@ function createUpdateWindow({BrowserWindow,ipcMain,updates,enter,install,quit,ca
     if(context.busy||!alive(context))return;context.busy=true;
     try{
       await draining;if(!alive(context))return;
-      const result=await updates.prepareUpdate({automatic:!context.manual,retry});
+      if(!context.confirmed){
+        await updates.confirmStartup?.();
+        if(!alive(context))return;
+        context.confirmed=true;
+      }
+      const result=await updates.prepareUpdate({automatic:!context.manual&&!retry,retry});
       if(!alive(context))return;
       if(result.enter){if(context.manual)send({...updates.get(),status:'current'});else enterMain(context);}
       else {context.installing=true;send({...updates.get(),status:'installing'});await install(context.window);}
@@ -37,13 +42,13 @@ function createUpdateWindow({BrowserWindow,ipcMain,updates,enter,install,quit,ca
     const context=authorized(event);if(context.installing)return false;
     stop(context);if(context.manual)context.window.destroy();else quit();return true;
   });
-  return {send,show:()=>current?.window.show(),open(isManual=false){
+  return {send,show:()=>current?.window.show(),open(isManual=false,retry=false){
     if(current&&alive(current)){current.window.show();return;}
     const window=new BrowserWindow({width:520,height:380,resizable:false,frame:false,show:false,backgroundColor:'#f3f3f3',title:'Nook 更新',icon:path.join(__dirname,'../assets/branding/icon.png'),webPreferences:{preload:path.join(__dirname,'update-preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true}});
     const context=current={window,manual:isManual,closed:false,busy:false,installing:false};
     window.on('close',event=>{if(context.installing){if(!canQuit())event.preventDefault();}else stop(context);});
     window.on('closed',()=>{if(!context.installing)stop(context);if(current===context)current=null;});
-    window.webContents.once('did-finish-load',()=>{if(alive(context)){window.show();void run(context);}});
+    window.webContents.once('did-finish-load',()=>{if(alive(context)){window.show();void run(context,retry);}});
     window.loadFile(path.join(__dirname,'../renderer/updater.html')).catch(error=>{if(alive(context)){send({status:'error',message:error.message});window.show();}});
   }};
 }

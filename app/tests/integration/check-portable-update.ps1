@@ -5,7 +5,10 @@ $ProgressPreference='SilentlyContinue'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $appRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
-$fixtureRoot=Join-Path $appRoot ('.runtime-probe\portable update '+[Guid]::NewGuid().ToString())
+$probe=Join-Path $appRoot '.runtime-probe'
+[void][IO.Directory]::CreateDirectory($probe)
+if((Get-Item -LiteralPath $probe).Target){$probe=(Get-Item -LiteralPath $probe).Target[0]}
+$fixtureRoot=Join-Path $probe ('portable update '+[Guid]::NewGuid().ToString())
 [void][IO.Directory]::CreateDirectory($fixtureRoot)
 $powershell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $target=if($Hotfix){'9.0.0-b2'}else{'9.0.0'}

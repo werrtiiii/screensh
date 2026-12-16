@@ -4,6 +4,19 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+test('setup-only packaging leaves NSIS metadata untouched and rejects hotfixes',async t=>{
+  const {packageUpdate}=require('../scripts/package-update.cjs');
+  const dist=fs.mkdtempSync(path.join(os.tmpdir(),'setup-only-'));
+  t.after(()=>fs.rmSync(dist,{recursive:true,force:true}));
+  const latest=path.join(dist,'latest.yml'),args={version:'1.5.16',dist,setupOnly:true};
+  fs.writeFileSync(latest,'version: 1.5.16\n');
+  assert.equal(await packageUpdate(args),null);
+  assert.deepEqual(fs.readdirSync(dist),['latest.yml']);
+  assert.equal(fs.readFileSync(latest,'utf8'),'version: 1.5.16\n');
+  await assert.rejects(packageUpdate({...args,build:2}),/build 1/);
+  fs.appendFileSync(latest,'portable: {}\n');
+  await assert.rejects(packageUpdate(args),/fresh NSIS/);
+});
 test('a build changes update identity only within its own version', () => {
   const { updateKey, compareUpdateKeys, parseUpdateKey } = require('../main/update-identity.cjs');
   assert.equal(updateKey({version:'1.5.9'}), '1.5.9');

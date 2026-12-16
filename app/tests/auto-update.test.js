@@ -25,6 +25,18 @@ test('full installer fallback reuses an EXE without downloading and only downloa
  await f.updates.prepareInstallerFallback('9.0.0');assert.equal(f.counts.download,1);assert.equal(f.client.forceFullInstaller,false);
  await assert.rejects(f.updates.prepareInstallerFallback('8.0.0'),/版本已变化/);assert.equal(f.counts.download,1);
 });
+test('retry after a portable attempt skips stale cache and requests the full installer',async t=>{
+  const f=fixture(t);
+  f.args.pendingUpdates.attemptedPortable=(target,from)=>target==='9.0.0'&&from==='1.5.2';
+  f.args.pendingUpdates.restore=()=>assert.fail('must not reuse failed portable package');
+  f.client.downloadUpdate=async()=>{
+    assert.equal(f.client.forceFullInstaller,true);
+    f.client.installerPath='ScreenSh-9.0.0-Setup.exe';
+    f.client.emit('update-downloaded',{version:'9.0.0'});
+  };
+  assert.deepEqual(await f.updates.prepareUpdate({retry:true}),{install:true});
+  assert.equal(f.client.forceFullInstaller,false);
+});
 test('failed fallback download resets full-installer mode and does not acknowledge installation',async t=>{
  const f=fixture(t);await f.updates.check();f.client.installerPath='ScreenSh-9.0.0-Update.zip';f.client.downloadUpdate=async()=>{throw Error('offline');};
  await assert.rejects(f.updates.prepareInstallerFallback('9.0.0'),/下载失败/);assert.equal(f.client.forceFullInstaller,false);assert.equal(f.updates.get().status,'error');

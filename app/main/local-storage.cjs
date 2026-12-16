@@ -43,7 +43,10 @@ function pruneLocalData(root,{now=Date.now(),maxAge=7*86400000,logLimit=1048576}
     const directory=path.join(root,...folder.split('/'));
     try{
       const entries=fs.readdirSync(directory).map(name=>{const file=path.join(directory,name);try{return {file,time:fs.statSync(file).mtimeMs};}catch{return null;}}).filter(Boolean).sort((a,b)=>b.time-a.time);
-      for(const entry of entries.slice(keep))if(now-entry.time>maxAge)try{fs.rmSync(entry.file,{recursive:true,force:true});}catch{}
+      for(const entry of entries.slice(keep)){
+        if(folder==='temp'&&path.basename(entry.file).startsWith('install-'))continue;
+        if(now-entry.time>maxAge)try{fs.rmSync(entry.file,{recursive:true,force:true});}catch{}
+      }
     }catch{}
   }
 }

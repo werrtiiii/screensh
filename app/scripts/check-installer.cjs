@@ -165,9 +165,11 @@ if(hotfix){
 const bootstrapCheck=spawnSync(process.execPath,[path.resolve(__dirname,'../tests/integration/check-installer-bootstrap.cjs')],{env:process.env,windowsHide:true,encoding:'utf8',timeout:60000});
 if(bootstrapCheck.error||bootstrapCheck.status!==0)throw bootstrapCheck.error||new Error('Installer shell-context bootstrap check failed: '+bootstrapCheck.stderr+bootstrapCheck.stdout);
 console.log(bootstrapCheck.stdout.trim());
-const hotfixCheck=spawnSync(process.execPath,[path.resolve(__dirname,'../tests/integration/check-setup-hotfix.cjs')],{windowsHide:true,encoding:'utf8',timeout:29000});
-if(hotfixCheck.error||hotfixCheck.status!==0)throw hotfixCheck.error||new Error('Silent hotfix upgrade check failed: '+hotfixCheck.stderr+hotfixCheck.stdout);
-console.log(hotfixCheck.stdout.trim());
+for(const args of [[],['--cross-version']]){
+  const hotfixCheck=spawnSync(process.execPath,[path.resolve(__dirname,'../tests/integration/check-setup-hotfix.cjs'),...args],{windowsHide:true,encoding:'utf8',timeout:29000});
+  if(hotfixCheck.error||hotfixCheck.status!==0)throw hotfixCheck.error||new Error('Silent hotfix upgrade check failed: '+hotfixCheck.stderr+hotfixCheck.stdout);
+  console.log(hotfixCheck.stdout.trim());
+}
 const processCheck=spawnSync(process.execPath,[path.resolve(__dirname,'../tests/integration/check-installer-processes.cjs')],{env:process.env,windowsHide:true,encoding:'utf8',timeout:60000});
 if(processCheck.error||processCheck.status!==0)throw processCheck.error||new Error('Installer process scope check failed: '+processCheck.stderr+processCheck.stdout);
 console.log(processCheck.stdout.trim());

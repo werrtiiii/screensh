@@ -730,7 +730,8 @@ else {
       const {launchInstaller}=require('./main/update-installer.cjs');
       await require('./main/update-handoff.cjs').createUpdateHandoff({launch:launchInstaller,launchSetup:require('./main/setup-fallback.cjs').launchSetupFallback,prepareSetup:version=>updates.prepareInstallerFallback(version),quit:()=>prepareQuit(()=>app.quit())})({...job,exe:app.getPath('exe'),theme,directory:app.getPath('temp')});
     }});
-    if(app.isPackaged&&updates.get().enabled&&!process.argv.includes('--update-recovery')&&!process.argv.includes('--portable-updated'))updateWindow.open();else enterMain();
+    if(app.isPackaged&&process.argv.includes('--retry-full-update'))updateWindow.open(false,true);
+    else if(app.isPackaged&&updates.get().enabled&&!process.argv.includes('--update-recovery')&&!process.argv.includes('--portable-updated'))updateWindow.open();else enterMain();
   }).catch?.(reportStartupError);
   app.on('activate', () => {updateWindow?.show();trayController?.show();});
   app.on('window-all-closed', () => app.quit());

@@ -9,8 +9,18 @@ function fixture(){
   }
   const updates={get:()=>({}),prepareUpdate:()=>new Promise(resolve=>finishes.push(resolve)),cancel:()=>{cancelCalls++;return cancelDrain;},reportFailure:error=>errors.push(error)};
   const controller=createUpdateWindow({BrowserWindow:Window,ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},updates,enter(){},quit(){},install:async window=>installs.push(window)});
-  return {controller,windows,handlers,finishes,installs,errors,get cancelCalls(){return cancelCalls;},setDrain(value){cancelDrain=value;}};
+  return {controller,updates,windows,handlers,finishes,installs,errors,get cancelCalls(){return cancelCalls;},setDrain(value){cancelDrain=value;}};
 }
+test('startup waits for confirmation before checking, including native retry',async()=>{
+  for(const retry of [false,true]){
+    const f=fixture();let finish,request;
+    f.updates.confirmStartup=()=>new Promise(resolve=>{finish=resolve;});
+    f.updates.prepareUpdate=async options=>{request=options;return {enter:true};};
+    f.controller.open(false,retry);f.windows[0].webContents.emit('did-finish-load');await tick();
+    assert.equal(request,undefined);finish();await tick();
+    assert.deepEqual(request,{automatic:!retry,retry});
+  }
+});
 test('closing a manual updater cancels and never installs or reports a late failure',async()=>{
   const f=fixture();f.controller.open(true);f.windows[0].webContents.emit('did-finish-load');await tick();
   assert.equal(f.handlers.get('updater-close')({sender:f.windows[0].webContents}),true);assert.equal(f.cancelCalls,1);

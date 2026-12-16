@@ -34,6 +34,88 @@ namespace ScreenSh.Windows
             var version = FileVersionInfo.GetVersionInfo(exe);
             return String.Format("{0}.{1}.{2}", version.ProductMajorPart, version.ProductMinorPart, version.ProductBuildPart);
         }
+        // Old installers omitted the build suffix. Match the executable being
+        // replaced, never the target package, and recheck under the guard lock.
+        static bool Legacy(Dictionary<string, object> prior, string root, string version)
+        {
+            return Common.S(prior, "kind") == "setup" && Common.S(prior, "phase") == "awaiting-startup" &&
+                !prior.ContainsKey("build") && Common.S(prior, "version") == version &&
+                Common.CI.Equals(Common.S(prior, "root"), root);
+        }
+        // Electron's PE version lacks screenshBuild. Read the packed package.json
+        // from the ASAR header and require both identities to agree.
+        static bool MatchesBuild(string root, string version, object build)
+        {
+            if (!(build is int) || (int)build < 1 || (int)build > 65535) return false;
+            string archive = Path.Combine(root, "resources/app.asar");
+            Common.NoLinks(archive);
+            if (!File.Exists(archive)) return false;
+            using (var reader = new BinaryReader(File.OpenRead(archive)))
+            {
+                if (reader.ReadInt32() != 4) return false;
+                int header = reader.ReadInt32(), payload = reader.ReadInt32(), length = reader.ReadInt32();
+                if (header < 8 || header > 8388608 || payload != header - 4 || length < 1 || length > header - 8) return false;
+                var index = Common.Json.Deserialize<Dictionary<string, object>>(System.Text.Encoding.UTF8.GetString(reader.ReadBytes(length)));
+                var files = (Dictionary<string, object>)index["files"];
+                var entry = (Dictionary<string, object>)files["package.json"];
+                long offset = Common.N(entry, "offset"), size = Common.N(entry, "size");
+                if (offset < 0 || size < 1 || size > 1048576 || offset > reader.BaseStream.Length - header - 8 - size) return false;
+                reader.BaseStream.Position = 8 + header + offset;
+                var package = Common.Json.Deserialize<Dictionary<string, object>>(System.Text.Encoding.UTF8.GetString(reader.ReadBytes((int)size)));
+                return Common.S(package, "version") == version && package.ContainsKey("screenshBuild") && build.Equals(package["screenshBuild"]);
+            }
+        }
+        internal static bool AcceptSetup(string previous, Dictionary<string, object> prior, string root, List<string> ids)
+        {
+            string version = Common.S(prior, "version"), exe = Path.Combine(root, "ScreenSh.exe");
+            if (Common.S(prior, "kind") != "setup" || Common.S(prior, "phase") != "awaiting-startup" ||
+                !Common.CI.Equals(Common.S(prior, "root"), root) || !File.Exists(exe)) return false;
+            Common.NoLinks(exe);
+            string installed = ProductVersion(exe);
+            using (Lock(previous))
+            {
+                string file = Path.Combine(previous, "journal.json");
+                var current = Common.Read(file);
+                if (prior.ContainsKey("build"))
+                {
+                    object build = prior["build"];
+                    if (!MatchesBuild(root, installed, build) || version != installed + ((int)build == 1 ? "" : "-b" + build) ||
+                        Common.S(current, "kind") != "setup" || Common.S(current, "phase") != "awaiting-startup" ||
+                        Common.S(current, "version") != version || !Common.CI.Equals(Common.S(current, "root"), root) ||
+                        !current.ContainsKey("build") || !build.Equals(current["build"])) return false;
+                    current["phase"] = "confirmed";
+                    Common.Write(file, current);
+                    return true;
+                }
+                if (version != installed || !Legacy(current, root, installed)) return false;
+                ids.Add(Path.GetFileName(previous));
+            }
+            return true;
+        }
+        internal static void ConfirmLegacy(UpdateJob job, Dictionary<string, object> journal)
+        {
+            string version = Common.S(journal, "legacyVersion");
+            if (version == "" || !journal.ContainsKey("legacySetups")) return;
+            string transactions = Path.Combine(job.Root, "data/updates/transactions");
+            foreach (object item in (IEnumerable)journal["legacySetups"])
+            {
+                string id = item as string;
+                Guid parsed;
+                if (!Guid.TryParseExact(id, "D", out parsed)) continue;
+                string previous = Path.Combine(transactions, id), file = Path.Combine(previous, "journal.json");
+                try
+                {
+                    using (Lock(previous))
+                    {
+                        var prior = Common.Read(file);
+                        if (!Legacy(prior, job.Root, version)) continue;
+                        prior["phase"] = "confirmed";
+                        Common.Write(file, prior);
+                    }
+                }
+                catch (Exception e) { job.Log("legacy-confirm-deferred", e.Message); }
+            }
+        }
         static void Copy(string source, string target)
         {
             if (Directory.Exists(source))
@@ -82,26 +164,16 @@ namespace ScreenSh.Windows
             string transactions = Path.Combine(root, "data/updates/transactions"); Common.NoLinks(transactions);
             Directory.CreateDirectory(transactions);
             var legacySetups = new List<string>();
-            string currentExe = Path.Combine(root, "ScreenSh.exe");
+            string legacyVersion = null;
             foreach (string previous in Directory.GetDirectories(transactions))
             {
                 string file = Path.Combine(previous, "journal.json");
                 if (!File.Exists(file)) continue;
                 var prior = Common.Read(file);
                 string phase = Common.S(prior, "phase");
-                // Older full installers lost the build suffix. A running hotfix
-                // could never acknowledge that receipt. Keep its backup intact
-                // until a matching startup, and never bypass an active guard.
-                if (phase == "awaiting-startup" && build > 1 && Common.S(prior, "kind") == "setup" &&
-                    !prior.ContainsKey("build") && Common.S(prior, "version") == baseVersion &&
-                    Common.CI.Equals(Common.S(prior, "root"), root) && File.Exists(currentExe) && ProductVersion(currentExe) == baseVersion)
+                if (AcceptSetup(previous, prior, root, legacySetups))
                 {
-                    using (Lock(previous))
-                    {
-                        if (Common.S(Common.Read(file), "phase") != phase)
-                            throw new IOException("Previous setup state changed; retry setup");
-                        legacySetups.Add(Path.GetFileName(previous));
-                    }
+                    if (!prior.ContainsKey("build")) legacyVersion = Common.S(prior, "version");
                     continue;
                 }
                 if (new[] { "applying", "applied", "awaiting-startup", "rolling-back" }.Contains(phase))
@@ -149,7 +221,7 @@ namespace ScreenSh.Windows
             // confirmation, unlike the executable check, uses the full key.
             Common.Write(Path.Combine(tx, "job.json"), Common.Obj("root", root, "exe", Path.Combine(root, "ScreenSh.exe"), "version", baseVersion, "parentPid", pid));
             Common.Write(Path.Combine(tx, "journal.json"), Common.Obj("kind", "setup", "root", root, "roots", installed,
-                "version", version, "build", build, "legacySetups", legacySetups, "phase", "applying", "registry", registry));
+                "version", version, "build", build, "legacySetups", legacySetups, "legacyVersion", legacyVersion, "phase", "applying", "registry", registry));
             using (var guard = Common.Start(Path.Combine(tx, "recover.exe"), "--watch-setup " + Common.Quote(Path.Combine(tx, "job.json")), tx, true))
             {
                 var deadline = DateTime.UtcNow.AddSeconds(15);
@@ -237,6 +309,7 @@ namespace ScreenSh.Windows
                             string receipt = Path.Combine(tx, "guard-confirm.json");
                             Common.Write(receipt, journal);
                             File.Replace(receipt, Path.Combine(tx, "journal.json"), null);
+                            ConfirmLegacy(job, journal);
                             try { Common.Remove(Path.Combine(tx, "backup")); } catch { }
                         }
                         return;

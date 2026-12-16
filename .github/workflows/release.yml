@@ -17,6 +17,10 @@ on:
         required: false
         default: false
         type: boolean
+      setup_only:
+        description: 'Publish a standard release without portable or incremental updates'
+        type: boolean
+        default: false
   push:
     tags:
       - 'v*.*.*'
@@ -64,6 +68,18 @@ jobs:
           "skip_tests=$($skipTests.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           $emitLegacy = ('${{ inputs.emit_legacy_hotfix }}' -eq 'true') -or ((git log -1 --format=%B) -match '\[emit legacy hotfix\]')
           "emit_legacy_hotfix=$($emitLegacy.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          $setupOnly = ('${{ inputs.setup_only }}' -eq 'true') -or ((git log -1 --format=%B) -match '\[setup only\]')
+          "SCREENSH_SETUP_ONLY=$($setupOnly.ToString().ToLowerInvariant())" >> $env:GITHUB_ENV
+          "assets<<EOF" >> $env:GITHUB_OUTPUT
+          "app/dist/ScreenSh-*-Setup.exe" >> $env:GITHUB_OUTPUT
+          "app/dist/ScreenSh-*-Setup.exe.blockmap" >> $env:GITHUB_OUTPUT
+          if (!$setupOnly) {
+            "app/dist/ScreenSh-*-Update.zip" >> $env:GITHUB_OUTPUT
+            "app/dist/ScreenSh-*-Update.json" >> $env:GITHUB_OUTPUT
+            "app/dist/ScreenSh-*-Blocks.bin" >> $env:GITHUB_OUTPUT
+          }
+          "app/dist/ScreenSh-*-server.zip" >> $env:GITHUB_OUTPUT
+          "EOF" >> $env:GITHUB_OUTPUT
 
       - name: Check native runtime files
         shell: pwsh
@@ -107,13 +123,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          files: |
-            app/dist/ScreenSh-*-Setup.exe
-            app/dist/ScreenSh-*-Setup.exe.blockmap
-            app/dist/ScreenSh-*-Update.zip
-            app/dist/ScreenSh-*-Update.json
-            app/dist/ScreenSh-*-Blocks.bin
-            app/dist/ScreenSh-*-server.zip
+          files: ${{ steps.version.outputs.assets }}
           fail_on_unmatched_files: true
           body_path: ${{ hashFiles(format('release-notes/{0}.md', env.RELEASE_TAG)) != '' && format('release-notes/{0}.md', env.RELEASE_TAG) || '' }}
           generate_release_notes: true

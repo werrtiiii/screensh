@@ -101,6 +101,12 @@ function createAutoUpdate({file, packaged, currentVersion, currentBuild, getUpda
     preparing=(async()=>{
       if(automatic&&!enabled)return {enter:true};
       const info=await check(token);cancelled(token);if(!info.available)return {enter:true};
+      await pendingUpdates.cleanupSuperseded?.(updater(),installed,target).catch(error=>installLog({stage:'cleanup-deferred',code:error.code}));
+      cancelled(token);
+      if(retry&&parseUpdateKey(target)?.build===1&&pendingUpdates.attemptedPortable?.(target,installed)){
+        await downloadSetup(target,token);
+        return {install:true};
+      }
       const restored=await pendingUpdates.restore(updater(),installed);cancelled(token);
       ready=restored?.version===target;
       if(ready&&!retry&&pendingUpdates.wasInstallAttempted?.(updater())){publish({status:'error',installFailed:true});throw Error('上次更新没有装完，请点“重试”');}
@@ -110,6 +116,13 @@ function createAutoUpdate({file, packaged, currentVersion, currentBuild, getUpda
     return preparing;
   }
   const stop=cancel;
+  async function downloadSetup(version,token){
+    ready=false;client.forceFullInstaller=true;
+    installLog({stage:'fallback-download',version});
+    try{await download(token);}finally{client.forceFullInstaller=false;}
+    cancelled(token);
+    if(target!==version||!client.installerPath?.endsWith(`ScreenSh-${version}-Setup.exe`))throw Error('未获取到匹配版本的完整安装包');
+  }
   function beginInstall(){const client=updater();pendingUpdates.markInstallAttempt(client,installed);installLog({stage:'handoff',version:target});return {installer:client.installerPath,sha512:client.downloadedUpdateHelper.downloadedFileInfo.sha512,version:target};}
   return {
     get: () => ({enabled, ...state}), check, download, prepareUpdate, cancel,
@@ -120,9 +133,7 @@ function createAutoUpdate({file, packaged, currentVersion, currentBuild, getUpda
       const client=updater();
       if(!/\.exe$/i.test(client.installerPath||'')){
         if(!/\.(zip|json)$/i.test(client.installerPath||''))throw Error('没有可用的更新包');
-        ready=false;client.forceFullInstaller=true;
-        installLog({stage:'fallback-download',version});
-        try{await download();}finally{client.forceFullInstaller=false;}
+        await downloadSetup(version);
       }
       if(target!==version||!client.installerPath?.endsWith(`ScreenSh-${version}-Setup.exe`))throw Error('未获取到匹配版本的完整安装包');
       installLog({stage:'fallback-handoff',version});publish({status:'installing',version,message:'正在启动备用安装程序…'});
@@ -158,6 +169,7 @@ function createAutoUpdate({file, packaged, currentVersion, currentBuild, getUpda
           void syncInstalledVersion(root,installed,confirming).catch(error=>installLog({stage:'version-sync-failed',code:String(error.code||'unknown')}));
         await cleanup.cleanupTransactions(root,installed,confirming);
         await cleanup.cleanupFallbackStages(root,installed);
+        await cleanup.cleanupUpdateTemps(root);
         return pendingUpdates.confirmInstalled?.(updater(),installed);
       }).catch(error=>{console.warn('[Updater cleanup]',error.message);return null;}).finally(()=>{cleaning=null;});return cleaning;
     },

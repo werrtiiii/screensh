@@ -20,7 +20,7 @@ return async function launchInstaller({installer,sha512,version,exe,theme='light
   const startupLog=path.join(jobDir,'startup.log'),output=fs.openSync(startupLog,'a');
   // The GUI executable owns its lifetime and runs outside the install root,
   // so even legacy uninstallers cannot mistake it for the old application.
-  try{child=spawnProcess(helper,['--update',job],{detached:true,stdio:['ignore',output,output],windowsHide:true,cwd:staging});}
+  try{child=spawnProcess(helper,['--update',job],{detached:true,stdio:['ignore',output,output],windowsHide:false,cwd:staging});}
   finally{fs.closeSync(output);}
   let failure;child.once('error',error=>{spawnFailed=!child.pid;failure=Error('无法启动独立更新程序：'+error.message+'。日志：'+startupLog);});child.once('exit',code=>{exited=true;failure=Error('独立更新程序未就绪便已退出（退出码 '+code+'），尚未安装更新。日志：'+startupLog);});
   const deadline=Date.now()+timeoutMs;
