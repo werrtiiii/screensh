@@ -46,7 +46,7 @@ const index={schemaVersion:1,version:info.version,build:2,
   portable:{...info.files[0],url:'ScreenSh-1.5.4-b2-Update.zip'},
   incremental:{...info.files[0],url:'ScreenSh-1.5.4-b2-Update.json'}};
 
-function metadata({proxy=false,hotfix=false,fault,stable=info,build=1,tag=info.version}={}){
+function metadata({proxy=false,hotfix=false,fault,proxyFault=fault,stable=info,build=1,tag=info.version}={}){
   const urls=[];
   const f=fixture({enabled:proxy,source:'https://gh-proxy.com'},async url=>{
     const href=String(url),viaProxy=href.startsWith('https://gh-proxy.com/');
@@ -58,7 +58,7 @@ function metadata({proxy=false,hotfix=false,fault,stable=info,build=1,tag=info.v
       if(fault==='offline'||fault==='proxy offline'&&viaProxy)throw Error(viaProxy?'proxy offline':'direct offline');
     }
     if(name==='latest')return new Response(JSON.stringify({tag_name:tag}));
-    const issue=isIndex===hotfix?fault:null;
+    const issue=isIndex===hotfix?(viaProxy?proxyFault:fault):null;
     const value=isIndex?index:stable;
     const bytes=Buffer.from(JSON.stringify(issue==='wrong version'?{...value,version:'9.0.0'}:value));
     if(!href.endsWith('.sig'))return new Response(issue==='tampered'?Buffer.concat([bytes,Buffer.from(' ')]):bytes);
@@ -143,4 +143,16 @@ test('signed malformed artifact descriptors cannot trigger a download',async()=>
 test('unavailable optional hotfix leaves the verified base manifest intact',async()=>{
   const f=metadata({hotfix:true,fault:'offline'});
   assert.deepEqual(await f.provider.getLatestVersion(),info);
+});
+
+test('invalid proxy manifests or signatures retry both files directly on GitHub',async()=>{
+  for(const hotfix of [false,true])for(const proxyFault of ['tampered','missing','wrong key','replay','wrong version']){
+    const f=metadata({proxy:true,hotfix,proxyFault});
+    const result=await f.provider.getLatestVersion();
+    assert.equal(result.build??1,hotfix?2:1);
+    const name=hotfix?'ScreenSh-1.5.4-hotfix.json':'latest.yml';
+    const url='https://github.com/werrtiiii/screensh/releases/download/1.5.4/'+name;
+    const proxyUrl='https://gh-proxy.com/'+url;
+    assert.deepEqual(f.urls.filter(u=>u.includes(name)),[proxyUrl,proxyUrl+'.sig',url,url+'.sig']);
+  }
 });

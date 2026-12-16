@@ -48,7 +48,7 @@ function createUpdateSource({repository}={},fetchFile=globalThis.fetch,{getAccel
             info={...info,tag};
             break;
           }catch(error){
-            if(token?.cancelled||error instanceof CancellationError||error?.name==='CancellationError'||error?.code==='ERR_UPDATER_DOWNLOAD_CANCELLED'||error?.code==='ERR_UPDATE_SIGNATURE')throw error;
+            if(token?.cancelled||error instanceof CancellationError||error?.name==='CancellationError'||error?.code==='ERR_UPDATER_DOWNLOAD_CANCELLED'||(!source&&error?.code==='ERR_UPDATE_SIGNATURE'))throw error;
             stableError=error;info=null;
           }
           const currentVersion=this.updater.currentVersion.version;
@@ -69,7 +69,7 @@ function createUpdateSource({repository}={},fetchFile=globalThis.fetch,{getAccel
                 info={version:currentVersion,build:hotfix.build,tag,portable,incremental,files:[portable],releaseNotes:typeof hotfix.releaseNotes==='string'?hotfix.releaseNotes:undefined};
                 break;
               }catch(error){
-                if(token?.cancelled||error instanceof CancellationError||error?.name==='CancellationError'||error?.code==='ERR_UPDATER_DOWNLOAD_CANCELLED'||error?.code==='ERR_UPDATE_SIGNATURE')throw error;
+                if(token?.cancelled||error instanceof CancellationError||error?.name==='CancellationError'||error?.code==='ERR_UPDATER_DOWNLOAD_CANCELLED'||(candidate===url&&error?.code==='ERR_UPDATE_SIGNATURE'))throw error;
               }
             }
           }
